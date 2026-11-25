@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -36,7 +36,10 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
+from src.core.time_utils import _as_utc
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent
+from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -64,6 +67,7 @@ from src.services.maintenance.hot_scheduling import dispatch_hot_builds
 from src.services.maintenance.retention import cleanup_old_task_logs
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import recover_orphan_pending_tasks
+from src.services.pipeline_state import TASK_LOG_ALLOWED_TRANSITIONS, finalize_task_log_cas
 
 # ---------------------------------------------------------------------------
 # Test fixtures
@@ -262,7 +266,7 @@ def test_worker_bind_creates_running_when_pending_exists(db_session: Session) ->
 
 
 def test_lease_renew_pushes_expires_forward(db_session: Session) -> None:
-    """``renew_task_lease`` extends ``lease_expires_at`` for RUNNING rows."""
+    """``renew_task_lease`` extends ``lease_expires_at`` for the owning RUNNING row."""
     db = db_session
     original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
     task_log = TaskLog(
@@ -275,15 +279,16 @@ def test_lease_renew_pushes_expires_forward(db_session: Session) -> None:
     db.add(task_log)
     db.commit()
 
-    renew_task_lease(db, task_log.id, lease_owner="queue-lease-1")
+    applied = renew_task_lease(db, task_log.id, lease_owner="queue-lease-1")
     db.commit()
     db.refresh(task_log)
+    assert applied is True
     assert task_log.lease_expires_at is not None
     assert _as_utc(task_log.lease_expires_at) > _as_utc(original_expiry)
 
 
 def test_lease_renew_is_noop_on_non_running(db_session: Session) -> None:
-    """``renew_task_lease`` does not touch terminal rows."""
+    """``renew_task_lease`` returns False and touches nothing on terminal rows."""
     db = db_session
     original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
     task_log = TaskLog(
@@ -296,13 +301,31 @@ def test_lease_renew_is_noop_on_non_running(db_session: Session) -> None:
     db.add(task_log)
     db.commit()
 
-    renew_task_lease(db, task_log.id, lease_owner="queue-lease-2")
+    applied = renew_task_lease(db, task_log.id, lease_owner="queue-lease-2")
     db.refresh(task_log)
+    assert applied is False
     assert _as_utc(task_log.lease_expires_at) == _as_utc(original_expiry)
 
 
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+def test_lease_renew_is_noop_for_wrong_owner(db_session: Session) -> None:
+    """A RUNNING row owned by another worker fails the lease gate (take-over)."""
+    db = db_session
+    original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_ANALYSIS,
+        task_target_id=1,
+        status=TaskStatus.RUNNING,
+        lease_owner="queue-owner-active",
+        lease_expires_at=original_expiry,
+    )
+    db.add(task_log)
+    db.commit()
+
+    applied = renew_task_lease(db, task_log.id, lease_owner="queue-owner-zombie")
+    db.refresh(task_log)
+    assert applied is False
+    assert _as_utc(task_log.lease_expires_at) == _as_utc(original_expiry)
+    assert task_log.lease_owner == "queue-owner-active"
 
 
 # ===========================================================================
@@ -337,6 +360,124 @@ def test_finalize_terminal_stamp(db_session: Session) -> None:
     assert task_log.detail_json["scan_mode"] == "hot"
     assert task_log.detail_json["extra"] == "info"
     assert task_log.detail_json["transition"]["to"] == "success"
+
+
+def _count_task_log_transitions(db: Session, task_log_id: int, *, to_status: str) -> int:
+    return (
+        db.query(PipelineTransitionLog)
+        .filter(
+            PipelineTransitionLog.aggregate_type == "TaskLog",
+            PipelineTransitionLog.aggregate_id == task_log_id,
+            PipelineTransitionLog.to_status == to_status,
+        )
+        .count()
+    )
+
+
+def test_finalize_task_log_cas_applies_stamp_and_audit(db_session: Session) -> None:
+    """``finalize_task_log_cas`` stamps status/finished_at/message/detail and
+    writes exactly one audit row when the CAS matches."""
+    db = db_session
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_ANALYSIS,
+        task_target_id=1,
+        status=TaskStatus.RUNNING,
+        lease_owner="queue-cas-1",
+        detail_json={"priority": "hot"},
+    )
+    db.add(task_log)
+    db.commit()
+
+    result = finalize_task_log_cas(
+        db,
+        task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.FAILED,
+        reason="analysis_failed",
+        source="test",
+        message="boom",
+        detail_json={"error_type": "RuntimeError"},
+        lease_owner="queue-cas-1",
+    )
+    db.commit()
+    db.refresh(task_log)
+
+    assert result.applied is True
+    assert task_log.status == TaskStatus.FAILED
+    assert task_log.message == "boom"
+    assert task_log.finished_at is not None
+    assert task_log.detail_json["priority"] == "hot"
+    assert task_log.detail_json["error_type"] == "RuntimeError"
+    assert _count_task_log_transitions(db, task_log.id, to_status="failed") == 1
+
+
+def test_finalize_task_log_cas_lost_race_writes_nothing(db_session: Session) -> None:
+    """A stale worker's CAS (row already TIMEOUT) reports not-applied, stamps
+    nothing and leaves the append-only audit free of the fake edge."""
+    db = db_session
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_ANALYSIS,
+        task_target_id=1,
+        status=TaskStatus.TIMEOUT,
+        lease_owner="queue-cas-2",
+        message="heartbeat already finalized me",
+        finished_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+        detail_json={"priority": "hot"},
+    )
+    db.add(task_log)
+    db.commit()
+    finished_before = task_log.finished_at
+
+    result = finalize_task_log_cas(
+        db,
+        task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.SUCCESS,
+        reason="analysis_completed",
+        source="test",
+        message="zombie says success",
+        detail_json={"events_created": 3},
+        lease_owner="queue-cas-2",
+    )
+    db.commit()
+    db.refresh(task_log)
+
+    assert result.applied is False
+    assert task_log.status == TaskStatus.TIMEOUT
+    assert task_log.message == "heartbeat already finalized me"
+    assert task_log.finished_at == finished_before
+    assert "events_created" not in (task_log.detail_json or {})
+    assert _count_task_log_transitions(db, task_log.id, to_status="success") == 0
+
+
+def test_finalize_task_log_cas_wrong_owner_lost_race(db_session: Session) -> None:
+    """A still-RUNNING row owned by another worker also fails the lease gate."""
+    db = db_session
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_ANALYSIS,
+        task_target_id=1,
+        status=TaskStatus.RUNNING,
+        lease_owner="queue-active-worker",
+    )
+    db.add(task_log)
+    db.commit()
+
+    result = finalize_task_log_cas(
+        db,
+        task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.SUCCESS,
+        reason="analysis_completed",
+        source="test",
+        lease_owner="queue-zombie-worker",
+    )
+    db.commit()
+    db.refresh(task_log)
+
+    assert result.applied is False
+    assert task_log.status == TaskStatus.RUNNING
+    assert task_log.finished_at is None
+    assert _count_task_log_transitions(db, task_log.id, to_status="success") == 0
 
 
 def test_cancel_sets_cancel_requested(db_session: Session) -> None:
@@ -418,8 +559,134 @@ def test_supersede_active_hot_scan_marks_cancelled(db_session: Session) -> None:
     db.commit()
     db.refresh(hot_log)
     assert hot_log.status == TaskStatus.CANCELLED
+    assert hot_log.cancel_requested is True
+    assert hot_log.finished_at is not None
+    assert hot_log.message == "Superseded by full scan request for source 1"
     assert hot_log.detail_json["superseded"] is True
     assert hot_log.detail_json["superseded_by"] == "full_scan_request"
+
+
+def test_supersede_terminal_hot_is_noop(db_session: Session) -> None:
+    """A HOT row that already terminalized is left untouched (CAS does not apply)."""
+    db = db_session
+    hot_log = TaskLog(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=1,
+        status=TaskStatus.SUCCESS,
+        finished_at=datetime.now(timezone.utc),
+        detail_json={"scan_mode": "hot", "source_id": 1},
+    )
+    db.add(hot_log)
+    db.commit()
+    supersede_active_hot_scan(db, 1, hot_log)
+    db.commit()
+    db.refresh(hot_log)
+    assert hot_log.status == TaskStatus.SUCCESS
+    assert hot_log.cancel_requested is False
+    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 0
+
+
+def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
+    db_session: Session,
+) -> None:
+    """Supersede a RUNNING HOT with ONE conditional UPDATE, then re-claim in the same tx.
+
+    Pins the Patch-B contract end to end: exactly one write stamps
+    CANCELLED + cancel_requested + finished_at + detail (one audit row); the
+    delayed worker's RUNNING→SUCCESS CAS loses; and the FULL claim's
+    ``create_pending_task_log`` succeeds immediately because the CAS already
+    released the ``source_scan`` dedupe slot.
+    """
+    db = db_session
+    hot_log = TaskLog(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=7,
+        status=TaskStatus.RUNNING,
+        dedupe_key="source_scan:7",
+        lease_owner="queue-hot-worker",
+        detail_json={"scan_mode": "hot", "source_id": 7, "dedupe_key": "source_scan:7"},
+    )
+    db.add(hot_log)
+    db.commit()
+
+    supersede_active_hot_scan(db, 7, hot_log)
+
+    db.commit()
+    db.refresh(hot_log)
+    assert hot_log.status == TaskStatus.CANCELLED
+    assert hot_log.cancel_requested is True
+    assert hot_log.finished_at is not None
+    assert hot_log.message == "Superseded by full scan request for source 7"
+    assert hot_log.detail_json["superseded"] is True
+    assert hot_log.detail_json["superseded_by"] == "full_scan_request"
+    assert hot_log.detail_json["scan_mode"] == "hot"
+    # Single CAS → exactly one append-only audit edge for the supersession.
+    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 1
+
+    # The delayed worker's terminal write loses: the row is no longer RUNNING.
+    stale = finalize_task_log_cas(
+        db,
+        hot_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.SUCCESS,
+        reason="session_build_completed",
+        source="late_worker",
+        lease_owner="queue-hot-worker",
+    )
+    assert stale.applied is False
+    db.refresh(hot_log)
+    assert hot_log.status == TaskStatus.CANCELLED
+    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 1
+
+    # Same transaction: the FULL claim succeeds because the dedupe slot is free.
+    full_log, created = create_pending_task_log(
+        db,
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=7,
+        detail_json={"scan_mode": "full", "source_id": 7},
+    )
+    assert created is True
+    assert full_log.id != hot_log.id
+    db.commit()
+
+
+def test_supersede_cancellation_transitions_are_allowed() -> None:
+    """``TASK_LOG_ALLOWED_TRANSITIONS`` admits both supersede edges (no new states)."""
+    assert (TaskStatus.PENDING, TaskStatus.CANCELLED) in TASK_LOG_ALLOWED_TRANSITIONS
+    assert (TaskStatus.RUNNING, TaskStatus.CANCELLED) in TASK_LOG_ALLOWED_TRANSITIONS
+
+
+def test_finalize_task_log_cas_stamps_cancel_requested_in_same_update(db_session: Session) -> None:
+    """``cancel_requested`` rides the single conditional UPDATE and syncs only on apply."""
+    db = db_session
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=1,
+        status=TaskStatus.RUNNING,
+        lease_owner="queue-cancel-1",
+        detail_json={"scan_mode": "hot"},
+    )
+    db.add(task_log)
+    db.commit()
+
+    result = finalize_task_log_cas(
+        db,
+        task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.CANCELLED,
+        reason="user_cancel",
+        source="test",
+        message="cancelled",
+        cancel_requested=True,
+        lease_owner="queue-cancel-1",
+    )
+    db.commit()
+    db.refresh(task_log)
+    assert result.applied is True
+    assert task_log.status == TaskStatus.CANCELLED
+    assert task_log.cancel_requested is True
+    assert task_log.finished_at is not None
+    assert _count_task_log_transitions(db, task_log.id, to_status="cancelled") == 1
 
 
 # ===========================================================================
@@ -542,6 +809,77 @@ def test_recovery_is_noop_when_lease_still_fresh(db_session: Session) -> None:
     db.commit()
     db.refresh(task_log)
     assert task_log.status == TaskStatus.RUNNING
+
+
+def test_daily_summary_callback_failure_rolls_back_only_its_row(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raising ``on_daily_summary_terminal`` keeps the row RUNNING for the next sweep.
+
+    The callback runs inside the row's SAVEPOINT: its exception must
+    roll back the TIMEOUT flip too (attempt stays active, counter
+    stays 0, sweep does not raise) so the next heartbeat retries the
+    whole row instead of stranding a TIMEOUT TaskLog over a live
+    attempt.
+    """
+    db = db_session
+    now = datetime.now(timezone.utc)
+    task_log = TaskLog(
+        task_type=TaskType.DAILY_SUMMARY_GENERATION,
+        status=TaskStatus.RUNNING,
+        started_at=now - timedelta(hours=2),
+        last_heartbeat_at=now - timedelta(hours=2),
+        lease_expires_at=now - timedelta(hours=1),
+    )
+    db.add(task_log)
+    db.flush()
+    attempt = DailySummaryGenerationAttempt(
+        summary_date=date(2026, 11, 20),
+        attempt_no=1,
+        status="running",
+        task_log_id=task_log.id,
+        triggered_by="schedule",
+        started_at=now - timedelta(hours=2),
+        claimed_at=now - timedelta(hours=2),
+    )
+    db.add(attempt)
+    db.commit()
+
+    monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
+
+    def _raising_callback(task_log_id: int, outcome: str) -> None:
+        raise RuntimeError("simulated repository outage")
+
+    dispatcher = FakeTaskDispatcher()
+    assert (
+        recover_timed_out_tasks(
+            db, now, dispatcher=dispatcher, on_daily_summary_terminal=_raising_callback
+        )
+        == 0
+    )
+    db.commit()
+    db.refresh(task_log)
+    db.refresh(attempt)
+    assert task_log.status == TaskStatus.RUNNING
+    assert attempt.status == "running"
+
+    # The next healthy sweep recovers the whole row (TaskLog + attempt).
+    terminalized: list[tuple[int, str]] = []
+
+    assert (
+        recover_timed_out_tasks(
+            db,
+            now,
+            dispatcher=dispatcher,
+            on_daily_summary_terminal=lambda tid, outcome: terminalized.append((tid, outcome)),
+        )
+        == 1
+    )
+    db.commit()
+    db.refresh(task_log)
+    assert task_log.status == TaskStatus.TIMEOUT
+    assert terminalized == [(int(task_log.id), "timed_out")]
 
 
 # ===========================================================================
@@ -833,8 +1171,8 @@ def test_heartbeat_aggregates_results_no_branching(
     The :func:`src.tasks._task_maintenance_orchestration.datetime`
     attribute is the only environmental patch the orchestrator exposes
     for time control (the heartbeat reads ``datetime.now(timezone.utc)``
-    directly; no clock port is wired yet). The patch is the minimal
-    seam noted by the audit for the ``now.minute == 0`` branch.
+    directly; there is no time-source indirection). The patch is the
+    minimal seam noted by the audit for the ``now.minute == 0`` branch.
     """
     import src.tasks._task_maintenance_orchestration as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
@@ -977,8 +1315,8 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
     no internal call counts.
 
     Same env patch on the orchestrator's :mod:`datetime` as the minute-zero
-    test above; documented in the audit as the only available seam until
-    the heartbeat reads a clock port.
+    test above; documented in the audit as the only available seam: the
+    heartbeat reads ``datetime.now`` directly.
     """
     import src.tasks._task_maintenance_orchestration as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module

@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.application.container_holder import get_container
+from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.db.session import task_db_session
 from src.services.dispatch.outbox import (
     flush_task_deliveries,
@@ -37,8 +38,50 @@ from src.services.maintenance import (
     recover_orphan_pending_tasks,
     recover_timed_out_tasks,
 )
+from src.services.maintenance.running_lease_recovery import (
+    DailySummaryTerminalCallback,
+    DailySummaryTerminalOutcome,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def make_daily_summary_terminal_callback(db: Any) -> DailySummaryTerminalCallback:
+    """Build the lease-sweep → attempt-terminalization bridge.
+
+    The recovery policy (services layer) owns the ``TaskLog`` flip; the
+    correlated ``DailySummaryGenerationAttempt`` lives behind the
+    application-layer repository the services layer must not import.
+    This closure is what the heartbeat injects: it resolves the
+    terminalized ``task_log_id`` to the active attempt (if any — a row
+    can die before its claim commits) and drives it to ``timed_out`` /
+    ``cancelled`` through the repository's guarded transitions. Runs
+    inside the sweep's per-row SAVEPOINT on the heartbeat's session;
+    the heartbeat owns the single commit.
+    """
+
+    def on_daily_summary_terminal(
+        task_log_id: int,
+        outcome: DailySummaryTerminalOutcome,
+    ) -> None:
+        repo = DailySummaryAttemptRepository(db)
+        attempt = repo.find_active_for_task_log(task_log_id)
+        if attempt is None:
+            return
+        if outcome == "timed_out":
+            repo.mark_timed_out(
+                int(attempt.id),
+                last_error=(
+                    f"Recovery sweep terminalized task_log_id={task_log_id} before it reported"
+                ),
+            )
+        else:
+            repo.mark_cancelled(
+                int(attempt.id),
+                last_error=f"Recovery sweep cancelled task_log_id={task_log_id} after lease expiry",
+            )
+
+    return on_daily_summary_terminal
 
 
 def _persist_heartbeat_counters(db: Any, counters: dict[str, int]) -> None:
@@ -85,7 +128,12 @@ def run_heartbeat() -> dict[str, int]:
                 now = datetime.now(timezone.utc)
                 dispatcher = get_container().dispatcher
                 dispatched_hot = dispatch_hot_builds(db, dispatcher=dispatcher)
-                leases_recovered = recover_timed_out_tasks(db, now, dispatcher=dispatcher)
+                leases_recovered = recover_timed_out_tasks(
+                    db,
+                    now,
+                    dispatcher=dispatcher,
+                    on_daily_summary_terminal=make_daily_summary_terminal_callback(db),
+                )
                 pending_recovered = recover_orphan_pending_tasks(db, now, dispatcher=dispatcher)
                 redelivered = _redeliver(db)
 
@@ -141,5 +189,6 @@ def _redeliver(db: Any) -> int:
 
 __all__ = [
     "_persist_heartbeat_counters",
+    "make_daily_summary_terminal_callback",
     "run_heartbeat",
 ]

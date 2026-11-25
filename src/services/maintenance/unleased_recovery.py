@@ -26,6 +26,13 @@ The two policies:
 Each helper returns the deterministic ``int`` counter the heartbeat
 aggregator reports as ``pending_recovered``.
 
+Daily-summary attempts are **not** terminalized here by design: a
+PENDING ``TaskLog`` never has a correlated
+``DailySummaryGenerationAttempt`` — the worker claims the attempt only
+after binding the row to RUNNING — so the attempt watchdog lives
+exclusively in :mod:`.running_lease_recovery` (its
+``on_daily_summary_terminal`` callback).
+
 Concurrency safety
 ==================
 
@@ -41,7 +48,7 @@ spec pins down.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -49,15 +56,12 @@ from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.celery_app import celery_app
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
+from src.core.time_utils import _as_utc
 from src.models.task_log import TaskLog
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
 from src.services.pipeline_state import apply_task_status
 
 logger = logging.getLogger(__name__)
-
-
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def recover_unleased_pending_tasks(
@@ -150,7 +154,11 @@ def recover_orphan_pending_tasks(
 
     Returns the deterministic count of rows that flipped to a
     terminal status in this call (the heartbeat aggregator reports
-    it as ``pending_recovered``).
+    it as ``pending_recovered``). Each lease-expired row is recovered
+    inside its own ``db.begin_nested()`` SAVEPOINT — the heartbeat
+    owns the single sweep-wide commit, so a lost CAS or a dispatcher
+    error on one row rolls back only that row and the counter reflects
+    rows that actually applied.
     """
     recovered = recover_unleased_pending_tasks(db, now)
     stale_before = now - timedelta(seconds=settings.ANALYSIS_PENDING_GRACE_SECONDS)
@@ -169,20 +177,31 @@ def recover_orphan_pending_tasks(
             or _as_utc(item.lease_expires_at) > now
         ):
             continue
-        if item.task_type == TaskType.SESSION_ANALYSIS:
-            resume_lost_analysis(db, item, now, dispatcher=dispatcher)
-        else:
-            apply_task_status(
-                db,
-                item,
-                TaskStatus.TIMEOUT,
-                reason="pending_task_lease_expired",
-                source="recover_orphan_pending_tasks",
+        try:
+            with db.begin_nested():
+                if item.task_type == TaskType.SESSION_ANALYSIS:
+                    applied = resume_lost_analysis(db, item, now, dispatcher=dispatcher)
+                else:
+                    apply_task_status(
+                        db,
+                        item,
+                        TaskStatus.TIMEOUT,
+                        reason="pending_task_lease_expired",
+                        source="recover_orphan_pending_tasks",
+                    )
+                    item.finished_at = now
+                    item.message = "Pending task orphaned after expired worker lease"
+                    applied = True
+        except Exception:
+            logger.exception(
+                "Orphan-pending recovery failed for task_log_id=%s task_type=%s; sweep continues",
+                item.id,
+                item.task_type,
             )
-            item.finished_at = now
-            item.message = "Pending task orphaned after expired worker lease"
+            applied = False
 
-        recovered += 1
+        if applied:
+            recovered += 1
 
     return recovered
 

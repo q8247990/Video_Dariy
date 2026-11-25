@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -54,7 +55,6 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 
@@ -424,7 +424,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
             dedupe_key=f"session_analysis|{session.id}",
             status=TaskStatus.RUNNING,
             lease_owner="q-rerun",
-            detail_json={"priority": "hot", "generation": 0, "analysis_run_id": "rerun-run"},
+            detail_json={"priority": "hot", "analysis_run_id": "rerun-run"},
         )
         db.add(task_log)
         db.commit()
@@ -432,7 +432,6 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
         guards = ClaimGuards(
             task_log_id=task_log.id,
             analysis_run_id="rerun-run",
-            generation=0,
             lease_owner="q-rerun",
         )
         sub_chunk = SubChunkPlan(
@@ -452,7 +451,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
             user_prompt="user",
             frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
         )
-        mark_checkpoint_processing(db, claim=guards, checkpoint=first, lease_owner="q-rerun")
+        mark_checkpoint_processing(db, claim=guards, checkpoint=first)
         write_sub_chunk_checkpoint(
             db,
             claim=guards,
@@ -485,7 +484,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
         assert second.state == "pending"
         assert second.total_tokens == 0
 
-        mark_checkpoint_processing(db, claim=guards, checkpoint=second, lease_owner="q-rerun")
+        mark_checkpoint_processing(db, claim=guards, checkpoint=second)
         write_sub_chunk_checkpoint(
             db,
             claim=guards,

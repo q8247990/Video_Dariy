@@ -24,12 +24,9 @@ from src.services.analysis.contracts import (
     NOT_FOUND_RETRY_DELAYS_SECONDS,
     POSTGRES_RETRYABLE_SQLSTATES,
 )
-from src.services.analysis.execute import ClaimGuards, record_recovery_failure
-from src.services.dispatch import (
-    bind_or_create_running_task_log,
-    finalize_task_log,
-)
-from src.services.pipeline_state import transition_session, transition_task_log
+from src.services.analysis.execute import ClaimGuards
+from src.services.dispatch import bind_or_create_running_task_log
+from src.services.pipeline_state import finalize_task_log_cas, transition_session
 
 # --- claim.py ---
 logger = logging.getLogger(__name__)
@@ -54,14 +51,12 @@ class ClaimContext:
     source: VideoSource
     task_log: TaskLog
     analysis_run_id: str
-    generation: int
     lease_owner: str | None
 
     def to_guards(self) -> ClaimGuards:
         return ClaimGuards(
             task_log_id=self.task_log.id,
             analysis_run_id=self.analysis_run_id,
-            generation=self.generation,
             lease_owner=self.lease_owner,
         )
 
@@ -224,18 +219,15 @@ def _build_claim_context(
     task_log: TaskLog,
     analysis_run_id: str,
 ) -> tuple[ClaimContext, None]:
-    """Mirror ``recovery_attempt`` into ``detail_json["generation"]``.
+    """Stamp ``analysis_run_id`` into ``detail_json`` and capture the guards.
 
-    Doing it here (rather than relying on the heartbeat to bump it
-    later) means a worker that crashes *after* a fresh re-claim
-    already has a generation one greater than the previous claim.
-    The detail_json mutation is committed immediately so subsequent
-    calls to :func:`enforce_fencing` see the freshly-stamped
-    generation / analysis_run_id values.
+    The TaskLog row itself is the ownership fact every later write is
+    gated on (``status = RUNNING`` + ``lease_owner``); the run id is
+    mirrored into ``detail_json`` purely for post-mortem traceability.
+    The mutation is committed immediately so a crash after this point
+    still leaves the row attributable to this run.
     """
     detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
-    generation = int(detail.get("generation") or task_log.recovery_attempt)
-    detail["generation"] = generation
     detail["analysis_run_id"] = analysis_run_id
     task_log.detail_json = detail
     flag_modified(task_log, "detail_json")
@@ -246,7 +238,6 @@ def _build_claim_context(
         source=source,
         task_log=task_log,
         analysis_run_id=analysis_run_id,
-        generation=generation,
         lease_owner=lease_owner,
     ), None
 
@@ -260,7 +251,13 @@ def finalize_skip(
     outcome: SkipOutcome,
     priority: str,
 ) -> dict[str, Any]:
-    """Mark the TaskLog as SKIPPED and return the slim task's response dict."""
+    """Mark the TaskLog as SKIPPED and return the slim task's response dict.
+
+    Finalize is one CAS — no transition_task_log + finalize_task_log
+    pair anymore. ``RUNNING -> SKIPPED`` is gated on this worker's own
+    ``lease_owner``; a lost CAS writes nothing and just yields the skip
+    response.
+    """
     detail = {
         "session_id": session_id,
         "skipped": True,
@@ -270,15 +267,17 @@ def finalize_skip(
     if outcome.current_status is not None:
         detail["current_status"] = outcome.current_status
 
-    transition_task_log(
+    finalize_task_log_cas(
         db,
         task_log.id,
         TaskStatus.RUNNING,
         TaskStatus.SKIPPED,
         reason="analysis_skipped",
         source="skip_analysis_task",
+        message=outcome.detail_message,
+        detail_json=detail,
+        lease_owner=task_log.lease_owner,
     )
-    finalize_task_log(db, task_log, TaskStatus.SKIPPED, outcome.detail_message, detail)
     db.commit()
     return {"events_created": 0, "skipped": True, "reason": outcome.reason}
 
@@ -307,31 +306,6 @@ def mark_session_sealed_for_retry(db: Session, session_id: int) -> None:
 
 
 # --- claim.py ---
-def handle_deadlock_retry_exhausted(
-    db: Session,
-    *,
-    exc: BaseException,
-    claim: ClaimContext,
-    session_id: int,
-) -> None:
-    """Mark the run as FAILED once the deadlock retry budget is exhausted."""
-    record_recovery_failure(
-        db,
-        claim=claim.to_guards(),
-        task_log=claim.task_log,
-        error=exc,
-        failed_chunk_index=None,
-        failed_sub_chunk_index=None,
-        last_prompt_text=None,
-        last_response_text=None,
-        last_raw_response_text=None,
-        priority="hot",
-        session_id=session_id,
-    )
-    db.commit()
-
-
-# --- claim.py ---
 def is_deadlock_operational_error(exc: BaseException) -> bool:
     """Return True if ``exc`` is a PG deadlock / serialization fault."""
     if not isinstance(exc, OperationalError):
@@ -354,7 +328,6 @@ __all__ = [
     "claim_session_for_analysis",
     "finalize_skip",
     "finalize_stale_message",
-    "handle_deadlock_retry_exhausted",
     "is_deadlock_operational_error",
     "mark_session_sealed_for_retry",
     "purge_stale_checkpoints",

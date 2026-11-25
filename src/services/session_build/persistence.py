@@ -58,14 +58,11 @@ from src.services.session_build.reducer import (
     ReducerAppendAction,
     ReducerPlan,
     ReducerSessionToCreate,
+    _calculate_session_duration_seconds,
 )
 from src.services.session_build.types import InsertedFile
 
 logger = logging.getLogger(__name__)
-
-
-def _calculate_session_duration_seconds(start_time: datetime, end_time: datetime) -> int:
-    return max(0, int((end_time - start_time).total_seconds()))
 
 
 def find_open_sessions_for_source(

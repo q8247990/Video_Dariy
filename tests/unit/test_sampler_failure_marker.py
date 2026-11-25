@@ -32,12 +32,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from src.core.config import settings
 from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY, build_frame_sampling_payload
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.app_runtime_state import AppRuntimeState
@@ -52,7 +54,6 @@ from src.models.video_source import VideoSource
 from src.services.analysis.execute import PROVISIONAL_FRAMES_FINGERPRINT
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.types import FrameSample, FrameSet
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -561,3 +562,9 @@ def _recognition_result_json(index: int) -> str:
         ],
         analysis_notes=[],
     ).model_dump_json()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_video_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Availability checks resolve files under ``VIDEO_ROOT_PATH``."""
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path))

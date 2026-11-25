@@ -169,7 +169,7 @@ def test_retry_daily_summary(pg_db: Session) -> None:
 
 def test_retry_unsupported_task_type(pg_db: Session) -> None:
     log = TaskLog(
-        task_type=TaskType.WEBHOOK_PUSH,
+        task_type="unknown_task_type",
         task_target_id=None,
         status=TaskStatus.FAILED,
     )

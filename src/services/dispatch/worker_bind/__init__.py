@@ -4,8 +4,8 @@ The worker-bind helper is the **idempotency seam** where a Celery
 ``task_id`` (the ``outbox_event.event_id`` UUID string) meets the
 ``TaskLog`` lifecycle. It is called by every consumer-side Celery
 task (``hot_build_task``, ``full_build_task``,
-``analyze_session_task``, ``generate_daily_summary_task``,
-``send_webhook_task``) right after the worker picks up the message.
+``analyze_session_task``, ``generate_daily_summary_task``) right
+after the worker picks up the message.
 
 The function has three behavioural branches:
 

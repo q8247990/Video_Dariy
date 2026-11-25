@@ -13,8 +13,8 @@ Every helper this module calls is either:
   :func:`parse_video_recognition_output`), or
 * reached through the :class:`~src.services.analysis.contracts.AnalysisPorts`
   bundle — the plan / video-URL / event-replace / frame-set helpers.
-  Tests inject a scripted :class:`AnalysisPorts` via the task-layer holder
-  (:func:`src.tasks._container.set_analysis_ports_for_tests`) or via
+  Tests inject a scripted :class:`AnalysisPorts` via the application-layer holder
+  (:func:`src.application.container_holder.set_analysis_ports_for_tests`) or via
   the ``ports`` kwarg on :func:`run_session_analysis`, so the
   orchestrator no longer needs monkey-patchable names for those
   helpers.
@@ -42,7 +42,6 @@ from src.models.video_source import VideoSource
 from src.services.analysis import (
     RAW_MP4_NUM_FRAMES,
     ClaimGuards,
-    DeadlockRetrySignal,
     LateWorkerFencingError,
     build_sub_chunk_extra_body,
     cancel_session,
@@ -60,7 +59,6 @@ from src.services.analysis import (
     write_sub_chunk_checkpoint,
     write_token_usage,
 )
-from src.services.analysis.claim import handle_deadlock_retry_exhausted
 from src.services.analysis.continuity import load_previous_session_subjects
 from src.services.analysis.contracts import DEADLOCK_MAX_RETRIES, AnalysisPorts, RawResponseCapture
 from src.services.analysis.execute import build_provider_client, enforce_fencing, execute_sub_chunk
@@ -73,9 +71,8 @@ from src.services.analysis.finalize import (
 )
 from src.services.analysis.plan import SubChunkPlan
 from src.services.attention import attention_keys_for_db
-from src.services.dispatch import ensure_task_not_cancelled, finalize_task_log
+from src.services.dispatch import ensure_task_not_cancelled
 from src.services.dispatch.cancel import TaskCancellationRequested
-from src.services.dispatch.lease import renew_task_lease
 from src.services.frame_sampling import (
     INPUT_MODE_IMAGE,
     INPUT_MODE_VIDEO,
@@ -84,6 +81,7 @@ from src.services.frame_sampling import (
     conservative_tokens_per_image,
     content_signature,
     estimate_prompt_tokens,
+    frame_timestamps,
     is_frame_acquisition_failure,
     record_frame_sampling_failure,
     record_frame_sampling_success,
@@ -94,7 +92,7 @@ from src.services.frame_sampling.types import FrameSample
 from src.services.home_profile import build_home_context
 from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import enforce_token_quota, record_token_usage
-from src.services.pipeline_state import transition_session, transition_task_log
+from src.services.pipeline_state import finalize_task_log_cas, transition_session
 from src.services.prompt_builder.v2.video_recognition import build_strategy_note
 from src.services.provider_generation_limits import (
     get_generation_limits,
@@ -226,11 +224,6 @@ def _derive_frame_plan(
     return plan, frame_plan_detail
 
 
-def _synthetic_frame_timestamps(duration_seconds: float, frame_count: int) -> tuple[float, ...]:
-    """The timestamps :func:`compute_frame_plan` emits for ``frame_count`` frames."""
-    return tuple(index * duration_seconds / frame_count for index in range(frame_count))
-
-
 def _build_image_prompts(
     source: VideoSource,
     home_context: dict[str, Any],
@@ -289,7 +282,7 @@ def _plan_image_prompts(
             home_context,
             session,
             plan_item,
-            _synthetic_frame_timestamps(plan_item.duration_seconds, frame_count),
+            frame_timestamps(plan_item.duration_seconds, frame_count),
             previous_subjects=previous_subjects,
         )
 
@@ -408,8 +401,7 @@ def run_session_analysis(
     pipeline against a deterministic media layout without monkey-patching
     any module-level name in this file.
     """
-    from src.application.container_holder import get_container
-    from src.tasks._container import get_analysis_ports
+    from src.application.container_holder import get_analysis_ports, get_container
 
     if ports is None:
         ports = get_analysis_ports()
@@ -530,9 +522,10 @@ def _claim_owns_task_log(guards: ClaimGuards) -> bool:
     """Return True when ``guards`` still match the live TaskLog row.
 
     Reads the row through a fresh session: the long-lived orchestration
-    session may hold a stale in-memory TaskLog while the heartbeat bumps the
-    generation from another connection. ``False`` means a recovery worker
-    owns the task and every row must be left to that owner.
+    session may hold a stale in-memory TaskLog while a recovery beat
+    terminalizes the row from another connection. ``False`` means a
+    recovery worker owns the task and every row must be left to that
+    owner.
     """
     try:
         with task_db_session() as check_db:
@@ -675,8 +668,11 @@ def _run_sub_chunk_loop(
                 # Pre-sampler transaction: persist the frame plan (so a
                 # sampler failure still leaves it in detail_json) and own
                 # the checkpoint row so the failure is fenced to a real
-                # row (checkpoint ``error`` + session ``PARTIAL``).
+                # row (checkpoint ``error`` + session ``PARTIAL``). The
+                # TaskLog gate fronts the frame_plan detail write too —
+                # a zombie must not stamp a row recovery already owns.
                 with task_db_session() as pre_sample_db:
+                    enforce_fencing(pre_sample_db, claim=guards)
                     _write_frame_plan_detail(
                         pre_sample_db,
                         claim.task_log.id,
@@ -789,9 +785,6 @@ def _run_sub_chunk_loop(
             last_sub_chunk_index=None,
             message=str(exc),
         )
-    except DeadlockRetrySignal as exc:
-        handle_deadlock_retry_exhausted(db, exc=exc, claim=claim, session_id=claim.session.id)
-        raise self.retry(exc=exc.original, countdown=2 ** (self.request.retries + 1)) from exc
     except LateWorkerFencingError as exc:
         return _handle_late_worker_fencing(
             db=db,
@@ -848,10 +841,14 @@ def _finalize_session_frame_budget_exhausted(
     TaskLog finalizes as SUCCESS. ``frame_budget_exhausted`` is merged
     into ``TaskLog.detail_json`` without clobbering existing keys —
     the analysed files' ``frame_plan`` survives.
+
+    Same terminal-write ordering as :func:`finalize_session_success`:
+    the single TaskLog CAS (``RUNNING -> SUCCESS``, gated on the
+    worker's own lease) runs first; on CAS loss nothing else is
+    touched.
     """
     if replace_session_events_fn is None:
         replace_session_events_fn = replace_session_events
-    enforce_fencing(db, claim=guards)
     # Expire cached session fields so the CAS UPDATE in
     # ``transition_session`` starts from current state (the
     # ``synchronize_session=False`` flag leaves the in-memory copy
@@ -860,13 +857,6 @@ def _finalize_session_frame_budget_exhausted(
     structured_results, events_to_persist = completed_results_for_run(
         db, claim.session, plan.analysis_run_id
     )
-    merge_session_fields(
-        claim.session,
-        structured_results,
-        events_to_persist,
-        attention_keys=attention_keys_for_db(db),
-    )
-    replaced_deleted_count = replace_session_events_fn(db, claim.session.id, events_to_persist)
 
     budget_detail = {
         "limit": frame_budget_limit,
@@ -874,11 +864,44 @@ def _finalize_session_frame_budget_exhausted(
         "files_analyzed": files_analyzed,
         "files_skipped": files_skipped,
     }
-    raw_detail = claim.task_log.detail_json
-    detail = dict(raw_detail) if isinstance(raw_detail, dict) else {}
-    detail["frame_budget_exhausted"] = budget_detail
-    claim.task_log.detail_json = detail
+    finalized = finalize_task_log_cas(
+        db,
+        claim.task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.SUCCESS,
+        reason="frame_budget_exhausted",
+        source="analyze_session_task",
+        message=(
+            f"Analyzed session across {file_count} files; stopped at the frame budget "
+            f"(limit {frame_budget_limit}, {frames_acquired} frames acquired, "
+            f"{files_analyzed} files analyzed, {files_skipped} skipped)."
+        ),
+        detail_json={
+            "session_id": claim.session.id,
+            "events_created": len(events_to_persist),
+            "file_count": file_count,
+            "recognized_sub_chunks": files_analyzed,
+            "priority": priority,
+            "frame_budget_exhausted": budget_detail,
+        },
+        lease_owner=guards.lease_owner,
+    )
+    if not finalized.applied:
+        return {
+            "events_created": 0,
+            "skipped": True,
+            "reason": "task_log_fencing_conflict",
+            "session_id": claim.session.id,
+            "priority": priority,
+        }
 
+    merge_session_fields(
+        claim.session,
+        structured_results,
+        events_to_persist,
+        attention_keys=attention_keys_for_db(db),
+    )
+    replaced_deleted_count = replace_session_events_fn(db, claim.session.id, events_to_persist)
     completed = transition_session(
         db,
         claim.session.id,
@@ -899,30 +922,10 @@ def _finalize_session_frame_budget_exhausted(
             "priority": priority,
         }
     claim.session.last_analyzed_at = datetime.now(timezone.utc)
-    transition_task_log(
-        db,
-        claim.task_log.id,
-        TaskStatus.RUNNING,
-        TaskStatus.SUCCESS,
-        reason="frame_budget_exhausted",
-        source="analyze_session_task",
-    )
-    finalize_task_log(
-        db,
-        claim.task_log,
-        TaskStatus.SUCCESS,
-        f"Analyzed session across {file_count} files; stopped at the frame budget "
-        f"(limit {frame_budget_limit}, {frames_acquired} frames acquired, "
-        f"{files_analyzed} files analyzed, {files_skipped} skipped).",
-        {
-            "session_id": claim.session.id,
-            "events_created": len(events_to_persist),
-            "events_replaced_deleted": replaced_deleted_count,
-            "file_count": file_count,
-            "recognized_sub_chunks": files_analyzed,
-            "priority": priority,
-        },
-    )
+    task_log_detail = claim.task_log.detail_json
+    merged_detail = dict(task_log_detail) if isinstance(task_log_detail, dict) else {}
+    merged_detail.update({"events_replaced_deleted": replaced_deleted_count})
+    claim.task_log.detail_json = merged_detail
     db.commit()
     return {
         "events_created": len(events_to_persist),
@@ -1039,7 +1042,6 @@ def _handle_loop_exception(
     record_recovery_failure(
         db,
         claim=guards,
-        task_log=claim.task_log,
         error=exc,
         failed_chunk_index=None,
         failed_sub_chunk_index=None,
@@ -1164,9 +1166,7 @@ def _run_one_sub_chunk(
                 pre_db,
                 claim=guards,
                 checkpoint=checkpoint,
-                lease_owner=claim.task_log.lease_owner or "",
             )
-            renew_task_lease(pre_db, claim.task_log.id, claim.task_log.lease_owner or "")
             enforce_token_quota(pre_db, provider)
         pre_db.commit()
         if has_frames:
@@ -1257,7 +1257,6 @@ def _run_one_sub_chunk(
                 frame_count=len(frames),
                 frame_source=frame_source,
             )
-        renew_task_lease(post_db, claim.task_log.id, claim.task_log.lease_owner or "")
         post_db.commit()
     return prepared, result
 
@@ -1301,7 +1300,6 @@ def _handle_top_level_failure(
     record_recovery_failure(
         db,
         claim=claim.to_guards(),
-        task_log=claim.task_log,
         error=exc,
         failed_chunk_index=None,
         failed_sub_chunk_index=None,

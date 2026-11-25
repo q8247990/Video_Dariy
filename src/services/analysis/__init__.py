@@ -11,7 +11,7 @@ One module per stage keeps the analyzer readable:
 ``execute``
     Resolve the provider, run one vision call, persist the checkpoint.
 ``finalize``
-    Aggregate results, transition the session, enqueue webhooks.
+    Aggregate results and transition the session.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from src.services.analysis.claim import (
     claim_session_for_analysis,
     finalize_skip,
     finalize_stale_message,
-    handle_deadlock_retry_exhausted,
     is_deadlock_operational_error,
     mark_session_sealed_for_retry,
     purge_stale_checkpoints,
@@ -32,14 +31,11 @@ from src.services.analysis.contracts import (
     NOT_FOUND_RETRY_DELAYS_SECONDS,
     POSTGRES_RETRYABLE_SQLSTATES,
     RAW_MP4_NUM_FRAMES,
-    WEBHOOK_EVENT_SESSION_ANALYZED,
     AnalysisPorts,
     AnalysisStageError,
-    DeadlockRetrySignal,
     FrameSetFn,
     LateWorkerFencingError,
     RawResponseCapture,
-    RecoverySignalError,
     build_analysis_ports,
 )
 from src.services.analysis.execute import (
@@ -67,9 +63,7 @@ from src.services.analysis.execute import (
 from src.services.analysis.finalize import (
     cancel_session,
     completed_results_for_run,
-    enroll_session_analyzed_webhooks,
     finalize_session_success,
-    find_session_analyzed_subscribers,
     merge_session_fields,
     record_failed_transition,
     record_partial_failure_transition,
@@ -91,7 +85,6 @@ __all__ = [
     "ClaimGuards",
     "CheckpointWriteResult",
     "DEADLOCK_MAX_RETRIES",
-    "DeadlockRetrySignal",
     "FRAMES_FINGERPRINT_PREFIX",
     "FrameSetFn",
     "LateWorkerFencingError",
@@ -100,12 +93,10 @@ __all__ = [
     "PROVISIONAL_FRAMES_FINGERPRINT",
     "RAW_MP4_NUM_FRAMES",
     "RawResponseCapture",
-    "RecoverySignalError",
     "SkipOutcome",
     "SubChunkPlan",
     "SubChunkRunResult",
     "VIDEO_FINGERPRINT_PREFIX",
-    "WEBHOOK_EVENT_SESSION_ANALYZED",
     "analysis_run_id_for_paths",
     "build_analysis_plan",
     "build_analysis_ports",
@@ -117,15 +108,12 @@ __all__ = [
     "claim_session_for_analysis",
     "completed_results_for_run",
     "enforce_fencing",
-    "enroll_session_analyzed_webhooks",
     "execute_sub_chunk",
     "finalize_session_success",
     "finalize_skip",
     "finalize_stale_message",
-    "find_session_analyzed_subscribers",
     "frames_mode_frame_fingerprint",
     "get_or_create_checkpoint",
-    "handle_deadlock_retry_exhausted",
     "is_deadlock_operational_error",
     "mark_checkpoint_error",
     "mark_checkpoint_processing",

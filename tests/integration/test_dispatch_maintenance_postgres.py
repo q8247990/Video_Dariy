@@ -39,6 +39,7 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent as OutboxEventRow
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery
@@ -161,6 +162,62 @@ def test_expired_lease_recovered_exactly_once(
         assert refreshed.status == TaskStatus.TIMEOUT
 
 
+def test_heartbeat_terminalizes_daily_summary_attempt(
+    postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real heartbeat injects the attempt watchdog: TIMEOUT row + timed_out attempt.
+
+    Pins the heartbeat → ``on_daily_summary_terminal`` wiring (the
+    services layer only invokes the injected callback; the tasks layer
+    owns the repository), so deleting the wiring or the injection
+    fails here, not in production.
+    """
+    monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
+    factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
+    monkeypatch.setattr(
+        "src.tasks._task_maintenance_orchestration.task_db_session",
+        lambda: _task_db_session(factory),
+    )
+
+    now = datetime.now(timezone.utc)
+    with Session(postgres_migrated_engine) as db:
+        task_log = TaskLog(
+            task_type=TaskType.DAILY_SUMMARY_GENERATION,
+            status=TaskStatus.RUNNING,
+            started_at=now - timedelta(hours=2),
+            last_heartbeat_at=now - timedelta(hours=2),
+            lease_expires_at=now - timedelta(hours=1),
+            detail_json={"target_date": "2026-11-23"},
+        )
+        db.add(task_log)
+        db.flush()
+        attempt = DailySummaryGenerationAttempt(
+            summary_date=datetime(2026, 11, 23).date(),
+            attempt_no=1,
+            status="running",
+            task_log_id=task_log.id,
+            triggered_by="schedule",
+            started_at=now - timedelta(hours=2),
+            claimed_at=now - timedelta(hours=2),
+        )
+        db.add(attempt)
+        db.commit()
+        task_log_id, attempt_id = int(task_log.id), int(attempt.id)
+
+    heartbeat()
+
+    with Session(postgres_migrated_engine) as db:
+        refreshed_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed_attempt = (
+            db.query(DailySummaryGenerationAttempt)
+            .filter(DailySummaryGenerationAttempt.id == attempt_id)
+            .one()
+        )
+        assert refreshed_log.status == TaskStatus.TIMEOUT
+        assert refreshed_attempt.status == "timed_out"
+        assert refreshed_attempt.failure_reason == "timeout"
+
+
 def test_late_message_short_circuits_semantics(
     postgres_migrated_engine: Engine,
 ) -> None:
@@ -231,9 +288,9 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
     The ``datetime`` pin is a documented fallback — the missing-scan
     stage is gated on ``now.minute == 0`` and
     :func:`src.tasks._task_maintenance_orchestration.run_heartbeat` reads
-    :func:`datetime.datetime.now` directly (not the container
-    ``ClockPort``), so without the pin the sweep would silently no-op
-    depending on wall-clock minute.
+    :func:`datetime.datetime.now` directly (no time-source port is
+    wired), so without the pin the sweep would silently no-op depending
+    on wall-clock minute.
     """
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)

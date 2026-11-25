@@ -1,10 +1,21 @@
 """Finalize policy — terminal status transitions for a TaskLog row.
 
-Owns the in-place write that flips a row from RUNNING (or PENDING, in
-the cancelled-by-user path) to a terminal status. The companion
-helper :func:`finalize_cancelled_task_log` additionally sets
+``finalize_task_log`` performs the in-place write that flips a row
+from RUNNING (or PENDING, in the cancelled-by-user path) to a terminal
+status. It writes through
+:func:`src.services.pipeline_state.apply_task_status` — i.e. NO CAS —
+and is therefore restricted to callers that own a locked /
+freshly-loaded ORM row (the summarizer task bodies, the
+supersede sweeps, and the cancelled-by-user refresh path). The
+companion helper :func:`finalize_cancelled_task_log` additionally sets
 ``cancel_requested=True`` so subsequent stages short-circuit on the
 "user pressed stop" signal.
+
+**Worker terminal paths of the session pipeline must not use these
+helpers**: ``src.services.pipeline_state.finalize_task_log_cas`` is
+the single-CAS entry (status + ``finished_at`` + ``message`` + detail
+merge + audit in one gated UPDATE) so a zombie worker whose row was
+terminalized by recovery can never stamp it.
 """
 
 from __future__ import annotations

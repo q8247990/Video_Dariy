@@ -17,28 +17,29 @@ The split keeps the loop body in
 ``ANALYSIS_RECOVERY_MAX_ATTEMPTS`` budget logic local to this
 module.
 
-Outbox binding semantics
-========================
+Transaction ownership
+=====================
 
-The recovery writes an :class:`OutboxEvent` row bound to **the
-recovered task_log** (not a fresh one created by the dispatcher's
-``create_pending_task_log`` flow) so the publish-intent and the
-``TIMEOUT`` flip commit atomically. This is the same "write-only
-helper that sits in the same transaction as the state-machine CAS
-UPDATE" shape that justifies the existing
-``src.application.transition_log`` exemption in the architecture
-boundary test: the outbox row is the durable side-effect of the
-recovery, not an independent dispatch call.
+This policy never calls ``commit()`` / ``rollback()`` on ``db``: the
+heartbeat orchestrator (:mod:`src.tasks._task_maintenance_orchestration`)
+owns the single sweep-wide commit, and the caller
+(:mod:`.running_lease_recovery` / :mod:`.unleased_recovery`) wraps each
+row's recovery in its own ``db.begin_nested()`` SAVEPOINT. The
+``TIMEOUT`` flip, the session rollback, the inline audits and the
+dispatcher's fresh ``PENDING`` / ``TaskDelivery`` rows therefore
+commit **atomically**: a dispatcher error rolls the whole row back
+(via SAVEPOINT rollback) so the next sweep retries it, and a lost CAS
+writes nothing and simply reports ``applied=False``.
 
 The dispatcher ``dispatch_analyze_session`` call is still issued
 (for test observability via ``FakeTaskDispatcher`` and for the
 production ``CeleryTaskDispatcher`` to materialise the fresh
-``PENDING`` run that the worker will actually pick up). The two
-rows are deliberately distinct: the recovery's outbox row marks
-"this lease expired and was re-queued", the dispatcher's row
-materialises the new ``PENDING`` run. The worker-side
-``bind_or_create_running_task_log`` short-circuits the recovery's
-row (the matched task_log is terminal) and binds the dispatcher's
+``PENDING`` run that the worker will actually pick up). The two rows
+are deliberately distinct: the recovered ``TIMEOUT`` row records "this
+lease expired", the dispatcher's row materialises the new
+``PENDING`` run. The worker-side
+``bind_or_create_running_task_log`` short-circuits stale messages
+(the matched task_log is terminal) and binds the dispatcher's
 row to the new ``PENDING`` candidate.
 """
 
@@ -71,12 +72,15 @@ def resume_lost_analysis(
     *,
     dispatcher: TaskDispatcherPort,
 ) -> bool:
-    """Re-queue a lease-expired analysis worker via the outbox dispatcher.
+    """Terminalise a lease-expired analysis worker and (budget permitting) re-queue it.
 
-    Returns ``True`` when a fresh dispatch was issued; ``False`` when
-    the recovery budget was exhausted (the row is flipped to TIMEOUT
-    in that case) or when the CAS UPDATE lost the race against a
-    concurrent recovery beat.
+    Returns ``True`` when the recovery CAS applied — either the fresh
+    dispatch was issued or the recovery budget was exhausted (the row
+    is flipped to TIMEOUT in that case). Returns ``False`` when the
+    CAS lost the race against a concurrent beat (nothing was written).
+    The caller runs this inside a SAVEPOINT, so an exception from the
+    dispatcher rolls this row's work back without touching the rest
+    of the sweep.
 
     Mirrors the previous behaviour exactly — the existing
     ``tests/unit/test_task_maintenance.py::test_worker_loss_after_checkpoint_auto_resumes_exactly_once``
@@ -104,7 +108,6 @@ def resume_lost_analysis(
             source="resume_lost_analysis",
         )
         if not claimed.applied:
-            db.rollback()
             return False
         task_log.finished_at = now
         task_log.message = f"Automatic recovery limit reached for session {task_log.task_target_id}"
@@ -119,7 +122,7 @@ def resume_lost_analysis(
                 source="resume_lost_analysis",
                 task_log=task_log,
             )
-        return False
+        return True
 
     claimed = transition_task_log(
         db,
@@ -130,7 +133,6 @@ def resume_lost_analysis(
         source="resume_lost_analysis",
     )
     if not claimed.applied:
-        db.rollback()
         return False
     task_log.finished_at = now
     task_log.message = f"Analysis worker lease expired; automatic recovery {next_attempt} scheduled"
@@ -148,21 +150,14 @@ def resume_lost_analysis(
     priority = "hot"
     if isinstance(task_log.detail_json, dict):
         priority = str(task_log.detail_json.get("priority") or priority)
-    recovered_target_id = task_log.task_target_id
-    # Release the lock the CAS UPDATE took on the TIMEOUT row before the
-    # dispatch opens its own transaction; otherwise a concurrent recovery
-    # beat blocks until this session ends instead of seeing the flip.
-    db.commit()
-
     dispatcher.dispatch_analyze_session(
         db,
         AnalyzeSessionCommand(
-            session_id=recovered_target_id,
+            session_id=task_log.task_target_id,
             priority=priority,
             recovery_attempt=next_attempt,
         ),
     )
-    db.commit()
     return True
 
 

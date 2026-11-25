@@ -1,37 +1,30 @@
-"""Session finalization: aggregation, terminal transitions and webhook hooks."""
+"""Session finalization: aggregation and terminal transitions."""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from src.core.contracts import WEBHOOK_SIGNATURE_VERSION
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
-    TaskType,
 )
 from src.models.event_record import EventRecord
 from src.models.home_profile import HomeProfile
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
-from src.models.webhook_config import WebhookConfig
 from src.schemas.home_profile import FocusPointItem, coerce_focus_points
-from src.services.analysis.contracts import WEBHOOK_EVENT_SESSION_ANALYZED
-from src.services.analysis.execute import ClaimGuards, enforce_fencing
+from src.services.analysis.execute import ClaimGuards
 from src.services.attention import attention_keys_for_db, is_attention_event
-from src.services.dispatch import create_pending_task_log, finalize_task_log
-from src.services.dispatch.outbox import new_task_id, record_delivery
-from src.services.dispatch.task_command import TaskCommand
-from src.services.pipeline_state import transition_session, transition_task_log
+from src.services.pipeline_state import finalize_task_log_cas, transition_session
 from src.services.video_analysis.mapper import build_event_record_from_recognized_event
 from src.services.video_analysis.schemas import RecognitionResultDTO
-from src.services.webhook_payload import build_webhook_event_payload
-from src.services.webhook_subscription import webhook_subscribes
+
+logger = logging.getLogger(__name__)
 
 
 # --- aggregator.py ---
@@ -199,15 +192,51 @@ def finalize_session_success(
     deadline_prompts: list[str] | None = None,
     replace_session_events_fn: Any = None,
 ) -> dict[str, Any]:
-    """Fold checkpoints into session fields, replace events, transition to SUCCESS."""
+    """Terminalize the TaskLog first, then fold checkpoints / events / session.
+
+    Ordering is the fencing contract: the checkpoint reads are pure,
+    then ONE CAS (``RUNNING -> SUCCESS`` gated on this worker's own
+    ``lease_owner``) stakes the terminal transition. On CAS loss
+    nothing is touched — no event replacement, no session write, no
+    audit row — and the existing skip/conflict outcome is returned.
+    Only after the row is ours do events replace and the session
+    ``ANALYZING -> SUCCESS`` CAS run. Everything sits in one
+    transaction: if the session CAS loses, the caller's rollback
+    discards the TaskLog stamps too, so a half-finalized run is
+    unobservable.
+    """
     del deadline_prompts
-    enforce_fencing(db, claim=claim)
-    # Expire cached session fields so ``transition_session``'s CAS
-    # UPDATE sees the fresh ``analysis_status`` value — the
-    # ``synchronize_session=False`` flag on the CAS UPDATE leaves the
-    # in-memory copy stale otherwise.
+    # Expire cached session fields so the reads below — and the CAS
+    # UPDATE in ``transition_session`` — start from current DB state
+    # (the ``synchronize_session=False`` flag leaves the in-memory copy
+    # stale otherwise).
     db.expire(session)
     structured_results, events_to_persist = completed_results_for_run(db, session, analysis_run_id)
+    finalized = finalize_task_log_cas(
+        db,
+        task_log.id,
+        TaskStatus.RUNNING,
+        TaskStatus.SUCCESS,
+        reason="analysis_completed",
+        source="analyze_session_task",
+        message=(
+            f"Analyzed session across {file_count} files, created {len(events_to_persist)} events."
+        ),
+        detail_json={
+            "session_id": session.id,
+            "events_created": len(events_to_persist),
+            "file_count": file_count,
+            "recognized_sub_chunks": sub_chunk_count,
+            "media_num_frames": raw_mp4_num_frames,
+            "media_input_budget": media_input_budget,
+            "parse_modes": parse_modes,
+            "priority": priority,
+        },
+        lease_owner=claim.lease_owner,
+    )
+    if not finalized.applied:
+        return _skip_response(session.id, "task_log_fencing_conflict", priority)
+
     merge_session_fields(
         session, structured_results, events_to_persist, attention_keys=attention_keys_for_db(db)
     )
@@ -227,43 +256,10 @@ def finalize_session_success(
         return _skip_response(session.id, "completion_transition_conflict", priority)
 
     session.last_analyzed_at = datetime.now(timezone.utc)
-    transition_task_log(
-        db,
-        task_log.id,
-        TaskStatus.RUNNING,
-        TaskStatus.SUCCESS,
-        reason="analysis_completed",
-        source="analyze_session_task",
-    )
-    subscribers = find_session_analyzed_subscribers(db)
-    finalize_task_log(
-        db,
-        task_log,
-        TaskStatus.SUCCESS,
-        f"Analyzed session across {file_count} files, created {len(events_to_persist)} events.",
-        {
-            "session_id": session.id,
-            "events_created": len(events_to_persist),
-            "events_replaced_deleted": replaced_deleted_count,
-            "file_count": file_count,
-            "recognized_sub_chunks": sub_chunk_count,
-            "media_num_frames": raw_mp4_num_frames,
-            "media_input_budget": media_input_budget,
-            "parse_modes": parse_modes,
-            "priority": priority,
-            "webhook_subscribers": len(subscribers),
-        },
-    )
-    if subscribers:
-        enroll_session_analyzed_webhooks(
-            db,
-            session_id=session.id,
-            source_id=session.source_id,
-            events_created=len(events_to_persist),
-            file_count=file_count,
-            analysis_status=SessionAnalysisStatus.SUCCESS.value,
-            subscribers=subscribers,
-        )
+    task_log_detail = task_log.detail_json
+    merged_detail = dict(task_log_detail) if isinstance(task_log_detail, dict) else {}
+    merged_detail.update({"events_replaced_deleted": replaced_deleted_count})
+    task_log.detail_json = merged_detail
     db.commit()
     return {
         "events_created": len(events_to_persist),
@@ -294,12 +290,48 @@ def cancel_session(
     last_sub_chunk_index: int | None,
     message: str,
 ) -> dict[str, Any]:
-    """Roll an interrupted run back to SEALED and finalize the TaskLog as CANCELLED."""
-    from src.services.dispatch import finalize_cancelled_task_log
+    """Roll an interrupted run back to SEALED and finalize the TaskLog as CANCELLED.
 
+    Gate first, then mutate: the single CAS ``RUNNING -> CANCELLED``
+    claims the row. If the row is already terminal (a recovery beat us
+    and terminalized it), the CAS applies nothing, the session is left
+    to its current owner, and the cancel intent is reported as already
+    satisfied. The lease_owner predicate is deliberately NOT part of
+    this gate — a user cancel must succeed for any still-RUNNING row,
+    regardless of which worker holds the lease.
+    """
     task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).first()
     if task_log is None:
         raise RuntimeError(f"TaskLog {task_log_id} disappeared during cancel")
+    finalized = finalize_task_log_cas(
+        db,
+        task_log_id,
+        TaskStatus.RUNNING,
+        TaskStatus.CANCELLED,
+        reason="analysis_cancelled",
+        source="analyze_session_task",
+        message=message,
+        detail_json={
+            "session_id": session_id,
+            "cancelled": True,
+            "failed_chunk_index": last_chunk_index,
+            "failed_sub_chunk_index": last_sub_chunk_index,
+            "priority": priority,
+        },
+    )
+    if not finalized.applied:
+        logger.info(
+            "Cancel for task_log=%s skipped: row already terminal (session %s left to its owner)",
+            task_log_id,
+            session_id,
+        )
+        return {
+            "cancelled": True,
+            "session_id": session_id,
+            "chunk_index": last_chunk_index,
+            "sub_chunk_index": last_sub_chunk_index,
+        }
+    task_log.cancel_requested = True
     session = db.query(VideoSession).filter(VideoSession.id == session_id).one()
     db.refresh(session)
     if session.analysis_status == SessionAnalysisStatus.ANALYZING.value:
@@ -313,26 +345,6 @@ def cancel_session(
             task_log=task_log,
             force=True,
         )
-    transition_task_log(
-        db,
-        task_log_id,
-        TaskStatus.RUNNING,
-        TaskStatus.CANCELLED,
-        reason="analysis_cancelled",
-        source="analyze_session_task",
-    )
-    finalize_cancelled_task_log(
-        db,
-        task_log,
-        message,
-        {
-            "session_id": session_id,
-            "cancelled": True,
-            "failed_chunk_index": last_chunk_index,
-            "failed_sub_chunk_index": last_sub_chunk_index,
-            "priority": priority,
-        },
-    )
     db.commit()
     return {
         "cancelled": True,
@@ -380,92 +392,11 @@ def record_failed_transition(
     )
 
 
-# --- webhook_events.py ---
-WEBHOOK_TASK_NAME: str = "src.tasks.webhook.send_webhook_task"
-
-
-# --- webhook_events.py ---
-DEFAULT_QUEUE: str = "celery"
-
-
-# --- webhook_events.py ---
-SUBSCRIBED_VERSION: str = WEBHOOK_SIGNATURE_VERSION
-
-
-# --- webhook_events.py ---
-def find_session_analyzed_subscribers(db: Session) -> list[int]:
-    """Return enabled webhook ids subscribed to ``session_analyzed``."""
-    hooks = db.query(WebhookConfig).filter(WebhookConfig.enabled.is_(True)).all()
-    return [
-        int(hook.id)
-        for hook in hooks
-        if webhook_subscribes(
-            hook,
-            event_type=WEBHOOK_EVENT_SESSION_ANALYZED,
-            version=SUBSCRIBED_VERSION,
-        )
-    ]
-
-
-# --- webhook_events.py ---
-def enroll_session_analyzed_webhooks(
-    db: Session,
-    *,
-    session_id: int,
-    source_id: int,
-    events_created: int,
-    file_count: int,
-    analysis_status: str,
-    subscribers: list[int],
-) -> list[UUID]:
-    """Enroll one task log + outbox row per subscriber in the caller's tx."""
-    enrolled: list[UUID] = []
-    generated_at = datetime.now(timezone.utc)
-    for webhook_id in subscribers:
-        task_log, _created = create_pending_task_log(
-            db,
-            task_type=TaskType.WEBHOOK_PUSH,
-            task_target_id=int(webhook_id),
-            detail_json={
-                "event_type": WEBHOOK_EVENT_SESSION_ANALYZED,
-                "webhook_id": int(webhook_id),
-                "session_id": session_id,
-            },
-        )
-        payload: dict[str, Any] = build_webhook_event_payload(
-            WEBHOOK_EVENT_SESSION_ANALYZED,
-            {
-                "session_id": session_id,
-                "source_id": source_id,
-                "events_created": events_created,
-                "file_count": file_count,
-                "analysis_status": analysis_status,
-                "webhook_id": int(webhook_id),
-            },
-            generated_at=generated_at,
-        )
-        command = TaskCommand(
-            task_name=WEBHOOK_TASK_NAME,
-            queue=DEFAULT_QUEUE,
-            kwargs={
-                "event_type": WEBHOOK_EVENT_SESSION_ANALYZED,
-                "webhook_id": int(webhook_id),
-                "payload": payload,
-            },
-        )
-        task_id = new_task_id()
-        record_delivery(db, task_log, command, task_id=task_id)
-        enrolled.append(UUID(task_id))
-    return enrolled
-
-
 __all__ = [
     "attention_keys_for_db",
     "cancel_session",
     "completed_results_for_run",
-    "enroll_session_analyzed_webhooks",
     "finalize_session_success",
-    "find_session_analyzed_subscribers",
     "merge_session_fields",
     "record_failed_transition",
     "record_partial_failure_transition",

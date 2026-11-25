@@ -35,12 +35,14 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from src.core.config import settings
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -70,7 +72,6 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 pytestmark = pytest.mark.postgres
@@ -338,8 +339,8 @@ def _build_guards(task_log: TaskLog) -> Any:
     Kept narrow: the integration test that drives the fencing scenario
     is allowed to construct guards from a DB row because that is the
     public shape of a claim context (``detail_json["analysis_run_id"]``
-    / ``detail_json["generation"]`` are the fencing fields the claim
-    stage writes). The test then exercises
+    is mirrored by the claim stage; ``lease_owner`` rides on the
+    column). The test then exercises
     :func:`write_sub_chunk_checkpoint` directly because that is the
     single write path the slim task uses to land success rows.
     """
@@ -349,7 +350,6 @@ def _build_guards(task_log: TaskLog) -> Any:
     return ClaimGuards(
         task_log_id=task_log.id,
         analysis_run_id=str(detail.get("analysis_run_id") or "pg-run"),
-        generation=int(detail.get("generation") or 0),
         lease_owner=task_log.lease_owner,
     )
 
@@ -371,7 +371,6 @@ def _bind_running_task_log(
         lease_owner=queue_task_id,
         detail_json={
             "priority": "hot",
-            "generation": 0,
             "analysis_run_id": "pg-run",
         },
     )
@@ -385,11 +384,11 @@ def _bind_running_task_log(
 def test_recovery_worker_takes_over_then_old_worker_commit_rejected(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """A first worker hands off the session to a recovery worker (lease
-    owner + generation bumped). The first worker's claim context no
-    longer matches the current TaskLog row, so any
-    :func:`write_sub_chunk_checkpoint` against the seeded checkpoint
-    raises :class:`LateWorkerFencingError` and no
+    """A first worker hands off the session to a recovery worker (the old
+    TaskLog row is terminalized to TIMEOUT and a fresh RUNNING row is
+    dispatched). The first worker's claim context can no longer pass the
+    status gate, so any :func:`write_sub_chunk_checkpoint` against the
+    seeded checkpoint raises :class:`LateWorkerFencingError` and no
     :class:`EventRecord` is created. The test seeds the TaskLog + claim
     context directly because the recovery take-over scenario is a
     specific fencing shape that the public claim path cannot produce in
@@ -428,15 +427,23 @@ def test_recovery_worker_takes_over_then_old_worker_commit_rejected(
         checkpoint_id = checkpoint.id
         db.commit()
 
-    # Recovery take-over: the new worker has the lease; the TaskLog
-    # row's generation was bumped and the lease_owner is now a
-    # different value.
+    # Recovery take-over: the old row is terminalized exactly as
+    # ``resume_lost_analysis`` leaves it and the dispatcher's fresh
+    # PENDING->RUNNING row takes over; the zombie's own guards still
+    # match the values it captured, so only the row's status fences it.
     with Session(postgres_migrated_engine) as db:
         task_log = db.query(TaskLog).filter_by(id=task_log_id).one()
-        detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
-        detail["generation"] = stale_guards.generation + 1
-        task_log.detail_json = detail
-        task_log.lease_owner = "q-recovery"
+        task_log.status = TaskStatus.TIMEOUT
+        recovery_row = TaskLog(
+            task_type=TaskType.SESSION_ANALYSIS,
+            task_target_id=session_id,
+            queue_task_id="q-recovery",
+            dedupe_key=f"session_analysis|{session_id}|recovery",
+            status=TaskStatus.RUNNING,
+            lease_owner="q-recovery",
+            detail_json={"priority": "hot", "analysis_run_id": "pg-run"},
+        )
+        db.add(recovery_row)
         db.commit()
 
     with Session(postgres_migrated_engine) as db:
@@ -1098,3 +1105,9 @@ def test_late_fencing_with_live_claim_finalizes_task_log_on_postgres(
         assert task_log.status == TaskStatus.FAILED
         assert task_log.finished_at is not None
         assert task_log.detail_json["error_type"] == "LateWorkerFencingError"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_video_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Availability checks resolve files under ``VIDEO_ROOT_PATH``."""
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path))

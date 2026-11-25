@@ -50,7 +50,6 @@ RETIRED_OUTBOX_TASK_NAMES = frozenset(
         "src.tasks.session_build.hot_build_task",
         "src.tasks.analyzer.analyze_session_task",
         "src.tasks.summarizer.generate_daily_summary_task",
-        "src.tasks.webhook.send_webhook_task",
     }
 )
 

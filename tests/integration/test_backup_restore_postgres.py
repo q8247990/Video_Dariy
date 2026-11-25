@@ -98,6 +98,11 @@ def test_backup_verify_restore_roundtrip_preserves_revision_and_counts(
     temp_backup_db: str,
     tmp_path: Path,
 ) -> None:
+    # Session-scoped schema is shared and other PG tests commit these tables;
+    # reset before the exact-count assertion below.
+    with postgres_migrated_engine.begin() as conn:
+        conn.execute(text('TRUNCATE TABLE "video_source", "task_log" RESTART IDENTITY CASCADE'))
+
     seeded = _seed_source_rows(postgres_migrated_engine)
 
     with postgres_migrated_engine.connect() as conn:

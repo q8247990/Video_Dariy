@@ -36,9 +36,11 @@ from typing import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 import src.api.deps as api_deps
+import src.db.session as db_session_module
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import tasks
 from src.application import container_holder
@@ -55,6 +57,7 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
+from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -83,7 +86,7 @@ def fake_dispatcher() -> Iterator[FakeTaskDispatcher]:
 
     fake = FakeTaskDispatcher()
     original = container_holder._container
-    api_deps.set_container_for_tests(bootstrap_for_tests(dispatcher=fake))
+    container_holder.set_container_for_tests(bootstrap_for_tests(dispatcher=fake))
     try:
         yield fake
     finally:
@@ -351,6 +354,119 @@ def test_analyze_allows_paused_source_and_resets_success_session_to_sealed(
     assert session.analysis_status == SessionAnalysisStatus.SEALED
 
 
+def test_analyze_resets_failed_session_through_state_machine_with_audit(
+    client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
+) -> None:
+    """FAILED -> SEALED rides :func:`transition_session`: the CAS applies AND audits.
+
+    The ``PipelineTransitionLog`` row (reason=manual_reanalysis, source=api)
+    is the point of the change — a direct ORM assignment re-analysis would
+    silently skip it.
+    """
+    source = _make_source(pg_db, name="卧室")
+    session = _make_session(pg_db, source.id, status=SessionAnalysisStatus.FAILED)
+
+    response = client.post(f"/api/v1/tasks/analyze/{session.id}")
+
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+    pg_db.refresh(session)
+    assert session.analysis_status == SessionAnalysisStatus.SEALED
+    audit_count = (
+        pg_db.query(PipelineTransitionLog)
+        .filter(
+            PipelineTransitionLog.aggregate_type == "VideoSession",
+            PipelineTransitionLog.aggregate_id == session.id,
+            PipelineTransitionLog.to_status == SessionAnalysisStatus.SEALED.value,
+            PipelineTransitionLog.reason == "manual_reanalysis",
+            PipelineTransitionLog.source == "api",
+        )
+        .count()
+    )
+    assert audit_count == 1
+    assert fake_dispatcher.dispatched_analyze_session == [
+        AnalyzeSessionCommand(session_id=session.id, priority="hot")
+    ]
+
+
+def test_analyze_resets_partial_session_to_sealed_before_dispatch(
+    client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
+) -> None:
+    """PARTIAL is a re-analysable terminal-ish state: walk it back to SEALED first.
+
+    The endpoint used to reset only FAILED/SUCCESS, so a PARTIAL session was
+    dispatched straight from PARTIAL, diverging from the retry use case and the
+    analysis claim path (both treat PARTIAL like FAILED/SUCCESS).
+    """
+    source = _make_source(pg_db, name="客厅")
+    session = _make_session(pg_db, source.id, status=SessionAnalysisStatus.PARTIAL)
+
+    response = client.post(f"/api/v1/tasks/analyze/{session.id}")
+
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+    pg_db.refresh(session)
+    assert session.analysis_status == SessionAnalysisStatus.SEALED
+    assert fake_dispatcher.dispatched_analyze_session == [
+        AnalyzeSessionCommand(session_id=session.id, priority="hot")
+    ]
+
+
+def test_analyze_returns_conflict_when_state_changes_mid_request(
+    pg_db_factory,
+    make_http_client,
+    fake_dispatcher: FakeTaskDispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A concurrent claim between the endpoint's read and the CAS -> 4004/409, nothing committed.
+
+    Runs the endpoint on the real-commit ``pg_db_factory`` schema (the shared
+    ``pg_db`` fixture cannot host a conflict-path ``db.rollback()``) and races
+    the request by terminalizing the row's status away from FAILED just before
+    the state-machine CAS runs. The endpoint must answer with the conflict
+    code, roll the request back (session stays FAILED), and never dispatch.
+    """
+    db: Session = pg_db_factory()
+    try:
+        source = _make_source(db, name="车库")
+        session = _make_session(db, source.id, status=SessionAnalysisStatus.FAILED)
+
+        def _override_db() -> Iterator[Session]:
+            yield db
+
+        real_transition = tasks.transition_session
+
+        def racing_transition(db_arg, session_id, from_status, to_status, **kwargs):
+            db_arg.execute(
+                sa_update(VideoSession)
+                .where(VideoSession.id == session_id)
+                .values(analysis_status=SessionAnalysisStatus.ANALYZING.value)
+            )
+            return real_transition(db_arg, session_id, from_status, to_status, **kwargs)
+
+        monkeypatch.setattr(tasks, "transition_session", racing_transition)
+
+        with make_http_client(
+            [(tasks.router, "/api/v1/tasks")],
+            middleware=[ResponseStatusMiddleware],
+            extra_overrides={
+                api_deps.get_db: _override_db,
+                db_session_module.get_db: _override_db,
+            },
+        ) as conflict_client:
+            response = conflict_client.post(f"/api/v1/tasks/analyze/{session.id}")
+
+        assert response.status_code == 409
+        body = response.json()
+        assert body["code"] == 4004
+        assert fake_dispatcher.dispatched_analyze_session == []
+
+        refreshed = db.query(VideoSession).filter(VideoSession.id == session.id).one()
+        assert refreshed.analysis_status == SessionAnalysisStatus.FAILED
+    finally:
+        db.close()
+
+
 # ===========================================================================
 # POST /api/v1/tasks/logs/{id}/stop
 # ===========================================================================
@@ -601,7 +717,7 @@ def test_stop_returns_502_when_revoke_raises(
 
     exploding = _ExplodingTaskControl()
     original = container_holder._container
-    api_deps.set_container_for_tests(
+    container_holder.set_container_for_tests(
         bootstrap_for_tests(
             dispatcher=FakeTaskDispatcher(),
             task_control=exploding,

@@ -39,9 +39,9 @@ from src.services.dispatch import (
     bind_or_create_running_task_log,
     ensure_task_not_cancelled,
     finalize_cancelled_task_log,
-    finalize_task_log,
     get_task_log_for_update,
 )
+from src.services.pipeline_state import finalize_task_log_cas
 from src.services.session_build.persistence import find_stuck_sealed_sessions
 from src.services.session_build.runner import run_full, run_hot
 from src.services.session_build.types import SealedSessionInfo
@@ -199,6 +199,24 @@ def _run_with_task_log_lifecycle(
         cancel_check = _make_cancel_check(db, task_log.id, source_id)
         outcome = run_builder(db, cancel_check)
         if "skipped" in outcome:
+            skip_reason = str(outcome.get("reason") or "skipped")
+            finalize_task_log_cas(
+                db,
+                task_log.id,
+                TaskStatus.RUNNING,
+                TaskStatus.SKIPPED,
+                reason="session_build_skipped",
+                source="run_with_task_log_lifecycle",
+                message=f"{scan_mode_label} build skipped: {skip_reason}",
+                detail_json={
+                    "scan_mode": scan_mode,
+                    "source_id": source_id,
+                    "skipped": True,
+                    "reason": skip_reason,
+                },
+                lease_owner=task_log.lease_owner,
+            )
+            db.commit()
             return outcome
 
         build_result = outcome["result"]
@@ -211,12 +229,15 @@ def _run_with_task_log_lifecycle(
             for envelope in _stuck_sealed_envelopes(db, source_id)
             if envelope.session_id not in fresh_ids
         ]
-        finalize_task_log(
+        finalized = finalize_task_log_cas(
             db,
-            task_log,
+            task_log.id,
+            TaskStatus.RUNNING,
             TaskStatus.SUCCESS,
-            _success_message(scan_mode_label, build_result),
-            {
+            reason="session_build_completed",
+            source="run_with_task_log_lifecycle",
+            message=_success_message(scan_mode_label, build_result),
+            detail_json={
                 "scan_mode": scan_mode,
                 "source_id": source_id,
                 "scan_start": outcome["scan_start"].isoformat(),
@@ -228,6 +249,14 @@ def _run_with_task_log_lifecycle(
                 "analysis_redispatched": len(stuck_envelopes),
             },
         )
+        if not finalized.applied:
+            logger.warning(
+                "%s build task_log %s already terminal (recovery won the CAS); "
+                "build result for source %s kept, terminal stamps skipped",
+                scan_mode_label,
+                task_log.id,
+                source_id,
+            )
         # Dispatch before the commit: seal and analyzer handoff commit
         # atomically, so a worker death can no longer leave a session
         # SEALED without an analysis TaskLog.
@@ -262,7 +291,15 @@ def _run_with_task_log_lifecycle(
     except Exception as exc:
         logger.exception("Failed %s build for source %s", scan_mode_label, source_id)
         db.rollback()
-        finalize_task_log(db, task_log, TaskStatus.FAILED, str(exc))
+        finalize_task_log_cas(
+            db,
+            task_log.id,
+            TaskStatus.RUNNING,
+            TaskStatus.FAILED,
+            reason="session_build_failed",
+            source="run_with_task_log_lifecycle",
+            message=str(exc),
+        )
         db.commit()
         raise
 

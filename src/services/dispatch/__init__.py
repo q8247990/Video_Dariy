@@ -18,7 +18,9 @@ its own policy module:
 * :mod:`.lease` — :func:`renew_task_lease`. The lease / heartbeat
   renewal.
 * :mod:`.finalize` — :func:`finalize_task_log`,
-  :func:`finalize_cancelled_task_log`. Terminal status writes.
+  :func:`finalize_cancelled_task_log`. Terminal status writes for
+  locked-row callers; the session-pipeline worker terminal paths use
+  the single-CAS :func:`src.services.pipeline_state.finalize_task_log_cas`.
 * :mod:`.cancel` — :class:`TaskCancellationRequested`,
   :func:`ensure_task_not_cancelled`,
   :func:`is_task_cancel_requested`,

@@ -36,6 +36,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -50,15 +51,14 @@ from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.services.analysis.execute import _checkpoint_for_work
-from src.services.session_analysis_video import SubChunk
+from src.services.analysis.execute import ClaimGuards, get_or_create_checkpoint
+from src.services.analysis.plan import SubChunkPlan
 from src.services.video_analysis.schemas import (
     RecognitionResultDTO,
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 SessionFactory = Callable[[], Session]
@@ -380,14 +380,13 @@ def test_analyze_session_changed_input_invalidates_stale_checkpoints(
 ) -> None:
     """Whitebox pin for the input-fingerprint-invalidation branch.
 
-    Drives :func:`src.services.analysis.execute._checkpoint_for_work`
-    directly to keep the assertion local to the legacy kwargs-based
-    signature. The production pipeline uses
-    :func:`src.services.analysis.execute.get_or_create_checkpoint`
-    (the slim Celery task drives it through the public AnalysisPorts
-    seam), but the input-fingerprint reset is shared logic and the
-    kwargs-based wrapper is the only public access to it; we keep this
-    as a whitebox test until the legacy wrapper is retired.
+    Drives :func:`src.services.analysis.execute.get_or_create_checkpoint`
+    directly: the Celery task reaches it through the public AnalysisPorts
+    seam, but a stored checkpoint whose ``input_fingerprint`` no longer
+    matches the recomputed one must reset to ``pending`` with its result
+    fields cleared. Seed the row with a stale fingerprint and pass a real
+    prompt / video payload so the recomputed fingerprint differs and the
+    reset branch fires.
     """
 
     session_factory = pg_db_factory
@@ -408,14 +407,22 @@ def test_analyze_session_changed_input_invalidates_stale_checkpoints(
         )
         db.add(checkpoint)
         db.commit()
-        sub_chunk = SubChunk(0, 0, 0, 60, ["/tmp/mock.mp4"])
-        updated = _checkpoint_for_work(
+        sub_chunk = SubChunkPlan(
+            chunk_index=0,
+            sub_chunk_index=0,
+            start_offset_seconds=0,
+            duration_seconds=60,
+            file_paths=("/tmp/mock.mp4",),
+        )
+        claim = ClaimGuards(task_log_id=0, analysis_run_id="run", lease_owner=None)
+        updated = get_or_create_checkpoint(
             db,
             session_id=session_id,
-            analysis_run_id="run",
-            chunk_index=0,
+            claim=claim,
             sub_chunk=sub_chunk,
-            input_fingerprint="new",
+            system_prompt="sys",
+            user_prompt="user",
+            video_data_url="data:video/mp4;base64,AAA",
         )
         assert updated.state == "pending"
         assert updated.event_payload is None

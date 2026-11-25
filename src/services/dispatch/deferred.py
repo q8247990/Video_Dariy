@@ -6,9 +6,13 @@ counters in this module:
 * HOT over an active FULL → record a deferred (skipped) TaskLog.
   The active FULL already owns the publish intent, so no second
   outbox row is created.
-* FULL over an active HOT → cancel the HOT (mark it CANCELLED with
-  the ``superseded=True`` flag), then dispatch the FULL via the
-  caller's normal claim path.
+* FULL over an active HOT → supersede the HOT with ONE
+  ``finalize_task_log_cas`` conditional UPDATE (status → CANCELLED +
+  ``cancel_requested=True`` + stamps + the ``superseded=True`` audit
+  flags), then dispatch the FULL via the caller's normal claim path.
+  The flag lets the in-flight worker observe the cancellation at its
+  next boundary; the cancellation / recovery paths own the broker
+  revoke, so this policy never issues one.
 
 The functions are intentionally small — they only mutate the
 ``TaskLog`` state — and rely on the caller (``CeleryTaskDispatcher``)
@@ -17,14 +21,12 @@ to issue the matching outbox event for the FULL case.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.task_log import TaskLog
 from src.services.dispatch.dedupe import build_dedupe_key, ensure_dict_detail
-from src.services.pipeline_state import apply_task_status
+from src.services.pipeline_state import finalize_task_log_cas
 
 
 def record_deferred_hot_scan(
@@ -65,31 +67,38 @@ def supersede_active_hot_scan(
 ) -> None:
     """Cancel ``active_task_log`` (the in-flight HOT) so the FULL can claim the source.
 
-    Flips the row to ``CANCELLED`` with the ``superseded=True`` and
-    ``superseded_by=full_scan_request`` audit flags; the FULL
-    dispatcher then issues a fresh ``create_pending_task_log`` /
-    ``enqueue_command`` pair against the same source.
+    One ``finalize_task_log_cas`` conditional UPDATE, gated on the
+    row's CURRENT status (PENDING or RUNNING) with **no** lease-owner
+    predicate, flips it to ``CANCELLED`` together with
+    ``cancel_requested=True``, ``finished_at``, the message and the
+    ``superseded=True`` / ``superseded_by=full_scan_request`` audit
+    flags. A lost race (the row already terminalized) applies nothing.
+    The ``cancel_requested`` stamp is what the worker's next
+    cancellation boundary observes; the revoke side stays with the
+    cancellation / recovery paths. The FULL dispatcher then issues a
+    fresh ``create_pending_task_log`` / ``enqueue_command`` pair
+    against the same source — the CAS releases the ``source_scan``
+    dedupe slot in the same transaction.
 
     Kept as a dedicated policy (rather than a flag on
     :func:`src.services.dispatch.finalize.finalize_task_log`) because
     the precedence rule is product-level: a HOT-vs-FULL collision
     is its own decision tree, not a generic "cancel a task" path.
     """
-    apply_task_status(
+    current_status = TaskStatus(active_task_log.status)
+    if current_status not in (TaskStatus.PENDING, TaskStatus.RUNNING):
+        return
+    finalize_task_log_cas(
         db,
-        active_task_log,
+        active_task_log.id,
+        current_status,
         TaskStatus.CANCELLED,
         reason="superseded_by_full_scan",
         source="supersede_active_hot_scan",
+        message=f"Superseded by full scan request for source {source_id}",
+        detail_json={"superseded": True, "superseded_by": "full_scan_request"},
+        cancel_requested=True,
     )
-    active_task_log.finished_at = datetime.now(timezone.utc)
-    active_task_log.message = f"Superseded by full scan request for source {source_id}"
-    active_task_log.detail_json = {
-        **ensure_dict_detail(active_task_log.detail_json),
-        "superseded": True,
-        "superseded_by": "full_scan_request",
-    }
-    db.flush()
 
 
 __all__ = [

@@ -31,8 +31,9 @@ from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.services.dispatch.claim import create_pending_task_log
 from src.services.session_build.persistence import find_stuck_sealed_sessions
-from src.tasks.session_build import run_hot_build
+from src.tasks.session_build import run_full_build, run_hot_build
 
 pytestmark = pytest.mark.postgres
 
@@ -122,6 +123,17 @@ def _analysis_task_logs(db: Session, session_id: int) -> list[TaskLog]:
             TaskLog.task_target_id == session_id,
         )
         .all()
+    )
+
+
+def _build_task_log(db: Session, source_id: int) -> TaskLog:
+    return (
+        db.query(TaskLog)
+        .filter(
+            TaskLog.task_type == TaskType.SESSION_BUILD,
+            TaskLog.task_target_id == source_id,
+        )
+        .one()
     )
 
 
@@ -297,6 +309,102 @@ def test_pg_hot_build_seals_new_and_redispatches_stuck_without_duplicates(
             .one()
         )
         assert build_log.status == TaskStatus.SUCCESS
+
+
+# ---------------------------------------------------------------------------
+# Skipped builds finalize their TaskLog (paused / no_directories)
+# ---------------------------------------------------------------------------
+
+
+def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
+    postgres_migrated_engine: Engine,
+) -> None:
+    """A paused source frees the ``source_scan`` dedupe slot the same tick.
+
+    Without the skipped-path finalize the row would hold the slot until the
+    FULL/HOT timeout window (hours to days). The skipped envelope shape is
+    unchanged (``{"skipped", "reason"}``); the
+    build TaskLog must land SKIPPED with stamps, releasing the slot so the
+    next heartbeat claim creates a fresh row immediately.
+    """
+    factory = _session_factory(postgres_migrated_engine)
+    with factory() as db:
+        source = VideoSource(
+            source_name="paused-cam",
+            camera_name="paused-cam",
+            location_name="客厅",
+            source_type="local_directory",
+            last_validate_status="success",
+            config_json={"root_path": "/tmp/videos"},
+            enabled=True,
+            source_paused=True,
+        )
+        db.add(source)
+        db.commit()
+        source_id = int(source.id)
+
+        result = run_hot_build(db, source_id=source_id, queue_task_id="")
+
+        assert result == {"skipped": True, "reason": "paused"}
+        build_log = _build_task_log(db, source_id)
+        assert build_log.status == TaskStatus.SKIPPED
+        assert build_log.finished_at is not None
+        assert "paused" in (build_log.message or "")
+        assert build_log.detail_json["skipped"] is True
+        assert build_log.detail_json["reason"] == "paused"
+        assert build_log.detail_json["scan_mode"] == "hot"
+
+        fresh, created = create_pending_task_log(
+            db,
+            task_type=TaskType.SESSION_BUILD,
+            task_target_id=source_id,
+            detail_json={"scan_mode": "hot", "source_id": source_id},
+        )
+        assert created is True
+        assert fresh.id != build_log.id
+        db.commit()
+
+
+def test_pg_full_build_empty_directory_finalizes_task_log_skipped(
+    postgres_migrated_engine: Engine,
+    tmp_path,
+) -> None:
+    """A FULL build over a history-less directory terminalizes SKIPPED and frees the slot."""
+    empty_root = tmp_path / "empty_history"
+    empty_root.mkdir()
+    factory = _session_factory(postgres_migrated_engine)
+    with factory() as db:
+        source = VideoSource(
+            source_name="empty-cam",
+            camera_name="empty-cam",
+            location_name="书房",
+            source_type="local_directory",
+            last_validate_status="success",
+            config_json={"root_path": str(empty_root)},
+            enabled=True,
+        )
+        db.add(source)
+        db.commit()
+        source_id = int(source.id)
+
+        result = run_full_build(db, source_id=source_id, queue_task_id="")
+
+        assert result == {"skipped": True, "reason": "no_directories"}
+        build_log = _build_task_log(db, source_id)
+        assert build_log.status == TaskStatus.SKIPPED
+        assert build_log.finished_at is not None
+        assert build_log.detail_json["reason"] == "no_directories"
+        assert build_log.detail_json["scan_mode"] == "full"
+
+        fresh, created = create_pending_task_log(
+            db,
+            task_type=TaskType.SESSION_BUILD,
+            task_target_id=source_id,
+            detail_json={"scan_mode": "full", "source_id": source_id},
+        )
+        assert created is True
+        assert fresh.id != build_log.id
+        db.commit()
 
 
 # ---------------------------------------------------------------------------

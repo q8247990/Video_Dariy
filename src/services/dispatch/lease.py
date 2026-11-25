@@ -5,16 +5,22 @@ distinguish a live worker from a crashed one:
 
 * Each :func:`src.services.dispatch.worker_bind.bind_or_create_running_task_log`
   call stamps ``lease_expires_at = now + ANALYSIS_LEASE_SECONDS``.
-* Every successful sub-chunk checkpoint (:mod:`src.services.analysis.execute`)
-  calls :func:`renew_task_lease` to push ``lease_expires_at`` forward.
+* Every durable worker write (checkpoint gate / finalize fence in
+  :mod:`src.services.analysis`) calls :func:`renew_task_lease` as its
+  ownership gate: a conditional UPDATE against the worker's OWN
+  TaskLog row that doubles as the lease push-forward.
 * The maintenance heartbeat (``recover_timed_out_tasks``) treats a
-  TaskLog whose ``lease_expires_at`` has passed as crashed and
-  re-dispatches it (or marks it terminal after the recovery budget
-  is exhausted).
+  TaskLog whose ``lease_expires_at`` has passed as crashed,
+  terminalizes the row (TIMEOUT) and re-dispatches a fresh TaskLog, so
+  the zombie's gate predicate can never match again.
 
-Renewal is a no-op when the row is missing or not RUNNING — the
-worker that just committed a checkpoint is racing against the
-heartbeat that may already have flipped the row to TIMEOUT.
+The renewal is a **single compare-and-set UPDATE** —
+``id = task_log_id AND status = 'running' AND lease_owner = lease_owner``
+— and returns whether it applied. ``applied=False`` means the row is
+missing, no longer RUNNING (recovery terminalized it), or owned by a
+different worker (take-over); callers performing worker writes must
+treat that as fencing loss and abandon (raise
+:class:`src.services.analysis.contracts.LateWorkerFencingError`).
 """
 
 from __future__ import annotations
@@ -28,24 +34,40 @@ from src.core.pipeline_constants import TaskStatus
 from src.models.task_log import TaskLog
 
 
-def renew_task_lease(db: Session, task_log_id: int, lease_owner: str | None = None) -> None:
+def renew_task_lease(db: Session, task_log_id: int, lease_owner: str | None) -> bool:
     """Push ``lease_expires_at`` forward by ``ANALYSIS_LEASE_SECONDS``.
 
-    Called from the analyzer stage after every successful sub-chunk
-    checkpoint write — the active sub-chunk work proves the worker
-    is alive. No-op when:
+    The UPDATE only matches while the worker still owns the row
+    (``status = RUNNING`` and ``lease_owner`` equal to the value the
+    claim captured, ``NULL`` included). It never mutates
+    ``lease_owner`` / ``status`` — ownership changes belong to the bind
+    and recovery paths, not to the lease heart-beat.
 
-    * the row is missing (recovery already finalized it), or
-    * the row is no longer RUNNING (a concurrent recovery beat us
-      to it and flipped it to TIMEOUT).
+    Returns ``True`` when the row was renewed, ``False`` when the gate
+    matched zero rows:
+
+    * the row is missing (recovery already finalized it),
+    * the row is no longer RUNNING (a concurrent recovery beat us to
+      it and flipped it to TIMEOUT), or
+    * ``lease_owner`` no longer matches (a take-over claimed it).
     """
-    task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).first()
-    if task_log is None or task_log.status != TaskStatus.RUNNING:
-        return
     now = datetime.now(timezone.utc)
-    task_log.lease_owner = lease_owner or task_log.lease_owner
-    task_log.last_heartbeat_at = now
-    task_log.lease_expires_at = now + timedelta(seconds=settings.ANALYSIS_LEASE_SECONDS)
+    updated = (
+        db.query(TaskLog)
+        .filter(
+            TaskLog.id == task_log_id,
+            TaskLog.status == TaskStatus.RUNNING,
+            TaskLog.lease_owner == lease_owner,
+        )
+        .update(
+            {
+                TaskLog.last_heartbeat_at: now,
+                TaskLog.lease_expires_at: now + timedelta(seconds=settings.ANALYSIS_LEASE_SECONDS),
+            },
+            synchronize_session=False,
+        )
+    )
+    return bool(updated)
 
 
 __all__ = ["renew_task_lease"]

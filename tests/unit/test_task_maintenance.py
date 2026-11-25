@@ -9,11 +9,13 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
+from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_file import VideoFile
@@ -348,6 +350,193 @@ def test_exhausted_recovery_budget_records_terminal_reason(
         assert task_log.status == TaskStatus.TIMEOUT
         assert task_log.message == f"Automatic recovery limit reached for session {session.id}"
         assert len(dispatcher.dispatched_analyze_session) == 0
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Recovery transaction boundaries: per-row SAVEPOINT, applied-only counters
+# ---------------------------------------------------------------------------
+
+
+def _seed_stale_analysis_run(
+    db: Session,
+    now: datetime,
+    *,
+    queue_task_id: str,
+) -> tuple[VideoSession, TaskLog]:
+    """One RUNNING analysis row whose lease + timeout window have both expired."""
+    source = VideoSource(
+        source_name=f"cam-{queue_task_id}",
+        camera_name="cam",
+        location_name="home",
+        source_type="local_directory",
+        last_validate_status="success",
+        enabled=True,
+    )
+    db.add(source)
+    db.flush()
+    session = VideoSession(
+        source_id=source.id,
+        session_start_time=now - timedelta(hours=3),
+        session_end_time=now - timedelta(hours=2),
+        analysis_status=SessionAnalysisStatus.ANALYZING,
+    )
+    db.add(session)
+    db.flush()
+    task_log = TaskLog(
+        task_type=TaskType.SESSION_ANALYSIS,
+        task_target_id=session.id,
+        status=TaskStatus.RUNNING,
+        queue_task_id=queue_task_id,
+        started_at=now - timedelta(hours=2),
+        last_heartbeat_at=now - timedelta(hours=2),
+        lease_expires_at=now - timedelta(hours=1),
+    )
+    db.add(task_log)
+    db.commit()
+    return session, task_log
+
+
+def test_lease_sweep_dispatcher_error_rolls_back_only_its_own_row(
+    monkeypatch: pytest.MonkeyPatch,
+    pg_db_factory: SessionFactory,
+) -> None:
+    """A dispatcher failure on one expired row must not discard the other row's recovery.
+
+    Two expired analysis rows share one sweep. The dispatcher raises for the
+    first-dispatched row: its SAVEPOINT rolls the row back (stays RUNNING,
+    attempt 0, session still ANALYZING) while the other row still terminalizes
+    (TIMEOUT, attempt 1, session SEALED, fresh dispatch). The counter reflects
+    applied rows only, the sweep does not raise, and a following sweep recovers
+    the rolled-back row.
+    """
+    monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
+    db: Session = pg_db_factory()
+    try:
+        now = datetime.now(timezone.utc)
+        session_a, log_a = _seed_stale_analysis_run(db, now, queue_task_id="queue-sweep-a")
+        session_b, log_b = _seed_stale_analysis_run(db, now, queue_task_id="queue-sweep-b")
+
+        class RaisingDispatcher(FakeTaskDispatcher):
+            def __init__(self) -> None:
+                super().__init__()
+                self.raise_for: int | None = None
+
+            def dispatch_analyze_session(self, db_arg: object, command: object) -> str | None:
+                if command.session_id == self.raise_for:  # type: ignore[attr-defined]
+                    raise RuntimeError("simulated broker outage")
+                return super().dispatch_analyze_session(db_arg, command)
+
+        dispatcher = RaisingDispatcher()
+        # Whichever row the sweep visits first gets the failing dispatch; the
+        # other row must still fully recover.
+        dispatcher.raise_for = log_a.task_target_id
+
+        assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
+        db.commit()
+
+        db.refresh(log_a)
+        db.refresh(log_b)
+        db.refresh(session_a)
+        db.refresh(session_b)
+        recovered_logs = [log for log in (log_a, log_b) if log.status == TaskStatus.TIMEOUT]
+        rolled_back_logs = [log for log in (log_a, log_b) if log.status == TaskStatus.RUNNING]
+        assert len(recovered_logs) == 1
+        assert len(rolled_back_logs) == 1
+        assert recovered_logs[0].recovery_attempt == 1
+        assert rolled_back_logs[0].recovery_attempt == 0
+        assert len(dispatcher.dispatched_analyze_session) == 1
+        assert (
+            dispatcher.dispatched_analyze_session[0].session_id == recovered_logs[0].task_target_id
+        )
+
+        # The rolled-back row's session is untouched; the recovered row's session
+        # went ANALYZING -> SEALED.
+        sealed = [s for s in (session_a, session_b) if s.analysis_status == "sealed"]
+        still_analyzing = [s for s in (session_a, session_b) if s.analysis_status == "analyzing"]
+        assert len(sealed) == 1 and len(still_analyzing) == 1
+
+        # The next sweep with a healthy dispatcher recovers the remaining row:
+        # nothing was lost to a global rollback.
+        assert recover_timed_out_tasks(db, now, dispatcher=FakeTaskDispatcher()) == 1
+        db.commit()
+        db.refresh(log_a)
+        db.refresh(log_b)
+        assert log_a.status == TaskStatus.TIMEOUT
+        assert log_b.status == TaskStatus.TIMEOUT
+        assert log_a.recovery_attempt == 1
+        assert log_b.recovery_attempt == 1
+    finally:
+        db.close()
+
+
+def test_lease_sweep_cas_loss_does_not_abort_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+    pg_db_factory: SessionFactory,
+) -> None:
+    """Three expired rows: one recovers, one dispatcher-fails, one loses its CAS.
+
+    Row C's status is terminalized externally just before its CAS runs (with
+    ``synchronize_session=False`` so the sweep loses at the SQL level, exactly
+    like a concurrent beat). Row B's dispatcher raises. The sweep must not
+    raise, must count only row A, and row A's audit must survive — proof the
+    per-row SAVEPOINTs replaced the old sweep-poisoning rollback.
+    """
+    db: Session = pg_db_factory()
+    try:
+        now = datetime.now(timezone.utc)
+        _session_a, log_a = _seed_stale_analysis_run(db, now, queue_task_id="queue-race-a")
+        _session_b, log_b = _seed_stale_analysis_run(db, now, queue_task_id="queue-race-b")
+        _session_c, log_c = _seed_stale_analysis_run(db, now, queue_task_id="queue-race-c")
+        ids = {name: row.id for name, row in (("a", log_a), ("b", log_b), ("c", log_c))}
+
+        def racing_revoke(task_id: str, **kwargs: object) -> None:
+            if kwargs.get("terminate") and task_id == "queue-race-c":
+                db.execute(
+                    update(TaskLog)
+                    .where(TaskLog.id == ids["c"])
+                    .values(status=TaskStatus.SUCCESS, finished_at=now),
+                    execution_options={"synchronize_session": False},
+                )
+
+        monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", racing_revoke)
+
+        class RaisingDispatcher(FakeTaskDispatcher):
+            def dispatch_analyze_session(self, db_arg: object, command: object) -> str | None:
+                if command.session_id == log_b.task_target_id:  # type: ignore[attr-defined]
+                    raise RuntimeError("simulated broker outage")
+                return super().dispatch_analyze_session(db_arg, command)
+
+        dispatcher = RaisingDispatcher()
+        assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
+        db.commit()
+
+        db.refresh(log_a)
+        db.refresh(log_b)
+        db.refresh(log_c)
+        assert log_a.status == TaskStatus.TIMEOUT
+        assert log_a.recovery_attempt == 1
+        assert log_b.status == TaskStatus.RUNNING
+        assert log_b.recovery_attempt == 0
+        assert log_c.status == TaskStatus.SUCCESS  # external terminalization survived
+        assert log_c.recovery_attempt == 0
+        assert len(dispatcher.dispatched_analyze_session) == 1
+
+        transition_counts = dict(
+            db.query(PipelineTransitionLog.aggregate_id, func.count(PipelineTransitionLog.id))
+            .filter(
+                PipelineTransitionLog.aggregate_type == "TaskLog",
+                PipelineTransitionLog.aggregate_id.in_(list(ids.values())),
+            )
+            .group_by(PipelineTransitionLog.aggregate_id)
+            .all()
+        )
+        # Row A's terminal flip is fully audited; the failed / lost rows wrote
+        # nothing — the signature of savepoint-scoped recovery.
+        assert transition_counts.get(ids["a"], 0) == 1
+        assert ids["b"] not in transition_counts
+        assert ids["c"] not in transition_counts
     finally:
         db.close()
 

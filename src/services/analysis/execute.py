@@ -18,17 +18,16 @@ from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
 from src.services.analysis.contracts import RAW_MP4_NUM_FRAMES, LateWorkerFencingError
 from src.services.analysis.plan import SubChunkPlan, sub_chunk_fingerprint
-from src.services.dispatch import finalize_task_log, renew_task_lease
+from src.services.dispatch import renew_task_lease
 from src.services.frame_sampling import classify_failure_kind
 from src.services.frame_sampling.fingerprint import frame_set_fingerprint
 from src.services.frame_sampling.policy import FramePolicy
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import record_token_usage
-from src.services.pipeline_state import transition_task_log
+from src.services.pipeline_state import finalize_task_log_cas
 from src.services.provider_generation_limits import (
     resolve_image_output_tokens,
     resolve_max_output_tokens,
@@ -405,21 +404,23 @@ RESUMABLE_STATES = frozenset(
 class ClaimGuards:
     """Fencing guards captured by :func:`claim.claim_session_for_analysis`.
 
-    The :class:`LateWorkerFencingError` is raised when one of these
-    values no longer matches the current TaskLog row at write time.
+    The :class:`LateWorkerFencingError` is raised when the TaskLog row
+    no longer belongs to this worker: at every durable write the gate
+    (:func:`enforce_fencing`) issues a conditional UPDATE against the
+    worker's own row (``id AND status = 'running' AND lease_owner``),
+    so a recovery take-over — which terminalizes the old row and
+    issues a fresh one — fails the gate by construction.
 
     ``lease_owner`` is ``str | None`` to mirror
     :attr:`src.models.task_log.TaskLog.lease_owner`; a missing lease
     owner at claim time means the row was bound to a heartbeat-derived
-    pending task without a Celery queue_task_id. The fencing
-    comparison in :func:`enforce_fencing` handles the ``None`` case
-    (a stale or absent lease owner always raises
-    :class:`LateWorkerFencingError`).
+    pending task without a Celery queue_task_id. ``None`` participates
+    in the gate predicate as ``lease_owner IS NULL``, so such a row is
+    fenced by status changes the same way an owned row is.
     """
 
     task_log_id: int
     analysis_run_id: str
-    generation: int
     lease_owner: str | None
 
 
@@ -619,74 +620,8 @@ def claim_checkpoint_before_sampling(
         db,
         claim=claim,
         checkpoint=row,
-        lease_owner=claim.lease_owner or "",
     )
     return row
-
-
-# --- checkpoint_writer.py ---
-def _checkpoint_for_work(
-    db: Session,
-    *,
-    session_id: int,
-    analysis_run_id: str,
-    chunk_index: int,
-    sub_chunk: Any,
-    input_fingerprint: str,
-) -> SessionAnalysisCheckpoint:
-    """Backward-compatible wrapper matching the original signature.
-
-    The existing unit test
-    ``test_analyze_session_changed_input_invalidates_stale_checkpoints``
-    imports ``_checkpoint_for_work`` from this module and exercises
-    the input-fingerprint-invalidation branch. The orchestration
-    itself calls the cleaner :func:`get_or_create_checkpoint`.
-    """
-    start_offset_seconds = int(getattr(sub_chunk, "start_offset_seconds", 0))
-    sub_chunk_index = int(getattr(sub_chunk, "sub_chunk_index", 0))
-
-    checkpoint = _lookup_checkpoint(
-        db,
-        session_id=session_id,
-        analysis_run_id=analysis_run_id,
-        chunk_index=chunk_index,
-        sub_chunk_index=sub_chunk_index,
-    )
-    if checkpoint is not None:
-        if checkpoint.input_fingerprint != input_fingerprint:
-            checkpoint.state = CHECKPOINT_STATE_PENDING
-            checkpoint.input_fingerprint = input_fingerprint
-            checkpoint.event_payload = None
-            checkpoint.prompt_tokens = 0
-            checkpoint.completion_tokens = 0
-            checkpoint.total_tokens = 0
-            checkpoint.completed_at = None
-        return checkpoint
-
-    checkpoint = SessionAnalysisCheckpoint(
-        session_id=session_id,
-        analysis_run_id=analysis_run_id,
-        chunk_index=chunk_index,
-        sub_chunk_index=sub_chunk_index,
-        start_offset_seconds=start_offset_seconds,
-        input_fingerprint=input_fingerprint,
-        state=CHECKPOINT_STATE_PENDING,
-    )
-    try:
-        with db.begin_nested():
-            db.add(checkpoint)
-            db.flush()
-    except IntegrityError:
-        checkpoint = _lookup_checkpoint(
-            db,
-            session_id=session_id,
-            analysis_run_id=analysis_run_id,
-            chunk_index=chunk_index,
-            sub_chunk_index=sub_chunk_index,
-        )
-        if checkpoint is None:
-            raise
-    return checkpoint
 
 
 # --- checkpoint_writer.py ---
@@ -706,13 +641,11 @@ def write_sub_chunk_checkpoint(
     ``input_fingerprint`` so a stale worker (whose
     ``analysis_run_id`` does not match the row that was looked up
     earlier in the same worker) cannot overwrite a newer worker's
-    success row. The fence check is enforced twice — once via
-    :func:`checkpoint_failure.enforce_fencing` and once via the SQL
-    filter — to guarantee that a race window between the read and
-    the write still results in ``rowcount == 0``.
-
-    The function does NOT renew the lease itself — the slim task
-    keeps the lease renewal in its own short transaction.
+    success row. The fence is enforced twice — once via the
+    :func:`enforce_fencing` TaskLog gate (which also renews the lease
+    for this write) and once via the SQL filter — to guarantee that a
+    race window between the read and the write still results in
+    ``rowcount == 0``.
     """
 
     enforce_fencing(db, claim=claim)
@@ -785,14 +718,14 @@ def mark_checkpoint_processing(
     *,
     claim: ClaimGuards,
     checkpoint: SessionAnalysisCheckpoint,
-    lease_owner: str,
 ) -> None:
     """Flip the row to ``processing`` and increment ``attempt_count``.
 
     Called inside the same short-lived transaction that persists the
     in-flight row — the DB is closed before the LLM HTTP call so the
     worker does not hold a checked-out connection during the
-    external request.
+    external request. The :func:`enforce_fencing` gate doubles as the
+    lease renewal for this write, so no separate renew follows.
 
     A retry of a previously-failed sub-chunk observes the existing
     row in ``state=error`` (or ``processing`` if the previous run
@@ -823,7 +756,6 @@ def mark_checkpoint_processing(
             f"Checkpoint {checkpoint.id} already moved past resumable by another worker."
         )
     db.refresh(checkpoint)
-    renew_task_lease(db, claim.task_log_id, lease_owner)
 
 
 # --- checkpoint_failure.py ---
@@ -836,33 +768,24 @@ def enforce_fencing(
     *,
     claim: ClaimGuards,
 ) -> None:
-    """Verify the claim still matches the TaskLog at write time.
+    """Gate a durable worker write on continued ownership of its TaskLog row.
 
-    The TaskLog row is the single source of truth for lease
-    ownership / generation: the heartbeat task increments
-    ``recovery_attempt`` (which is mirrored into
-    ``detail_json["generation"]``) when a lease expires, so a
-    stale worker whose ``ClaimGuards.generation`` is no longer
-    equal to the current ``detail_json["generation"]`` is rejected.
+    The gate IS a conditional UPDATE — :func:`renew_task_lease` with
+    predicate ``id = claim.task_log_id AND status = 'running' AND
+    lease_owner = claim.lease_owner`` — so it simultaneously proves
+    ownership and pushes the lease forward. Recovery terminalizes the
+    old row before dispatching a fresh TaskLog, so a zombie's gate
+    matches zero rows forever after.
 
     Raises:
-        LateWorkerFencingError: when one of the fencing guards
-            does not match. The caller must NOT write any data.
+        LateWorkerFencingError: when the gate matched zero rows. The
+            caller must NOT write any data.
     """
-    row = db.query(TaskLog).filter(TaskLog.id == claim.task_log_id).one_or_none()
-    if row is None:
+    if not renew_task_lease(db, claim.task_log_id, claim.lease_owner):
         raise LateWorkerFencingError(
-            f"TaskLog {claim.task_log_id} disappeared during analysis write"
-        )
-    detail = row.detail_json if isinstance(row.detail_json, dict) else {}
-    current_generation = detail.get("generation")
-    current_lease = row.lease_owner
-    if current_generation != claim.generation or current_lease != claim.lease_owner:
-        raise LateWorkerFencingError(
-            "Stale analysis claim: "
-            f"task_log={claim.task_log_id} "
-            f"generation={current_generation} (expected {claim.generation}), "
-            f"lease_owner={current_lease!r} (expected {claim.lease_owner!r})"
+            "Lost TaskLog ownership: "
+            f"task_log={claim.task_log_id} is missing, no longer running, "
+            f"or not owned by lease_owner={claim.lease_owner!r}"
         )
 
 
@@ -923,7 +846,6 @@ def record_recovery_failure(
     db: Session,
     *,
     claim: ClaimGuards,
-    task_log: Any,
     error: BaseException,
     failed_chunk_index: int | None,
     failed_sub_chunk_index: int | None,
@@ -933,7 +855,15 @@ def record_recovery_failure(
     priority: str,
     session_id: int | None,
 ) -> None:
-    """Mark the TaskLog as FAILED with the standard analyzer error detail.
+    """Terminalize the TaskLog as FAILED with the standard analyzer error detail.
+
+    One logical transition = one CAS write:
+    :func:`src.services.pipeline_state.finalize_task_log_cas` flips
+    ``RUNNING -> FAILED`` gated on the worker's own ``lease_owner``,
+    stamps ``finished_at`` / ``message`` and merges the failure
+    detail — only when the UPDATE applied. A zombie worker whose row
+    was terminalized by recovery loses the CAS and writes nothing
+    (no status change, no audit row).
 
     The detail payload always carries ``failure_kind``
     (:func:`src.services.frame_sampling.classify_failure_kind`):
@@ -943,22 +873,18 @@ def record_recovery_failure(
     session transitions (``PARTIAL`` when a checkpoint was in flight,
     ``FAILED`` otherwise) because both are finalised through this
     function. Existing ``detail_json`` keys (e.g. ``frame_plan``) are
-    preserved — ``finalize_task_log`` merges.
+    preserved — the CAS merges.
     """
-    transition_task_log(
+    message = truncate_text(str(error), 500) or str(error)
+    finalized = finalize_task_log_cas(
         db,
         claim.task_log_id,
         TaskStatus.RUNNING,
         TaskStatus.FAILED,
         reason="analysis_failed",
         source="analyze_session_task",
-    )
-    finalize_task_log(
-        db,
-        task_log,
-        TaskStatus.FAILED,
-        truncate_text(str(error), 500) or str(error),
-        {
+        message=message,
+        detail_json={
             "session_id": session_id,
             "failed_chunk_index": failed_chunk_index,
             "failed_sub_chunk_index": failed_sub_chunk_index,
@@ -971,7 +897,14 @@ def record_recovery_failure(
             "raw_llm_response_full": truncate_text(last_raw_response_text, 16000),
             "priority": priority,
         },
+        lease_owner=claim.lease_owner,
     )
+    if not finalized.applied:
+        logger.info(
+            "Skipping FAILED terminalize for task_log=%s: row already terminal "
+            "(recovery take-over or cancel won the race).",
+            claim.task_log_id,
+        )
 
 
 __all__ = [
@@ -986,7 +919,6 @@ __all__ = [
     "RESUMABLE_STATES",
     "SubChunkRunResult",
     "VIDEO_FINGERPRINT_PREFIX",
-    "_checkpoint_for_work",
     "build_image_content",
     "build_provider_client",
     "build_sub_chunk_extra_body",

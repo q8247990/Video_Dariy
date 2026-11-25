@@ -12,6 +12,12 @@ window has elapsed, then either:
   CANCELLED (the zombie case: a worker killed out-of-band never
   observes the flag).
 
+Whenever a ``DAILY_SUMMARY_GENERATION`` row reaches TIMEOUT or
+CANCELLED here, the injected ``on_daily_summary_terminal`` callback
+terminalizes the correlated ``DailySummaryGenerationAttempt`` — the
+attempt repository lives in the application layer, which this service
+must not import (architecture boundary).
+
 This loop issued a per-row SELECT for the
 ``SessionAnalysisCheckpoint`` count and the
 ``SessionAnalysisCheckpoint.attempt_count`` max — the classic N+1.
@@ -25,7 +31,9 @@ helper that loads the analysis checkpoint aggregates in one go.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Literal
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -34,6 +42,7 @@ from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.celery_app import celery_app
 from src.core.config import settings
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
+from src.core.time_utils import _as_utc
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
@@ -48,9 +57,20 @@ from src.services.pipeline_state import apply_task_status, transition_session
 
 logger = logging.getLogger(__name__)
 
+#: Outcome vocabulary handed to :data:`DailySummaryTerminalCallback` when
+#: this sweep terminalizes a ``DAILY_SUMMARY_GENERATION`` row.
+DailySummaryTerminalOutcome = Literal["timed_out", "cancelled"]
 
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+#: Terminalization hook for daily-summary attempts. The sweep flips the
+#: ``TaskLog`` row; the correlated ``DailySummaryGenerationAttempt``
+#: lives behind the application-layer repository, which
+#: ``src/services/**`` must not import (architecture boundary). The
+#: heartbeat orchestrator (tasks layer) injects a callable that
+#: resolves ``task_log_id`` to the active attempt and drives it to
+#: ``timed_out`` / ``cancelled``. Called inside the row's SAVEPOINT:
+#: a callback failure rolls back that row's terminalization and the
+#: sweep continues, retrying the whole row on the next heartbeat.
+DailySummaryTerminalCallback = Callable[[int, DailySummaryTerminalOutcome], None]
 
 
 def _load_analysis_aggregates(db: Session, session_ids: set[int]) -> dict[int, dict[str, int]]:
@@ -150,7 +170,13 @@ def _is_lease_expired(item: TaskLog, now: datetime) -> bool:
     return item.lease_expires_at is not None and _as_utc(item.lease_expires_at) <= now
 
 
-def _finalize_cancelled_lease(db: Session, item: TaskLog, *, now: datetime) -> bool:
+def _finalize_cancelled_lease(
+    db: Session,
+    item: TaskLog,
+    *,
+    now: datetime,
+    on_daily_summary_terminal: DailySummaryTerminalCallback | None = None,
+) -> bool:
     """Finalize a lease-expired, cancel-requested RUNNING row as CANCELLED.
 
     A worker killed out-of-band (``docker compose down``) leaves a
@@ -161,7 +187,10 @@ def _finalize_cancelled_lease(db: Session, item: TaskLog, *, now: datetime) -> b
     ``SESSION_ANALYSIS`` the owning :class:`VideoSession` rolls back
     ``ANALYZING -> SEALED`` (mirroring
     :func:`src.services.analysis.finalize.cancel_session`) so the
-    session is not stranded in ``analyzing``.
+    session is not stranded in ``analyzing``. For
+    ``DAILY_SUMMARY_GENERATION`` the injected
+    ``on_daily_summary_terminal`` callback terminalizes the correlated
+    attempt (``cancelled``) inside this row's SAVEPOINT.
 
     Returns ``True`` so the caller counts the row as recovered.
     """
@@ -192,6 +221,8 @@ def _finalize_cancelled_lease(db: Session, item: TaskLog, *, now: datetime) -> b
     )
     item.finished_at = now
     item.message = "Task cancelled after lease expiry (worker lost)"
+    if item.task_type == TaskType.DAILY_SUMMARY_GENERATION and on_daily_summary_terminal:
+        on_daily_summary_terminal(int(item.id), "cancelled")
     return True
 
 
@@ -203,8 +234,9 @@ def _handle_running_item(
     analysis_aggregates: dict[int, dict[str, int]],
     last_progress_by_session: dict[int, datetime],
     dispatcher: TaskDispatcherPort,
+    on_daily_summary_terminal: DailySummaryTerminalCallback | None = None,
 ) -> bool:
-    """One iteration of the lease-expiry loop. Returns ``True`` when the row was finalized."""
+    """One iteration of the lease-expiry loop; ``True`` only when the row's CAS applied."""
     lease_expired = _is_lease_expired(item, now)
     if item.cancel_requested:
         # The worker still owns a fresh lease: let it observe the flag
@@ -212,7 +244,12 @@ def _handle_running_item(
         # and the recovery loop finalizes the zombie row as CANCELLED.
         if not lease_expired:
             return False
-        return _finalize_cancelled_lease(db, item, now=now)
+        return _finalize_cancelled_lease(
+            db,
+            item,
+            now=now,
+            on_daily_summary_terminal=on_daily_summary_terminal,
+        )
 
     started_at = _as_utc(item.started_at or item.created_at)
     timeout_seconds = _task_timeout_seconds_for(item, analysis_aggregates=analysis_aggregates)
@@ -232,18 +269,21 @@ def _handle_running_item(
             logger.exception("Failed to revoke timed-out task_id=%s", item.queue_task_id)
 
     if item.task_type == TaskType.SESSION_ANALYSIS:
-        resume_lost_analysis(db, item, now, dispatcher=dispatcher)
-    else:
-        apply_task_status(
-            db,
-            item,
-            TaskStatus.TIMEOUT,
-            reason="lease_timeout",
-            source="recover_timed_out_tasks",
-        )
-        item.message = f"Task timed out after {timeout_seconds} seconds"
-        item.finished_at = now
+        # ``resume_lost_analysis`` reports whether its CAS applied; a lost
+        # race must not inflate the sweep's counter.
+        return resume_lost_analysis(db, item, now, dispatcher=dispatcher)
 
+    apply_task_status(
+        db,
+        item,
+        TaskStatus.TIMEOUT,
+        reason="lease_timeout",
+        source="recover_timed_out_tasks",
+    )
+    item.message = f"Task timed out after {timeout_seconds} seconds"
+    item.finished_at = now
+    if item.task_type == TaskType.DAILY_SUMMARY_GENERATION and on_daily_summary_terminal:
+        on_daily_summary_terminal(int(item.id), "timed_out")
     return True
 
 
@@ -252,6 +292,7 @@ def recover_timed_out_tasks(
     now: datetime,
     *,
     dispatcher: TaskDispatcherPort,
+    on_daily_summary_terminal: DailySummaryTerminalCallback | None = None,
 ) -> int:
     """Recover RUNNING tasks whose lease expired.
 
@@ -259,6 +300,18 @@ def recover_timed_out_tasks(
     batched aggregate queries for the analysis checkpoint counts,
     one batched SELECT for the latest progress timestamp. The loop
     body only mutates rows.
+
+    ``on_daily_summary_terminal`` (optional) terminalizes the
+    correlated daily-summary attempt whenever this sweep flips a
+    ``DAILY_SUMMARY_GENERATION`` row to TIMEOUT or CANCELLED; the
+    heartbeat orchestrator injects it so this policy never imports
+    the application-layer attempt repository.
+
+    Each row is recovered inside its own ``db.begin_nested()``
+    SAVEPOINT — the heartbeat owns the single sweep-wide commit, so a
+    lost CAS or a dispatcher error on one row rolls back only that
+    row's work; the sweep continues and the counter reflects rows that
+    actually applied.
 
     Returns the number of rows that flipped to a terminal status in
     this call (the heartbeat aggregator reports it as the
@@ -277,16 +330,31 @@ def recover_timed_out_tasks(
 
     timeout_count = 0
     for item in running_tasks:
-        if _handle_running_item(
-            db,
-            item,
-            now=now,
-            analysis_aggregates=analysis_aggregates,
-            last_progress_by_session=last_progress_by_session,
-            dispatcher=dispatcher,
-        ):
+        try:
+            with db.begin_nested():
+                applied = _handle_running_item(
+                    db,
+                    item,
+                    now=now,
+                    analysis_aggregates=analysis_aggregates,
+                    last_progress_by_session=last_progress_by_session,
+                    dispatcher=dispatcher,
+                    on_daily_summary_terminal=on_daily_summary_terminal,
+                )
+        except Exception:
+            logger.exception(
+                "Lease recovery failed for task_log_id=%s task_type=%s; sweep continues",
+                item.id,
+                item.task_type,
+            )
+            applied = False
+        if applied:
             timeout_count += 1
     return timeout_count
 
 
-__all__ = ["recover_timed_out_tasks"]
+__all__ = [
+    "DailySummaryTerminalCallback",
+    "DailySummaryTerminalOutcome",
+    "recover_timed_out_tasks",
+]

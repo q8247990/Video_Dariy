@@ -6,6 +6,7 @@ from kombu.exceptions import OperationalError
 
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale, Orchestrator
+from src.api.error_status import BusinessCode
 from src.application.pipeline.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,
@@ -31,6 +32,7 @@ from src.schemas.response import BaseResponse, PaginatedResponse
 from src.schemas.task_log import TaskLogResponse
 from src.services.dispatch import is_singleton_task_running
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
+from src.services.pipeline_state import transition_session
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -59,10 +61,12 @@ def get_task_logs(
 def delete_task_log(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     row = db.query(TaskLog).filter(TaskLog.id == id).first()
     if not row:
-        return BaseResponse(code=4002, message=t("task.log_not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("task.log_not_found", locale))
 
     if row.status in {TaskStatus.PENDING, TaskStatus.RUNNING}:
-        return BaseResponse(code=4004, message=t("task.cannot_delete_active", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("task.cannot_delete_active", locale)
+        )
 
     db.delete(row)
     db.commit()
@@ -119,12 +123,16 @@ def trigger_full_build(
     """Trigger a full session build for a video source."""
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if source is None:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
     if not source.enabled:
-        return BaseResponse(code=4004, message=t("task.source_disabled", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("task.source_disabled", locale)
+        )
 
     if is_singleton_task_running(db, TaskType.SESSION_BUILD, id, scan_mode=ScanMode.FULL):
-        return BaseResponse(code=4004, message=t("task.full_build_running", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("task.full_build_running", locale)
+        )
 
     with pending_deliveries() as deliveries:
         try:
@@ -137,7 +145,10 @@ def trigger_full_build(
         except OperationalError as e:
             db.rollback()
             logger.exception("Failed to enqueue full build task for source_id=%s", id)
-            return BaseResponse(code=5001, message=t("task.queue_unavailable", locale, error=e))
+            return BaseResponse(
+                code=BusinessCode.UPSTREAM_ERROR,
+                message=t("task.queue_unavailable", locale, error=e),
+            )
     logger.info(
         "dispatched task task_type=%s target=%s task_id=%s", TaskType.SESSION_BUILD, id, task_id
     )
@@ -151,14 +162,34 @@ def trigger_analyze(
     """Trigger AI analysis for a sealed video session."""
     session = db.query(VideoSession).filter(VideoSession.id == session_id).first()
     if session is None:
-        return BaseResponse(code=4002, message=t("session.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("session.not_found", locale))
     if session.analysis_status == SessionAnalysisStatus.ANALYZING:
-        return BaseResponse(code=4004, message=t("session.is_analyzing", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("session.is_analyzing", locale)
+        )
     if session.analysis_status == SessionAnalysisStatus.OPEN:
-        return BaseResponse(code=4004, message=t("session.is_open", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("session.is_open", locale)
+        )
 
-    if session.analysis_status in (SessionAnalysisStatus.FAILED, SessionAnalysisStatus.SUCCESS):
-        session.analysis_status = SessionAnalysisStatus.SEALED
+    if session.analysis_status in (
+        SessionAnalysisStatus.FAILED,
+        SessionAnalysisStatus.PARTIAL,
+        SessionAnalysisStatus.SUCCESS,
+    ):
+        transitioned = transition_session(
+            db,
+            session.id,
+            SessionAnalysisStatus(session.analysis_status),
+            SessionAnalysisStatus.SEALED,
+            reason="manual_reanalysis",
+            source="api",
+        )
+        if not transitioned.applied:
+            db.rollback()
+            return BaseResponse(
+                code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("session.state_changed", locale)
+            )
         db.commit()
 
     priority = session.analysis_priority or "hot"
@@ -173,7 +204,10 @@ def trigger_analyze(
         except OperationalError as e:
             db.rollback()
             logger.exception("Failed to enqueue analyze task for session_id=%s", session_id)
-            return BaseResponse(code=5001, message=t("task.queue_unavailable", locale, error=e))
+            return BaseResponse(
+                code=BusinessCode.UPSTREAM_ERROR,
+                message=t("task.queue_unavailable", locale, error=e),
+            )
     logger.info(
         "dispatched task task_type=%s target=%s task_id=%s",
         TaskType.SESSION_ANALYSIS,
@@ -203,7 +237,10 @@ def trigger_summarize(
         except OperationalError as e:
             db.rollback()
             logger.exception("Failed to enqueue summarize task for target_date=%s", target_date)
-            return BaseResponse(code=5001, message=t("task.queue_unavailable", locale, error=e))
+            return BaseResponse(
+                code=BusinessCode.UPSTREAM_ERROR,
+                message=t("task.queue_unavailable", locale, error=e),
+            )
     logger.info(
         "dispatched task task_type=%s target=%s task_id=%s",
         TaskType.DAILY_SUMMARY_GENERATION,

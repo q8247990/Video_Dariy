@@ -44,7 +44,7 @@ def create_pending_task_log(
         db: Caller-owned SQLAlchemy session.
         task_type: :class:`src.core.pipeline_constants.TaskType`.
         task_target_id: ``VideoSource.id`` / ``VideoSession.id`` /
-            ``None`` for webhook / summary rows.
+            ``None`` for summary rows.
         detail_json: Per-call metadata (scan mode, priority,
             target_date, …). The helper mutates this dict to embed
             ``dedupe_key`` when one was computed.

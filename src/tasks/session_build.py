@@ -34,9 +34,16 @@ def hot_build_task(self: Any, source_id: int) -> dict[str, Any]:
     return result
 
 
-@celery_app.task(bind=True, time_limit=259200)  # type: ignore[untyped-decorator]  # 3 days
+@celery_app.task(bind=True, soft_time_limit=258000, time_limit=259200)  # type: ignore[untyped-decorator]  # soft/hard: 3d - ~20min/1min
 def full_build_task(self: Any, source_id: int) -> dict[str, Any]:
-    """FULL-mode task: user-driven scan of the entire history up to the hot boundary."""
+    """FULL-mode task: user-driven scan of the entire history up to the hot boundary.
+
+    Carries its own ``soft_time_limit``: without it the global
+    ``task_soft_time_limit`` (3300s) would raise ``SoftTimeLimitExceeded``
+    on a legitimate multi-day FULL around the 55-minute mark. The soft
+    limit fires first so the orchestration's ``except Exception`` path
+    finalizes the TaskLog as FAILED before the hard kill.
+    """
     queue_task_id = str(getattr(getattr(self, "request", None), "id", "") or "")
     with pending_deliveries() as deliveries:
         with task_db_session() as db:
