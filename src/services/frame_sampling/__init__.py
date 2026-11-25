@@ -1,9 +1,8 @@
 """Frame-sampling stage: value types, policy, frame plan and fingerprints.
 
 ``types``
-    Frozen value objects (:class:`FrameSample`, :class:`FrameSet`,
-    :class:`SampleRequest`), the valid ``source``
-    values and the :class:`FrameSampler` protocol.
+    Frozen value objects (:class:`FrameSample`, :class:`FrameSet`) and the
+    valid ``source`` values.
 ``policy``
     :class:`FramePolicy` — the resolved per-model sampling policy.
 ``mode``
@@ -34,6 +33,7 @@ from src.services.frame_sampling.budget import (
     compute_frame_plan,
     conservative_tokens_per_image,
     estimate_prompt_tokens,
+    frame_timestamps,
 )
 from src.services.frame_sampling.counters import (
     FAILURE_KIND_LLM,
@@ -49,9 +49,7 @@ from src.services.frame_sampling.policy import FramePolicy
 from src.services.frame_sampling.types import (
     FRAME_SET_SOURCES,
     FrameSample,
-    FrameSampler,
     FrameSet,
-    SampleRequest,
 )
 
 __all__ = [
@@ -62,17 +60,16 @@ __all__ = [
     "FramePlanImpossible",
     "FramePolicy",
     "FrameSample",
-    "FrameSampler",
     "FrameSet",
     "INPUT_MODE_IMAGE",
     "INPUT_MODE_VIDEO",
-    "SampleRequest",
     "classify_failure_kind",
     "compute_frame_plan",
     "conservative_tokens_per_image",
     "content_signature",
     "estimate_prompt_tokens",
     "frame_set_fingerprint",
+    "frame_timestamps",
     "is_frame_acquisition_failure",
     "record_frame_sampling_failure",
     "record_frame_sampling_success",

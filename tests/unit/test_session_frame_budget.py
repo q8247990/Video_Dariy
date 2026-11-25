@@ -44,12 +44,14 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
@@ -60,6 +62,7 @@ from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.services.analysis.plan import build_analysis_plan
+from src.services.frame_sampling.budget import frame_timestamps
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.system_config_registry import FRAME_SAMPLING_SESSION_FRAME_LIMIT, set_config
 from src.services.video_analysis.schemas import (
@@ -67,7 +70,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 SessionFactory = Callable[[], Session]
@@ -99,7 +101,7 @@ class FakeFramePort:
                 jpeg_bytes=f"jpeg-frame-{index:04d}-{int(timestamp * 10):04d}".encode(),
                 reason="uniform",
             )
-            for index, timestamp in enumerate(plan.timestamps)
+            for index, timestamp in enumerate(frame_timestamps(60.0, plan.frames))
         )
         frame_set = FrameSet(frames=frames, source=self.source, elapsed_ms=self.elapsed_ms)
         self.results.append(frame_set)
@@ -541,3 +543,9 @@ def test_frame_budget_detail_keeps_frame_plan_of_last_analysed_file(
 
     assert _session_status(pg_db_factory, session_id) == "partial"
     assert _event_count(pg_db_factory, session_id) == 3
+
+
+@pytest.fixture(autouse=True)
+def _isolated_video_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Availability checks resolve files under ``VIDEO_ROOT_PATH``."""
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path))

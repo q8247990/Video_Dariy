@@ -93,7 +93,7 @@ def acquire_frame_set(
         )
         return cached
 
-    frame_set = build_frame_set(provider, video_path, plan, db=db)
+    frame_set = build_frame_set(provider, video_path, plan, db=db, policy=policy)
     cache.put(video_path=video_path, policy=policy, plan=plan, frame_set=frame_set)
     logger.info(
         "frame cache populated for %s (policy_key=%s, %d frames)",

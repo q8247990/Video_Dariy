@@ -51,8 +51,11 @@ from sqlalchemy.orm import Session
 
 from src.db.session import task_db_session
 from src.services.frame_sampling.budget import FramePlan
-from src.services.frame_sampling.mode import INPUT_MODE_VIDEO, resolve_input_mode
-from src.services.frame_sampling.policy import FramePolicy, parse_frame_policy
+from src.services.frame_sampling.policy import (
+    VALID_SAMPLING_MODES,
+    FramePolicy,
+    parse_frame_policy,
+)
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.system_config_registry import (
     FRAME_SAMPLER_ENABLED,
@@ -72,9 +75,6 @@ _MAX_ATTEMPTS: Final[int] = 3
 
 #: Deterministic backoff between attempts (no jitter), indexed by attempt-1.
 _RETRY_BACKOFF_SECONDS: Final[tuple[float, ...]] = (0.2, 0.4)
-
-#: Sampler sampling modes accepted in the request body (frozen contract).
-_VALID_MODES: Final[tuple[str, ...]] = ("uniform", "dedupe", "event", "keyframe")
 
 #: Sampler 4xx detail text is surfaced truncated to this many characters.
 _DETAIL_MAX_CHARS: Final[int] = 300
@@ -219,8 +219,10 @@ class FrameSamplerClient:
         url = self._settings.url.strip()
         if not url:
             raise SamplerUnavailable("frame sampler URL is not configured")
-        if mode not in _VALID_MODES:
-            raise ValueError(f"unknown sampling mode: {mode!r}; expected one of {_VALID_MODES}")
+        if mode not in VALID_SAMPLING_MODES:
+            raise ValueError(
+                f"unknown sampling mode: {mode!r}; expected one of {VALID_SAMPLING_MODES}"
+            )
 
         endpoint = url.rstrip("/") + "/sample"
         body = self._build_request_body(video_path=video_path, policy=policy, plan=plan, mode=mode)
@@ -389,26 +391,32 @@ class FrameSamplerClient:
 
 
 def build_frame_set(
-    provider: Any, video_path: str, plan: FramePlan, *, db: Session | None = None
+    provider: Any,
+    video_path: str,
+    plan: FramePlan,
+    *,
+    db: Session | None = None,
+    policy: FramePolicy | None = None,
 ) -> FrameSet:
-    """Production port: acquire a :class:`FrameSet` for one analysis sub-chunk.
+    """Build a :class:`FrameSet` for one analysis sub-chunk (pure transport).
 
-    This is the exact callable the analysis port (plan todo 7) wires in:
+    The vision input-mode guard lives in the coordinating layer
+    (:func:`src.infrastructure.frame_sampler.acquire.acquire_frame_set`), not
+    here: this function is the transport that maps a policy + plan onto the
+    sampler HTTP request and parses the response.
 
-    1. resolve the provider's vision input mode — video-mode providers
-       (no ``frame_sampling`` config) raise :class:`SamplerDisabled`;
-    2. resolve the sampling policy — its ``mode`` field is sent to the
+    1. resolve the sampling policy — use ``policy`` when the caller already
+       parsed one (acquire parses once for the cache key and forwards it),
+       otherwise parse from ``provider``; its ``mode`` field is sent to the
        sampler as-is (legacy ``preset`` configs are mapped to a mode by
        :func:`parse_frame_policy` with a warning);
-    3. load the sampler settings from the system-config registry (using
+    2. load the sampler settings from the system-config registry (using
        ``db`` when provided, otherwise a fresh :func:`task_db_session`,
        the same pattern the Celery task wrappers use);
-    4. call the sampler client and return the parsed :class:`FrameSet`.
+    3. call the sampler client and return the parsed :class:`FrameSet`.
     """
-    policy = parse_frame_policy(provider)
-    if resolve_input_mode(provider) == INPUT_MODE_VIDEO:
-        raise SamplerDisabled("provider is in video input mode")
-    sample_mode = policy.mode
+    resolved_policy = policy if policy is not None else parse_frame_policy(provider)
+    sample_mode = resolved_policy.mode
 
     if db is not None:
         settings = load_frame_sampler_settings(db)
@@ -417,4 +425,4 @@ def build_frame_set(
             settings = load_frame_sampler_settings(session)
 
     client = FrameSamplerClient(settings)
-    return client.sample(video_path=video_path, policy=policy, plan=plan, mode=sample_mode)
+    return client.sample(video_path=video_path, policy=resolved_policy, plan=plan, mode=sample_mode)

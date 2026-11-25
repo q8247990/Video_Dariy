@@ -120,7 +120,6 @@ def test_legal_image_provider_returns_frame_plan() -> None:
     assert plan.frames == 15
     assert plan.tokens_per_image == 3600
     assert plan.clamp_reason == "budget"
-    assert len(plan.timestamps) == plan.frames
 
 
 def test_8k_context_provider_rejected_by_default_box() -> None:

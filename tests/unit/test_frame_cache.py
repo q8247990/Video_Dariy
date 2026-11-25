@@ -53,10 +53,8 @@ def _image_provider(max_edge: int = 640) -> _Provider:
 
 
 def _plan(frames: int = 12) -> FramePlan:
-    duration = 60.0
     return FramePlan(
         frames=frames,
-        timestamps=tuple(i * duration / frames for i in range(frames)),
         tokens_per_image=240,
         budget_tokens=frames * 240,
         clamp_reason="budget",
@@ -84,7 +82,13 @@ class _FakeBuildFrameSet:
         self.error: Exception | None = None
 
     def __call__(
-        self, provider: Any, video_path: str, plan: FramePlan, *, db: Any = None
+        self,
+        provider: Any,
+        video_path: str,
+        plan: FramePlan,
+        *,
+        db: Any = None,
+        policy: FramePolicy | None = None,
     ) -> FrameSet:
         self.calls += 1
         if self.error is not None:

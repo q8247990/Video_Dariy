@@ -27,12 +27,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from src.core.config import settings
 from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY, metrics_snapshot
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.app_runtime_state import AppRuntimeState
@@ -50,7 +52,6 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 pytestmark = pytest.mark.postgres
@@ -409,3 +410,9 @@ def test_frame_sampling_metrics_empty_before_any_image_analysis(
         "analysis_checkpoint",
         "frame_sampling",
     }
+
+
+@pytest.fixture(autouse=True)
+def _isolated_video_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Availability checks resolve files under ``VIDEO_ROOT_PATH``."""
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path))

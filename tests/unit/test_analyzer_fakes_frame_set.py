@@ -39,11 +39,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _frame_plan() -> FramePlan:
-    duration = 60.0
     frames = 3
     return FramePlan(
         frames=frames,
-        timestamps=tuple(i * duration / frames for i in range(frames)),
         tokens_per_image=240,
         budget_tokens=frames * 240,
         clamp_reason="budget",

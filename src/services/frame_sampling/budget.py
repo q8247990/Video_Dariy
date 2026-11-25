@@ -16,9 +16,9 @@ The budget must be able to afford at least ``min_frames`` images; otherwise
 :class:`FramePlanImpossible` is raised (fail fast rather than overspend the
 model's context window).
 
-Timestamps are always spread over the **full** clip (``i * duration /
-frames``); never a first-N-seconds truncation. The output cap is a required
-argument supplied via
+The one timestamp formula — full-span even spacing ``i * duration / frames``,
+never a first-N-seconds truncation — is :func:`frame_timestamps`, used by
+the image-prompt render. The output cap is a required argument supplied via
 :func:`src.services.provider_generation_limits.resolve_image_output_tokens`
 so budget and execute subtract exactly the same number; this module carries
 no default and no literal output budget.
@@ -42,7 +42,7 @@ class FramePlanImpossible(ValueError):
 
 @dataclass(frozen=True)
 class FramePlan:
-    """Resolved sampling plan: frame count, timestamps and the token budget.
+    """Resolved sampling plan: frame count and the token budget.
 
     ``clamp_reason`` names the limit that bound the final frame count.
     ``"min"`` is accepted for forward compatibility but is currently never
@@ -52,7 +52,6 @@ class FramePlan:
     """
 
     frames: int
-    timestamps: tuple[float, ...]
     tokens_per_image: int
     budget_tokens: int
     clamp_reason: str
@@ -140,15 +139,23 @@ def compute_frame_plan(
     else:
         clamp_reason = "budget"
 
-    timestamps = tuple(i * duration_seconds / frames for i in range(frames))
     return FramePlan(
         frames=frames,
-        timestamps=timestamps,
         tokens_per_image=tokens_per_image,
         budget_tokens=budget,
         clamp_reason=clamp_reason,
         duration_source=duration_source,
     )
+
+
+def frame_timestamps(duration_seconds: float, frame_count: int) -> tuple[float, ...]:
+    """The full-span even-spaced timestamps for ``frame_count`` frames.
+
+    Frame ``i`` lands at ``i * duration_seconds / frame_count`` — spread over
+    the whole clip, never a first-N-seconds truncation. This is the single
+    timestamp formula shared by the frame plan and the image-prompt render.
+    """
+    return tuple(index * duration_seconds / frame_count for index in range(frame_count))
 
 
 def conservative_tokens_per_image(*, max_edge: int) -> int:
@@ -200,4 +207,5 @@ __all__ = [
     "compute_frame_plan",
     "conservative_tokens_per_image",
     "estimate_prompt_tokens",
+    "frame_timestamps",
 ]

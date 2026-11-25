@@ -42,7 +42,6 @@ POLICY_ALTERNATIVES: dict[str, object] = {
     "window_pre_seconds": 2.0,
     "window_post_seconds": 4.0,
     "max_event_windows": 2,
-    "max_output_tokens": 1024,
     "enabled": False,
 }
 

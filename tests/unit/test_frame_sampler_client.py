@@ -4,8 +4,9 @@ Covers the frozen sampler contract end-to-end against an in-process
 ``httpx.MockTransport`` (no network):
 
 - the exact request body mapping from ``FramePolicy`` / ``FramePlan`` / mode;
-- mode validation (all four contract modes accepted, unknown modes rejected
-  with ``ValueError`` and zero HTTP calls);
+- mode validation (every policy ``SamplingMode`` accepted — the client's
+  accepted set is pinned to the policy module's single source — and unknown
+  modes rejected with ``ValueError`` and zero HTTP calls);
 - retry semantics (5xx / connect / timeout retried twice, deterministic
   backoff, ``attempts`` recorded);
 - 4xx handling (never retried, sampler ``detail`` surfaced, truncated);
@@ -14,9 +15,11 @@ Covers the frozen sampler contract end-to-end against an in-process
   timestamps) are rejected, never silently dropped;
 - legacy 200 payload keys (``candidates`` / ``duration_seconds``) are
   tolerated and ignored;
-- ``build_frame_set`` port: video-mode provider raises ``SamplerDisabled``
-  before any I/O, image-mode provider delegates to the client with the
-  policy's sampling mode (legacy ``preset`` configs resolve to a mode);
+- ``build_frame_set`` port (pure transport): a caller-supplied ``policy`` is
+  forwarded verbatim (no re-parse) and only omitted when the caller has none;
+  an image-mode provider delegates to the client with the policy's sampling
+  mode (legacy ``preset`` configs resolve to a mode). The video-input-mode
+  guard lives in ``acquire_frame_set`` (covered by ``test_frame_cache``).
 - the timeout/lease invariant: default timeout + margin < ANALYSIS_LEASE_SECONDS.
 """
 
@@ -32,6 +35,7 @@ import pytest
 
 import src.infrastructure.frame_sampler.client as client_module
 from src.core.config import settings
+from src.infrastructure.frame_sampler.acquire import acquire_frame_set
 from src.infrastructure.frame_sampler.client import (
     DEFAULT_TIMEOUT_SECONDS,
     FrameSamplerClient,
@@ -77,7 +81,6 @@ def _policy(**overrides: Any) -> FramePolicy:
         "window_pre_seconds": 5.0,
         "window_post_seconds": 10.0,
         "max_event_windows": 4,
-        "max_output_tokens": 2048,
         "enabled": True,
         "mad_threshold": 1.0,
         "periodic_anchor_seconds": 8.0,
@@ -87,10 +90,8 @@ def _policy(**overrides: Any) -> FramePolicy:
 
 
 def _plan(frames: int = 12) -> FramePlan:
-    duration = 60.0
     return FramePlan(
         frames=frames,
-        timestamps=tuple(i * duration / frames for i in range(frames)),
         tokens_per_image=240,
         budget_tokens=frames * 240,
         clamp_reason="budget",
@@ -565,7 +566,7 @@ def test_build_frame_set_video_mode_provider_raises_disabled() -> None:
     """A provider without ``frame_sampling`` stays in video mode: no sampler call."""
 
     with pytest.raises(SamplerDisabled) as excinfo:
-        build_frame_set(_Provider(None), "/abs/path.mp4", _plan())
+        acquire_frame_set(_Provider(None), "/abs/path.mp4", _plan())
 
     assert str(excinfo.value) == "provider is in video input mode"
 
@@ -573,7 +574,7 @@ def test_build_frame_set_video_mode_provider_raises_disabled() -> None:
 def test_build_frame_set_explicit_video_enabled_false_raises_disabled() -> None:
     provider = _Provider({"frame_sampling": {"enabled": False}})
     with pytest.raises(SamplerDisabled) as excinfo:
-        build_frame_set(provider, "/abs/path.mp4", _plan())
+        acquire_frame_set(provider, "/abs/path.mp4", _plan())
 
     assert str(excinfo.value) == "provider is in video input mode"
 

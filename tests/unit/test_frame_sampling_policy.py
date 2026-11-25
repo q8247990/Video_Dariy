@@ -63,7 +63,6 @@ def test_default_value_table() -> None:
     assert policy.window_pre_seconds == 5.0
     assert policy.window_post_seconds == 10.0
     assert policy.max_event_windows == 4
-    assert policy.max_output_tokens == 2048
     assert policy.enabled is True
     assert policy.mad_threshold == 1.0
     assert policy.periodic_anchor_seconds == 8.0
@@ -206,7 +205,6 @@ def test_invalid_mode_emits_warning(caplog: pytest.LogCaptureFixture) -> None:
         ("window_pre_seconds", 2.5),
         ("window_post_seconds", 20.0),
         ("max_event_windows", 6),
-        ("max_output_tokens", 4096),
         ("enabled", False),
         ("mad_threshold", 2.0),
         ("periodic_anchor_seconds", 16.0),
@@ -268,8 +266,6 @@ def test_explicit_null_falls_back_to_default_without_raising() -> None:
         ("window_post_seconds", 500, 120.0),
         ("max_event_windows", 0, 1),
         ("max_event_windows", 99, 10),
-        ("max_output_tokens", 0, 2048),
-        ("max_output_tokens", -3, 2048),
         ("dedupe_phash_distance", 0, 1),
         ("dedupe_phash_distance", 100, 32),
         ("mad_threshold", -1, 0.0),
@@ -330,7 +326,6 @@ def test_static_max_frames_clamp_emits_warning(caplog: pytest.LogCaptureFixture)
         ("window_post_seconds", "later", 10.0),
         ("max_event_windows", "all", 4),
         ("max_event_windows", True, 4),
-        ("max_output_tokens", "lots", 2048),
         ("enabled", "yes", True),
         ("enabled", 1, True),
         ("mad_threshold", "abc", 1.0),

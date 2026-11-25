@@ -10,34 +10,10 @@ from typing import Any, Iterable
 
 from sqlalchemy.orm import Session
 
-from src.services.session_analysis_video import SubChunk, build_file_sub_chunks
+from src.services.session_analysis_video import SubChunkPlan, build_file_sub_chunks
 
 # --- chunk_plan.py ---
 PLAN_VERSION: int = 2
-
-
-# --- chunk_plan.py ---
-@dataclass(frozen=True)
-class SubChunkPlan:
-    """A single sub-chunk work item — the unit the LLM sees once.
-
-    ``duration_source`` (``"probe"`` / ``"fallback"``) is provenance
-    metadata carried from :class:`src.services.session_analysis_video.SubChunk`
-    so image-mode frame plans can record whether the budget was computed
-    from a ffprobe-measured duration or a fallback. It is deliberately NOT
-    part of the checkpoint / run-id fingerprint payloads: a duration
-    re-measurement (probe appearing where a fallback was) does not by
-    itself invalidate stored checkpoints — the namespaced frame fingerprint
-    (video payload or sampled frames) already covers the input the LLM
-    saw, and :data:`PLAN_VERSION` stays at ``2``.
-    """
-
-    chunk_index: int
-    sub_chunk_index: int
-    start_offset_seconds: int
-    duration_seconds: int
-    file_paths: tuple[str, ...]
-    duration_source: str = "probe"
 
 
 # --- chunk_plan.py ---
@@ -82,25 +58,13 @@ def analysis_run_id_for_paths(paths: Iterable[str]) -> str:
 
 
 # --- chunk_plan.py ---
-def _plan_item(sub_chunk: SubChunk) -> SubChunkPlan:
-    return SubChunkPlan(
-        chunk_index=sub_chunk.chunk_index,
-        sub_chunk_index=sub_chunk.sub_chunk_index,
-        start_offset_seconds=sub_chunk.start_offset_seconds,
-        duration_seconds=sub_chunk.duration_seconds,
-        file_paths=tuple(sub_chunk.file_paths),
-        duration_source=sub_chunk.duration_source,
-    )
-
-
-# --- chunk_plan.py ---
 def build_analysis_plan(db: Session, session_id: int) -> AnalysisPlan:
     """Build the file-level work plan for one session.
 
     Each session video file becomes exactly one :class:`SubChunkPlan`.
     The DB session is used only to read the session's ordered files.
     """
-    sub_chunks = [_plan_item(sub) for sub in build_file_sub_chunks(db, session_id)]
+    sub_chunks = list(build_file_sub_chunks(db, session_id))
     paths = [path for item in sub_chunks for path in item.file_paths]
     return AnalysisPlan(
         session_id=session_id,

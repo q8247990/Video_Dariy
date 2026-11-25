@@ -35,7 +35,6 @@ multiple of 32) and their built-in defaults:
 - ``max_event_windows``: ``[1, 10]`` (default ``4``)
 - ``mad_threshold``: ``[0.0, 50.0]`` (default ``1.0``; keyframe-mode MAD gate)
 - ``periodic_anchor_seconds``: ``[0.0, 60.0]`` (default ``8.0``; keyframe periodic anchor)
-- ``max_output_tokens``: positive int (default ``2048``)
 - ``enabled``: strict bool (default ``True``)
 - ``activity_gate``: strict bool (default ``True``; sampler shrinks mostly-static
   files to the single most-changed frame plus its better neighbour)
@@ -58,13 +57,20 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any, Callable, Final, Literal
+from typing import Any, Callable, Final, Literal, get_args
 
 logger = logging.getLogger(__name__)
 
 FRAME_SAMPLING_KEY = "frame_sampling"
 
 SamplingMode = Literal["uniform", "dedupe", "event", "keyframe"]
+
+#: The sampling modes accepted on the sampler wire contract, derived from
+#: :data:`SamplingMode` — the single source of truth shared with the HTTP
+#: client. (The sampler microservice under ``sampler/app`` is a separate
+#: deployable and keeps its own copy of this Literal as the cross-process
+#: contract; backend code must not import it.)
+VALID_SAMPLING_MODES: Final[tuple[str, ...]] = get_args(SamplingMode)
 
 DEFAULT_MODE: Final[SamplingMode] = "event"
 
@@ -114,7 +120,6 @@ class FramePolicy:
     window_pre_seconds: float = 5.0
     window_post_seconds: float = 10.0
     max_event_windows: int = 4
-    max_output_tokens: int = 2048
     enabled: bool = True
     mad_threshold: float = 1.0
     periodic_anchor_seconds: float = 8.0
@@ -299,27 +304,6 @@ def _resolve_phash(pick: PickFn) -> int | None:
     return parsed
 
 
-def _resolve_max_output_tokens(pick: PickFn) -> int:
-    """Positive ``max_output_tokens`` (malformed / non-positive → default)."""
-    raw = pick("max_output_tokens")
-    parsed = _coerce_int(raw)
-    if parsed is None or parsed <= 0:
-        if parsed is None:
-            logger.warning(
-                "frame_sampling.max_output_tokens=%r is not a positive int; using default %d",
-                raw,
-                _BUILTIN.max_output_tokens,
-            )
-        else:
-            logger.warning(
-                "frame_sampling.max_output_tokens=%d is not positive; using default %d",
-                parsed,
-                _BUILTIN.max_output_tokens,
-            )
-        return _BUILTIN.max_output_tokens
-    return parsed
-
-
 def _resolve_enabled(pick: PickFn) -> bool:
     """Strict-bool ``enabled`` (malformed → default ``True``)."""
     raw = pick("enabled")
@@ -478,7 +462,6 @@ def parse_frame_policy(provider: Any) -> FramePolicy:
             high=60.0,
             default=_BUILTIN.periodic_anchor_seconds,
         ),
-        max_output_tokens=_resolve_max_output_tokens(pick),
         enabled=_resolve_enabled(pick),
         activity_gate=_resolve_activity_gate(pick),
         static_change_ratio=_bounded_float(
@@ -497,5 +480,6 @@ __all__ = [
     "FRAME_SAMPLING_KEY",
     "FramePolicy",
     "PRESETS",
+    "VALID_SAMPLING_MODES",
     "parse_frame_policy",
 ]

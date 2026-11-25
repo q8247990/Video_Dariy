@@ -39,6 +39,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -52,6 +53,7 @@ from src.application.prompt.contracts import (
     VideoRecognitionPromptInput,
     VideoSourcePromptContext,
 )
+from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.event_record import EventRecord
@@ -67,6 +69,7 @@ from src.services.frame_sampling.budget import (
     compute_frame_plan,
     conservative_tokens_per_image,
     estimate_prompt_tokens,
+    frame_timestamps,
 )
 from src.services.frame_sampling.policy import parse_frame_policy
 from src.services.frame_sampling.types import FrameSample, FrameSet
@@ -78,7 +81,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 SessionFactory = Callable[[], Session]
@@ -137,7 +139,7 @@ class FakeFramePort:
                 jpeg_bytes=f"jpeg-frame-{index:04d}-{int(timestamp * 10):04d}".encode(),
                 reason="uniform",
             )
-            for index, timestamp in enumerate(plan.timestamps)
+            for index, timestamp in enumerate(frame_timestamps(60.0, plan.frames))
         )
         frame_set = FrameSet(frames=frames, source=self.source, elapsed_ms=self.elapsed_ms)
         self.results.append(frame_set)
@@ -935,3 +937,9 @@ def test_video_mode_prompt_is_byte_identical_to_compiler_defaults(
         assert "连续同类活动尽量合并" in expected_system
         assert "本批帧时间戳" not in expected_user
         assert "优先输出多个短事件" not in expected_system
+
+
+@pytest.fixture(autouse=True)
+def _isolated_video_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Availability checks resolve files under ``VIDEO_ROOT_PATH``."""
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path))

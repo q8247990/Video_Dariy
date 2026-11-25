@@ -85,6 +85,7 @@ from src.services.frame_sampling.budget import (
     FramePlanImpossible,
     compute_frame_plan,
     conservative_tokens_per_image,
+    frame_timestamps,
 )
 from src.services.frame_sampling.policy import FramePolicy
 from src.services.provider_generation_limits import resolve_image_output_tokens
@@ -124,10 +125,11 @@ def _plan(
 
 def _check_timestamps(plan: FramePlan, duration: float) -> None:
     """Full-span even spacing: len == frames, 0.0 first, last < duration, increasing."""
-    assert len(plan.timestamps) == plan.frames
-    assert plan.timestamps[0] == 0.0
-    assert plan.timestamps[-1] < duration
-    assert all(a < b for a, b in zip(plan.timestamps, plan.timestamps[1:], strict=False))
+    stamps = frame_timestamps(duration, plan.frames)
+    assert len(stamps) == plan.frames
+    assert stamps[0] == 0.0
+    assert stamps[-1] < duration
+    assert all(a < b for a, b in zip(stamps, stamps[1:], strict=False))
 
 
 # ---------------------------------------------------------------- main table
@@ -165,17 +167,19 @@ def test_frame_plan_budget_table(
 def test_table_max_clamp_full_span_spacing() -> None:
     # 120 frames over 60s -> step 60/120 = 0.5s: 0.0, 0.5, ..., 59.5
     plan = _plan(524288)
-    assert plan.timestamps[0] == 0.0
-    assert plan.timestamps[1] == 0.5
-    assert plan.timestamps[-1] == 59.5
+    stamps = frame_timestamps(60.0, plan.frames)
+    assert stamps[0] == 0.0
+    assert stamps[1] == 0.5
+    assert stamps[-1] == 59.5
 
 
 def test_table_case_32k_full_span_spacing() -> None:
     # 6 frames over 60s -> step 60/6 = 10.0s: 0.0, 10.0, ..., 50.0
     # (NOT first-N-seconds truncation)
     plan = _plan(32768)
-    assert plan.timestamps == tuple(i * 60.0 / 6.0 for i in range(6))
-    assert plan.timestamps[-1] == 50.0
+    stamps = frame_timestamps(60.0, plan.frames)
+    assert stamps == tuple(i * 60.0 / 6.0 for i in range(6))
+    assert stamps[-1] == 50.0
 
 
 # ------------------------------------------------------ 1440p box upper bound
@@ -227,8 +231,9 @@ def test_duration_ceiling_is_binding() -> None:
     assert plan.frames == 20
     assert plan.clamp_reason == "duration"
     # 20 frames over 10s -> step 0.5s: last at 9.5 < 10.0
-    assert plan.timestamps == tuple(i * 10.0 / 20.0 for i in range(20))
-    assert plan.timestamps[-1] == 9.5
+    stamps = frame_timestamps(10.0, plan.frames)
+    assert stamps == tuple(i * 10.0 / 20.0 for i in range(20))
+    assert stamps[-1] == 9.5
     _check_timestamps(plan, 10.0)
 
 
@@ -246,7 +251,6 @@ def test_min_clamp_reason_still_constructs() -> None:
     # even though compute_frame_plan never emits it
     plan = FramePlan(
         frames=4,
-        timestamps=(0.0, 15.0, 30.0, 45.0),
         tokens_per_image=3600,
         budget_tokens=14400,
         clamp_reason="min",
@@ -299,7 +303,6 @@ def test_frame_plan_rejects_unknown_clamp_reason() -> None:
     with pytest.raises(ValueError, match="clamp_reason"):
         FramePlan(
             frames=4,
-            timestamps=(0.0, 15.0, 30.0, 45.0),
             tokens_per_image=3600,
             budget_tokens=-1620,
             clamp_reason="bogus",
@@ -310,7 +313,6 @@ def test_frame_plan_rejects_unknown_duration_source() -> None:
     with pytest.raises(ValueError, match="duration_source"):
         FramePlan(
             frames=4,
-            timestamps=(0.0, 15.0, 30.0, 45.0),
             tokens_per_image=3600,
             budget_tokens=-1620,
             clamp_reason="min",  # valid enum value, even if never emitted
