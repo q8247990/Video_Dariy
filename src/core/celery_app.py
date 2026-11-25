@@ -7,7 +7,6 @@ TASK_MODULES = [
     "src.tasks.session_build",
     "src.tasks.analyzer",
     "src.tasks.summarizer",
-    "src.tasks.webhook",
     "src.tasks.task_maintenance",
 ]
 

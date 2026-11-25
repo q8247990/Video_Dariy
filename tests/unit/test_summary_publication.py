@@ -8,8 +8,8 @@ on a clean baseline without per-test ``create_all`` cost.
 They exercise :func:`publish_daily_summary` against the full model
 surface (``daily_summary``, ``daily_summary_generation_attempt``,
 ``task_log``, ``task_delivery``) and verify the atomicity contract —
-the three writes (upsert summary + finalise attempt + enroll outbox)
-share one transaction, so a ``rollback()`` leaves zero rows behind.
+the two writes (upsert summary + finalise attempt) share one
+transaction, so a ``rollback()`` leaves zero rows behind.
 
 PostgreSQL-specific concurrency / deadlock / JSONB semantics live in
 ``tests/integration/test_summary_publication_postgres.py``.
@@ -39,12 +39,6 @@ from src.models.task_log import TaskLog
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    """Delivery ids come from uuid4 per dispatch; nothing to reset."""
-    return None
 
 
 def _new_task_log(db: Session, *, task_type: str = "daily_summary_generation") -> TaskLog:
@@ -130,9 +124,7 @@ def _cmd(
     attempt: DailySummaryGenerationAttempt,
     task_log_id: int,
     *,
-    subscribers: list[int] | None = None,
     content: dict[str, Any] | None = None,
-    dry_run: bool = False,
 ) -> PublishDailySummaryCommand:
     """Build a ``PublishDailySummaryCommand`` for ``attempt``."""
     return PublishDailySummaryCommand(
@@ -140,8 +132,6 @@ def _cmd(
         attempt_id=attempt.id,
         task_log_id=task_log_id,
         summary_content_json=content if content is not None else _sample_content(db_session),
-        webhook_subscribers=list(subscribers or []),
-        dry_run=dry_run,
     )
 
 
@@ -150,8 +140,8 @@ def _cmd(
 # ---------------------------------------------------------------------------
 
 
-def test_publish_succeeds_atomically_with_no_subscribers(pg_db: Session) -> None:
-    """The atomic write produces one summary + one attempt + zero outbox rows."""
+def test_publish_succeeds_atomically(pg_db: Session) -> None:
+    """The atomic write produces one summary + one succeeded attempt."""
     task_log = _new_task_log(pg_db)
     attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
 
@@ -160,7 +150,6 @@ def test_publish_succeeds_atomically_with_no_subscribers(pg_db: Session) -> None
 
     assert outcome.summary_id > 0
     assert outcome.attempt_status == DailySummaryAttemptStatus.SUCCEEDED
-    assert outcome.webhook_event_ids == []
 
     summary = pg_db.query(DailySummary).filter(DailySummary.summary_date == date(2026, 9, 2)).one()
     assert summary.id == outcome.summary_id
@@ -227,73 +216,19 @@ def test_publish_upserts_existing_summary_for_same_date(pg_db: Session) -> None:
     assert rows[0].generated_at >= first_generated_at
 
 
-def test_publish_enrolls_webhook_outbox_for_each_subscriber(pg_db: Session) -> None:
-    """Three subscribers produce three ``TaskDelivery`` + three ``TaskLog`` rows."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
-
-    outcome = publish_daily_summary(
-        pg_db,
-        _cmd(pg_db, attempt, task_log.id, subscribers=[101, 102, 103]),
-    )
-    pg_db.commit()
-
-    assert len(outcome.webhook_event_ids) == 3
-
-    # 1 attempt-bound log + 3 webhook logs = 4 in total.
-    task_logs = pg_db.query(TaskLog).order_by(TaskLog.id).all()
-    assert len(task_logs) == 4
-
-    outbox_rows = pg_db.query(DeliveryRow).all()
-    assert len(outbox_rows) == 3
-    for row in outbox_rows:
-        assert row.task_name == "src.tasks.webhook.send_webhook_task"
-        assert row.queue == "celery"
-        # The webhook task payload is JSON-safe.
-        assert isinstance(row.args_json, list)
-        assert isinstance(row.kwargs_json, dict)
-        assert row.kwargs_json["event_type"] == "daily_summary_generated"
-        assert "payload" in row.kwargs_json
-        assert "webhook_id" in row.kwargs_json["payload"]["data"]
-
-    # Each outbox row maps to a distinct task_log_id (the per-subscriber
-    # log), so the partial unique on (task_log_id) WHERE status='pending'
-    # cannot block legitimate concurrent webhooks.
-    task_log_ids = {row.task_log_id for row in outbox_rows}
-    assert len(task_log_ids) == 3
-
-
-def test_publish_does_not_emit_webhook_when_no_subscribers(pg_db: Session) -> None:
-    """Empty subscriber list → no outbox / no extra TaskLog rows."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
-
-    outcome = publish_daily_summary(
-        pg_db,
-        _cmd(pg_db, attempt, task_log.id, subscribers=[]),
-    )
-    pg_db.commit()
-
-    assert outcome.webhook_event_ids == []
-    assert pg_db.query(DeliveryRow).count() == 0
-    # The attempt's bound log is still present.
-    assert pg_db.query(TaskLog).count() == 1
-
-
 def test_publish_with_empty_events_count_still_succeeds(pg_db: Session) -> None:
-    """Empty-event day still upserts the summary and emits webhooks."""
+    """Empty-event day still upserts the summary via the stable fallback."""
     task_log = _new_task_log(pg_db)
     attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
     content = _sample_content(pg_db, events_count=0)
     content["overall_summary"] = ""  # trigger the stable fallback path
 
-    outcome = publish_daily_summary(
+    publish_daily_summary(
         pg_db,
         _cmd(
             pg_db,
             attempt,
             task_log.id,
-            subscribers=[201, 202],
             content=content,
         ),
     )
@@ -303,10 +238,6 @@ def test_publish_with_empty_events_count_still_succeeds(pg_db: Session) -> None:
     assert summary.event_count == 0
     # Stable fallback text fills in when the caller passes empty.
     assert summary.overall_summary == EMPTY_DAY_FALLBACK_TEXT
-
-    # Webhooks still fire so subscribers know "no events today".
-    assert len(outcome.webhook_event_ids) == 2
-    assert pg_db.query(DeliveryRow).count() == 2
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +308,6 @@ def test_publish_rejects_missing_attempt(pg_db: Session) -> None:
                 attempt_id=99999,
                 task_log_id=1,
                 summary_content_json=_sample_content(pg_db),
-                webhook_subscribers=[],
             ),
         )
     assert "does not exist" in str(excinfo.value)
@@ -388,17 +318,17 @@ def test_publish_rejects_missing_attempt(pg_db: Session) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_publish_rollback_leaves_no_summary_no_attempt_no_outbox(
+def test_publish_rollback_leaves_no_summary_or_attempt(
     pg_db: Session,
 ) -> None:
     """A rollback after publish discards every write.
 
     The ``pg_db`` fixture wraps every test in an outer BEGIN that the
-    fixture rolls back at teardown. The contract under test: the three
-    writes (upsert summary + finalise attempt + enroll outbox rows)
-    share one transaction, so a single ``rollback()`` discards every
-    write — the rows are visible only after an explicit
-    ``commit()``. The fixture's outer BEGIN means the setup rows live
+    fixture rolls back at teardown. The contract under test: the two
+    writes (upsert summary + finalise attempt) share one transaction,
+    so a single ``rollback()`` discards every write — the rows are
+    visible only after an explicit ``commit()``. The fixture's outer
+    BEGIN means the setup rows live
     in the same transaction as the publish writes here, so on rollback
     everything disappears together; we therefore verify the publish
     writes vanish (the use case guarantee) rather than asserting a
@@ -409,10 +339,9 @@ def test_publish_rollback_leaves_no_summary_no_attempt_no_outbox(
 
     publish_daily_summary(
         pg_db,
-        _cmd(pg_db, attempt, task_log.id, subscribers=[301, 302]),
+        _cmd(pg_db, attempt, task_log.id),
     )
     assert pg_db.query(DailySummary).count() == 1
-    assert pg_db.query(DeliveryRow).count() == 2
 
     pg_db.rollback()
     pg_db.expire_all()
@@ -421,42 +350,6 @@ def test_publish_rollback_leaves_no_summary_no_attempt_no_outbox(
     assert pg_db.query(DeliveryRow).count() == 0
     assert pg_db.query(DailySummaryGenerationAttempt).count() == 0
     assert pg_db.query(TaskLog).count() == 0
-
-
-def test_publish_dry_run_enrolls_no_webhooks_but_returns_payload(
-    pg_db: Session,
-) -> None:
-    """``dry_run=True`` returns a payload without enrolling webhook outbox rows."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
-
-    outcome = publish_daily_summary(
-        pg_db,
-        _cmd(
-            pg_db,
-            attempt,
-            task_log.id,
-            subscribers=[401, 402, 403],
-            dry_run=True,
-        ),
-    )
-    pg_db.commit()
-
-    assert outcome.summary_id > 0
-    assert outcome.webhook_event_ids == []
-
-    # The summary was upserted and the attempt finalised — the only
-    # thing skipped is the webhook outbox enrollment.
-    assert pg_db.query(DailySummary).count() == 1
-    finalised = (
-        pg_db.query(DailySummaryGenerationAttempt)
-        .filter(DailySummaryGenerationAttempt.id == attempt.id)
-        .one()
-    )
-    assert finalised.status == DailySummaryAttemptStatus.SUCCEEDED.value
-    assert pg_db.query(DeliveryRow).count() == 0
-    # No per-subscriber webhook TaskLog rows either.
-    assert pg_db.query(TaskLog).count() == 1
 
 
 def test_publish_value_error_when_task_log_id_mismatches_attempt(

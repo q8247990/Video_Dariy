@@ -23,8 +23,6 @@ from src.models import (
     VideoSession,
     VideoSessionFileRel,
     VideoSource,
-    WebhookConfig,
-    WebhookDeliveryLog,
 )
 
 __all__ = [
@@ -52,6 +50,4 @@ __all__ = [
     "VideoSession",
     "VideoSessionFileRel",
     "VideoSource",
-    "WebhookConfig",
-    "WebhookDeliveryLog",
 ]

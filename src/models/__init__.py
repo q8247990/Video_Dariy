@@ -21,8 +21,6 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
-from src.models.webhook_config import WebhookConfig
-from src.models.webhook_delivery_log import WebhookDeliveryLog
 
 __all__ = [
     "AdminUser",
@@ -48,6 +46,4 @@ __all__ = [
     "VideoSession",
     "VideoSessionFileRel",
     "VideoSource",
-    "WebhookConfig",
-    "WebhookDeliveryLog",
 ]

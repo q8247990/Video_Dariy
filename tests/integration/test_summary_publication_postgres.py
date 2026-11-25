@@ -8,14 +8,8 @@ dialect owns:
 
 - transactional visibility: uncommitted writes from one session are
   invisible to a second session until the first commits;
-- the partial unique index ``(task_log_id) WHERE status='pending'``
-  lets legitimate concurrent webhooks share an attempt;
 - the ``DailySummary`` ``UNIQUE (summary_date)`` constraint is the
-  conflict target of the upsert;
-- the ``TaskDelivery`` payload round-trips through ``JSONB`` losslessly;
-- the delivery flush can send a webhook intent enrolled by
-  this use case and mark it ``published`` via the same hot path the
-  analyzer / dispatcher rely on.
+  conflict target of the upsert.
 
 PG test isolation note
 ======================
@@ -29,10 +23,8 @@ tests in this file share one schema. An autouse fixture
 
 from __future__ import annotations
 
-import json
 from datetime import date, datetime, timezone
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sqlalchemy import text as sql_text
@@ -50,7 +42,6 @@ from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
-from src.services.dispatch.outbox import DeliveryIntent, flush_task_deliveries
 
 pytestmark = pytest.mark.postgres
 
@@ -58,11 +49,6 @@ pytestmark = pytest.mark.postgres
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    return None
 
 
 @pytest.fixture(autouse=True)
@@ -136,17 +122,13 @@ def _build_cmd(
     *,
     attempt: DailySummaryGenerationAttempt,
     task_log_id: int,
-    subscribers: list[int],
     content: dict[str, Any] | None = None,
-    dry_run: bool = False,
 ) -> PublishDailySummaryCommand:
     return PublishDailySummaryCommand(
         summary_date=attempt.summary_date,
         attempt_id=attempt.id,
         task_log_id=task_log_id,
         summary_content_json=content if content is not None else _sample_content(),
-        webhook_subscribers=list(subscribers),
-        dry_run=dry_run,
     )
 
 
@@ -156,7 +138,8 @@ def test_publish_atomicity_under_pg_transaction(postgres_migrated_engine: Engine
     A concurrent ``SELECT … FROM daily_summary`` from a freshly opened
     session sees zero rows while the publish transaction is still open,
     and exactly one row after the publish transaction commits. The
-    same holds for ``task_delivery`` and ``daily_summary_generation_attempt``.
+    same holds for ``daily_summary_generation_attempt``. Publish creates
+    no ``task_delivery`` rows on this path.
     """
     factory = _session_factory(postgres_migrated_engine)
     publish = factory()
@@ -167,7 +150,7 @@ def test_publish_atomicity_under_pg_transaction(postgres_migrated_engine: Engine
         attempt_id_holder["id"] = attempt.id
         publish_daily_summary(
             publish,
-            _build_cmd(attempt=attempt, task_log_id=task_log.id, subscribers=[501, 502]),
+            _build_cmd(attempt=attempt, task_log_id=task_log.id),
         )
         # Do NOT commit yet.
 
@@ -185,7 +168,7 @@ def test_publish_atomicity_under_pg_transaction(postgres_migrated_engine: Engine
     verify_after = Session(postgres_migrated_engine)
     try:
         assert verify_after.query(DailySummary).count() == 1
-        assert verify_after.query(TaskDelivery).count() == 2
+        assert verify_after.query(TaskDelivery).count() == 0
         finalised = (
             verify_after.query(DailySummaryGenerationAttempt)
             .filter(DailySummaryGenerationAttempt.id == attempt_id_holder["id"])
@@ -226,7 +209,6 @@ def test_publish_does_not_overwrite_previous_success_when_attempt_fails_terminal
             _build_cmd(
                 attempt=first_attempt,
                 task_log_id=task_log.id,
-                subscribers=[],
                 content=first_content,
             ),
         )
@@ -295,137 +277,9 @@ def test_publish_rejects_attempt_in_failed_state(postgres_migrated_engine: Engin
         with pytest.raises(AttemptNotInValidStateError):
             publish_daily_summary(
                 db,
-                _build_cmd(attempt=attempt, task_log_id=task_log.id, subscribers=[]),
+                _build_cmd(attempt=attempt, task_log_id=task_log.id),
             )
         db.rollback()
         assert db.query(DailySummary).count() == 0
     finally:
         db.close()
-
-
-# ---------------------------------------------------------------------------
-# Outbox payload invariants
-# ---------------------------------------------------------------------------
-
-
-def test_publish_webhook_delivery_ids_unique_per_subscriber(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """Three subscribers produce three distinct ``event_id`` UUIDs."""
-    factory = _session_factory(postgres_migrated_engine)
-    db = factory()
-    try:
-        task_log = _new_task_log(db)
-        attempt = _new_running_attempt(db, task_log_id=task_log.id, target=date(2026, 9, 2))
-        outcome = publish_daily_summary(
-            db,
-            _build_cmd(attempt=attempt, task_log_id=task_log.id, subscribers=[11, 22, 33]),
-        )
-        db.commit()
-
-        assert len(outcome.webhook_event_ids) == 3
-        assert len(set(outcome.webhook_event_ids)) == 3
-
-        rows = db.query(TaskDelivery).order_by(TaskDelivery.id).all()
-        assert len(rows) == 3
-        db_task_ids = {
-            db.query(TaskLog).filter(TaskLog.id == row.task_log_id).one().queue_task_id
-            for row in rows
-        }
-        assert db_task_ids == {str(eid) for eid in outcome.webhook_event_ids}
-    finally:
-        db.close()
-
-
-def test_publish_webhook_payload_is_json_safe(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """The enrolled ``args_json`` / ``kwargs_json`` round-trip cleanly.
-
-    The ``JSONB`` columns store the payload as canonical JSON; a
-    round-trip through ``json.dumps`` / ``json.loads`` MUST yield
-    equal data (loss equality), and the payload MUST carry the
-    target ``webhook_id`` so Todo 19 can teach ``send_webhook_task``
-    to filter deliveries.
-    """
-    factory = _session_factory(postgres_migrated_engine)
-    db = factory()
-    try:
-        task_log = _new_task_log(db)
-        attempt = _new_running_attempt(db, task_log_id=task_log.id, target=date(2026, 9, 2))
-        publish_daily_summary(
-            db,
-            _build_cmd(
-                attempt=attempt,
-                task_log_id=task_log.id,
-                subscribers=[901],
-                content=_sample_content(events_count=7),
-            ),
-        )
-        db.commit()
-
-        row = db.query(TaskDelivery).one()
-        # Round-trip via JSON to assert the payload is canonical JSON.
-        args_rt = json.loads(json.dumps(row.args_json))
-        kwargs_rt = json.loads(json.dumps(row.kwargs_json))
-        assert args_rt == []
-        assert kwargs_rt["event_type"] == "daily_summary_generated"
-        assert kwargs_rt["webhook_id"] == 901
-        assert kwargs_rt["payload"]["event"] == "daily_summary_generated"
-        assert kwargs_rt["payload"]["version"] == "1.0"
-        data = kwargs_rt["payload"]["data"]
-        assert data["summary_date"] == "2026-09-02"
-        assert data["events_count"] == 7
-        assert data["webhook_id"] == 901
-        assert "summary_id" in data and isinstance(data["summary_id"], int)
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
-# Publisher round-trip
-# ---------------------------------------------------------------------------
-
-
-def test_publish_round_trip_then_delivery_flush(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """Publish -> flush -> broker receives -> intent rows are gone."""
-    factory = _session_factory(postgres_migrated_engine)
-    db = factory()
-    sent: list[dict] = []
-
-    def _record_send(name: str, args: list, kwargs: dict, queue: str, task_id: str) -> None:
-        sent.append(
-            {"name": name, "args": args, "kwargs": kwargs, "queue": queue, "task_id": task_id}
-        )
-
-    try:
-        task_log = _new_task_log(db)
-        attempt = _new_running_attempt(db, task_log_id=task_log.id, target=date(2026, 9, 2))
-        outcome = publish_daily_summary(
-            db,
-            _build_cmd(attempt=attempt, task_log_id=task_log.id, subscribers=[701, 702]),
-        )
-        db.commit()
-        expected_event_ids = {str(eid) for eid in outcome.webhook_event_ids}
-        recorded_task_log_ids = [int(row.task_log_id) for row in db.query(TaskDelivery).all()]
-        assert len(recorded_task_log_ids) == 2
-        deliveries = [
-            DeliveryIntent(task_log_id=task_log_id) for task_log_id in recorded_task_log_ids
-        ]
-        with patch("src.core.celery_app.celery_app.send_task", side_effect=_record_send):
-            assert flush_task_deliveries(db, deliveries) == 2
-    finally:
-        db.close()
-
-    assert {call["task_id"] for call in sent} == expected_event_ids
-    for call in sent:
-        assert call["name"] == "src.tasks.webhook.send_webhook_task"
-        assert call["queue"] == "celery"
-
-    verify = Session(postgres_migrated_engine)
-    try:
-        assert verify.query(TaskDelivery).count() == 0
-    finally:
-        verify.close()

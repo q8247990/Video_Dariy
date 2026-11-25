@@ -14,7 +14,6 @@ from src.api.v1.endpoints import (
     system_config,
     tasks,
     video_sources,
-    webhooks,
 )
 
 api_router = APIRouter()
@@ -31,7 +30,6 @@ api_router.include_router(
     daily_summaries.router, prefix="/daily-summaries", tags=["daily-summaries"]
 )
 api_router.include_router(chat.router, prefix="/chat", tags=["chat"])
-api_router.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 api_router.include_router(onboarding.router, prefix="/onboarding", tags=["onboarding"])
 
 # Mount media slightly outside standard REST if we want, but prefixing here is fine

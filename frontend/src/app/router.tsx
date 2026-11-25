@@ -25,14 +25,8 @@ const EventsPage = lazy(() =>
 const EventDetailPage = lazy(() =>
   import('../features/events/EventDetailPage').then((m) => ({ default: m.EventDetailPage })),
 )
-const SessionsPage = lazy(() =>
-  import('../features/sessions/SessionsPage').then((m) => ({ default: m.SessionsPage })),
-)
 const ChatPage = lazy(() =>
   import('../features/chat/ChatPage').then((m) => ({ default: m.ChatPage })),
-)
-const WebhooksPage = lazy(() =>
-  import('../features/webhooks/WebhooksPage').then((m) => ({ default: m.WebhooksPage })),
 )
 const DailySummariesPage = lazy(() =>
   import('../features/daily-summaries/DailySummariesPage').then((m) => ({
@@ -179,14 +173,6 @@ export function AppRouter() {
             }
           />
           <Route
-            path="/sessions"
-            element={
-              <LazyPage>
-                <SessionsPage />
-              </LazyPage>
-            }
-          />
-          <Route
             path="/daily-summaries"
             element={
               <LazyPage>
@@ -327,14 +313,6 @@ export function AppRouter() {
             element={
               <LazyPage>
                 <ChatPage />
-              </LazyPage>
-            }
-          />
-          <Route
-            path="/webhooks"
-            element={
-              <LazyPage>
-                <WebhooksPage />
               </LazyPage>
             }
           />

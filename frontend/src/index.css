@@ -825,27 +825,6 @@ button.capability-btn-active {
   margin-bottom: 0.2rem;
 }
 
-.debug-sample-grid {
-  margin-top: 0.9rem;
-}
-
-.debug-sample-card {
-  display: grid;
-  gap: 0.45rem;
-}
-
-.debug-sample-card pre {
-  margin: 0;
-  max-height: 320px;
-  overflow: auto;
-  border: 1px solid var(--soft-panel-border);
-  border-radius: 10px;
-  background: var(--soft-panel);
-  padding: 0.65rem;
-  font-size: 0.82rem;
-  line-height: 1.45;
-}
-
 .config-form {
   display: grid;
   gap: 0.8rem;

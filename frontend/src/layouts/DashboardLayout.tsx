@@ -11,7 +11,6 @@ import {
   Users,
   Camera,
   Bot,
-  BellRing,
   ListChecks,
   Activity,
   ChevronDown,
@@ -62,7 +61,6 @@ export function DashboardLayout() {
       { to: '/providers', label: t('providers.title'), icon: Bot },
       { to: '/system-status', label: t('system_status.title'), icon: Activity },
       { to: '/tasks', label: t('tasks.title'), icon: ListChecks },
-      { to: '/webhooks', label: t('webhooks.title'), icon: BellRing },
     ],
     [t],
   )

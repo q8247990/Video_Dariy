@@ -83,6 +83,7 @@
   "session.not_found": "Session not found",
   "session.is_analyzing": "Session is currently being analyzed",
   "session.is_open": "Session is open and cannot be analyzed yet",
+  "session.state_changed": "Session state changed before re-analysis; please retry",
 
   "task.log_not_found": "Task log not found",
   "task.cannot_delete_active": "Running or pending task cannot be deleted",
@@ -96,7 +97,6 @@
 
   "event.not_found": "Event not found",
   "tag.not_found": "Tag not found",
-  "webhook.not_found": "Webhook not found",
 
   "summary.not_found": "Summary not found",
   "summary.no_sessions": "No analyzed sessions found",

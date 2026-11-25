@@ -5,11 +5,10 @@ from sqlalchemy.orm import Session
 from src.application.pipeline.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,
-    SendWebhookCommand,
     SessionBuildCommand,
 )
 from src.application.ports.task_dispatcher import TaskDispatcherPort
-from src.core.pipeline_constants import ScanMode, TaskStatus, TaskType
+from src.core.pipeline_constants import ScanMode, TaskType
 from src.models.task_log import TaskLog
 from src.services.dispatch import (
     create_pending_task_log,
@@ -157,44 +156,6 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
             task_name="src.tasks.summarizer.generate_daily_summary_task",
             queue=DEFAULT_QUEUE,
             args=args,
-        )
-
-    def dispatch_webhook(self, db: Session, command: SendWebhookCommand) -> str | None:
-        """Enqueue a webhook delivery.
-
-        Webhooks do not participate in the active-dedupe pipeline: every
-        subscriber delivery is its own task log, so ``dedupe_key`` stays
-        ``None``. When ``command.webhook_id`` is set the consumer receives a
-        targeted ``webhook_id`` kwarg and delivers to exactly that subscriber.
-        """
-        detail_json: dict[str, Any] = {
-            "event_type": command.event_type,
-            "payload_keys": sorted((command.payload or {}).keys()),
-        }
-        kwargs: dict[str, Any] = {
-            "event_type": command.event_type,
-            "payload": command.payload,
-        }
-        if command.webhook_id is not None:
-            kwargs["webhook_id"] = int(command.webhook_id)
-            detail_json["webhook_id"] = int(command.webhook_id)
-
-        pending_log = TaskLog(
-            task_type=TaskType.WEBHOOK_PUSH,
-            task_target_id=command.webhook_id,
-            dedupe_key=None,
-            status=TaskStatus.PENDING,
-            detail_json=detail_json,
-        )
-        db.add(pending_log)
-        db.flush()
-
-        return self._stage(
-            db,
-            pending_log,
-            task_name="src.tasks.webhook.send_webhook_task",
-            queue=DEFAULT_QUEUE,
-            kwargs=kwargs,
         )
 
     def _resolve_session_build_dedupe(

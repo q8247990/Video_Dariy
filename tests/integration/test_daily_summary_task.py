@@ -24,10 +24,9 @@ pattern to the summarizer cluster:
 * dispatch behaviour is asserted through the
   :class:`~src.application.bootstrap_fakes.FakeTaskDispatcher`
   records attached to the container — the container seam is the
-  :func:`src.tasks._summarizer_orchestration._get_pipeline_orchestrator`
-  helper's only consumer of the ``dispatcher`` port, so replacing the
-  port's binding eliminates the need to monkey-patch the internal
-  helper;
+  :func:`src.application.container_holder.get_container` call's
+  ``dispatcher`` port, so replacing the port's binding eliminates the
+  need to monkey-patch the internal helper;
 
 * single-pass vs serial is proven by counting
   :meth:`~src.application.bootstrap_fakes.ScriptedVisionGateway.chat_completion`
@@ -65,7 +64,9 @@ from src.application.bootstrap_fakes import (
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from src.core.pipeline_constants import TaskType
 from src.models.daily_summary import DailySummary
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
@@ -75,9 +76,9 @@ from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.models.webhook_config import WebhookConfig
+from src.services.dispatch.claim import create_pending_task_log
 from src.services.home_timezone import local_day_bounds
-from src.tasks import summarizer
+from src.tasks import _summarizer_orchestration, summarizer
 from src.tasks._summarizer_orchestration import (
     run_daily_summary_generation,
     run_dispatch_scheduled,
@@ -299,16 +300,15 @@ def _install_branching_gateway(
 # ---------------------------------------------------------------------------
 
 
-def test_generate_daily_summary_empty_events_fallback_and_no_webhook(
+def test_generate_daily_summary_empty_events_fallback(
     pg_db_factory: SessionFactory,
 ) -> None:
     """No events on the day → the generators short-circuit before the LLM.
 
     Zero-event days never reach the model: the orchestrator persists the
     honest data-missing :func:`~src.core.i18n.locale_directive.get_fallback_summary`
-    text with zero gateway calls and zero ``LLMUsageLog`` rows; no
-    :class:`WebhookConfig` rows match the ``daily_summary_generated``
-    subscription so the outbox writer enrols zero webhook rows.
+    text with zero gateway calls and zero ``LLMUsageLog`` rows, and the
+    publish enrols no delivery rows at all.
     """
 
     db = pg_db_factory()
@@ -342,9 +342,9 @@ def test_generate_daily_summary_empty_events_fallback_and_no_webhook(
         assert summary.attention_items_json == []
         assert verify_db.query(LLMUsageLog).count() == 0
         assert verify_db.query(TaskDelivery).count() == 0
-        dispatcher = _container.get_container().dispatcher
-        assert isinstance(dispatcher, FakeTaskDispatcher)
-        assert dispatcher.dispatched_webhook == []
+        # The webhook feature was removed entirely: publishing a daily
+        # summary must never create ``webhook_push`` task-log rows.
+        assert verify_db.query(TaskLog).filter(TaskLog.task_type == "webhook_push").count() == 0
     finally:
         verify_db.close()
 
@@ -610,6 +610,72 @@ def test_generate_daily_summary_honors_cancel_requested(
         verify_db.close()
 
 
+def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
+    pg_db_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel observed after the claim committed marks the attempt cancelled too.
+
+    ``build_evidence`` is the sanctioned module-namespace seam
+    (see the orchestration module docstring). The fake commits the
+    just-claimed attempt, flips ``cancel_requested`` (the operator
+    pressed stop mid-run), then defers to the real evidence builder;
+    the next ``ensure_task_not_cancelled`` boundary raises
+    :class:`TaskCancellationRequested` and the wrapper's envelope must
+    terminalize BOTH the TaskLog and the committed attempt in one
+    transaction.
+    """
+
+    db = pg_db_factory()
+    try:
+        _seed_qa_provider(db)
+        db.commit()
+    finally:
+        db.close()
+
+    real_build_evidence = _summarizer_orchestration.build_evidence
+
+    def _commit_then_cancel(db: Any, **kwargs: Any) -> Any:
+        db.commit()
+        running_log = (
+            db.query(TaskLog)
+            .filter(
+                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskLog.status == "running",
+            )
+            .order_by(TaskLog.id.desc())
+            .first()
+        )
+        assert running_log is not None
+        running_log.cancel_requested = True
+        db.commit()
+        return real_build_evidence(db, **kwargs)
+
+    monkeypatch.setattr(_summarizer_orchestration, "build_evidence", _commit_then_cancel)
+
+    result = summarizer.generate_daily_summary_task.run("2026-03-13")
+
+    assert result["cancelled"] is True
+
+    verify_db = pg_db_factory()
+    try:
+        task_log = (
+            verify_db.query(TaskLog)
+            .filter(TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION)
+            .one()
+        )
+        assert task_log.status == "cancelled"
+        attempt = (
+            verify_db.query(DailySummaryGenerationAttempt)
+            .filter(DailySummaryGenerationAttempt.task_log_id == task_log.id)
+            .one()
+        )
+        assert attempt.status == "cancelled"
+        assert attempt.failure_reason == "cancelled"
+    finally:
+        verify_db.close()
+
+
 # ---------------------------------------------------------------------------
 # Dispatch — container-seam rewrite (B tests)
 # ---------------------------------------------------------------------------
@@ -632,18 +698,50 @@ def _seed_schedule(
     db.commit()
 
 
+class _DedupeAwareDispatcher(FakeTaskDispatcher):
+    """Mirrors the production dispatcher's TaskLog dedupe side effect.
+
+    ``CeleryTaskDispatcher.dispatch_generate_daily_summary`` creates the
+    PENDING ``TaskLog`` via ``create_pending_task_log`` (the active
+    ``dedupe_key`` partial unique index) BEFORE staging the broker
+    publish; the base fake skips the DB write, so replacing the guard
+    with the TaskLog-level dedupe needs this subclass to observe the
+    real one-shot behaviour. A deduped call returns the existing row's
+    id without recording a fresh dispatch — exactly like production.
+    """
+
+    def dispatch_generate_daily_summary(self, db: Any, command: Any) -> str | None:
+        pending_log, created = create_pending_task_log(
+            db,
+            task_type=TaskType.DAILY_SUMMARY_GENERATION,
+            task_target_id=None,
+            detail_json={"target_date": command.target_date_str},
+        )
+        if not created:
+            return pending_log.queue_task_id or str(pending_log.id)
+        return super().dispatch_generate_daily_summary(db, command)
+
+
 def test_dispatch_daily_summary_runs_once_per_target_date(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Two consecutive dispatches: the first claims the per-date guard, the second is blocked."""
+    """Two consecutive beats: the TaskLog dedupe index lets exactly one publish through.
+
+    The ``AppRuntimeState`` dispatch guard is gone. The one-shot gate
+    (summary / attempt rows) plus the active-dedupe partial unique
+    index now serialize beats: the second beat re-confirms the
+    existing PENDING TaskLog and stages no second broker publish.
+    """
+
+    dispatcher = _DedupeAwareDispatcher()
+    container = bootstrap_for_tests(
+        dispatcher=dispatcher,
+        llm_factory=_container.get_container().llm_factory,
+    )
+    _container.set_container_for_tests(container)
 
     db = pg_db_factory()
     try:
-        # Schedule is seeded at the current wall-clock HH:MM so the
-        # dispatcher's "is now past schedule" check passes without
-        # having to drive ``now`` deterministically. The per-test
-        # ``pg_db_factory`` TRUNCATE keeps the AppRuntimeState from
-        # leaking the guard row between tests.
         now = datetime.now(timezone.utc)
         _seed_schedule(db, schedule_text=now.strftime("%H:%M"), zone_name="UTC")
     finally:
@@ -653,25 +751,71 @@ def test_dispatch_daily_summary_runs_once_per_target_date(
     second = summarizer.dispatch_scheduled_daily_summary_task.run()
 
     assert first["scheduled"] is True
-    assert second["scheduled"] is False
-    assert second["reason"] == "dispatch_guard_blocked"
-
-    dispatcher = _container.get_container().dispatcher
-    assert isinstance(dispatcher, FakeTaskDispatcher)
+    assert second["scheduled"] is True
+    assert first["target_date"] == second["target_date"]
     assert len(dispatcher.dispatched_daily_summary) == 1
     assert dispatcher.dispatched_daily_summary[0].target_date_str == first["target_date"]
+
+    verify_db = pg_db_factory()
+    try:
+        target_date = (
+            verify_db.query(TaskLog.dedupe_key)
+            .filter(
+                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskLog.status == "pending",
+            )
+            .one()
+        )
+        assert target_date[0] == (f"daily_summary_generation|{first['target_date']}")
+    finally:
+        verify_db.close()
+
+
+def test_dispatch_daily_summary_skips_while_attempt_is_active(
+    pg_db_factory: SessionFactory,
+) -> None:
+    """An active attempt for the date short-circuits the scheduled beat (reason already_exists)."""
+
+    db = pg_db_factory()
+    try:
+        _seed_schedule(db, schedule_text="00:30", zone_name="UTC")
+        now_utc = datetime.now(timezone.utc)
+        attempt = DailySummaryGenerationAttempt(
+            summary_date=(now_utc - timedelta(days=1)).date(),
+            attempt_no=1,
+            status="running",
+            triggered_by="schedule",
+        )
+        db.add(attempt)
+        db.commit()
+    finally:
+        db.close()
+
+    dispatcher = _DedupeAwareDispatcher()
+    container = bootstrap_for_tests(
+        dispatcher=dispatcher,
+        llm_factory=_container.get_container().llm_factory,
+    )
+    _container.set_container_for_tests(container)
+
+    result = summarizer.dispatch_scheduled_daily_summary_task.run()
+
+    assert result["scheduled"] is False
+    assert result["reason"] == "already_exists"
+    assert len(dispatcher.dispatched_daily_summary) == 0
 
 
 def test_dispatch_daily_summary_retries_after_dispatch_failure(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Dispatcher raises on the first attempt; the per-date guard releases; retry succeeds.
+    """Dispatcher raises on the first attempt; the next beat retries and succeeds.
 
     The scripted dispatcher failure is implemented as a thin
     :class:`FakeTaskDispatcher` subclass — the test's own fake of a
     port — which raises :class:`RuntimeError` on the first call only.
-    The orchestrator's catch-all releases the ``AppRuntimeState`` row
-    so the second call can claim the guard again.
+    The orchestrator's catch-all rolls the dispatch transaction back;
+    with no guard row and no attempt / TaskLog fact left behind, the
+    second beat dispatches again without any release step.
     """
 
     class _FirstCallFailsDispatcher(FakeTaskDispatcher):
@@ -749,19 +893,14 @@ def test_dispatch_daily_summary_uses_home_local_schedule_and_date(
 def test_concurrent_schedulers_publish_one_daily_summary_task(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Two threads racing the per-date ``AppRuntimeState`` claim produce exactly one dispatch.
+    """Two racing beats produce exactly one PENDING TaskLog and one broker publish.
 
-    The unique constraint on ``app_runtime_state.state_key`` is the
-    concurrency safety net: the first claim wins, the second sees the
-    row already present and returns ``False``. The
-    :class:`FakeTaskDispatcher` therefore records exactly one
-    ``dispatch_generate_daily_summary`` call across both threads.
-
-    The threads call the public orchestration entry
-    :func:`run_dispatch_scheduled` directly so the deterministic
-    ``now`` argument produces a stable target date across both calls
-    (the Celery wrapper hard-codes ``home_now(zone)`` which we cannot
-    monkeypatch in this batch).
+    With the ``AppRuntimeState`` guard deleted, the concurrency safety
+    net is the active-``dedupe_key`` partial unique index inside
+    :func:`src.services.dispatch.claim.create_pending_task_log`: the
+    winning INSERT commits; the loser's ``ON CONFLICT DO NOTHING``
+    skips, resolves the existing row, and stages no second delivery.
+    :class:`_DedupeAwareDispatcher` mirrors that production path.
     """
 
     db = pg_db_factory()
@@ -769,6 +908,13 @@ def test_concurrent_schedulers_publish_one_daily_summary_task(
         _seed_schedule(db, schedule_text="00:30", zone_name="UTC")
     finally:
         db.close()
+
+    dispatcher = _DedupeAwareDispatcher()
+    container = bootstrap_for_tests(
+        dispatcher=dispatcher,
+        llm_factory=_container.get_container().llm_factory,
+    )
+    _container.set_container_for_tests(container)
 
     now = datetime(2026, 3, 14, 0, 31, tzinfo=ZoneInfo("UTC"))
 
@@ -782,112 +928,94 @@ def test_concurrent_schedulers_publish_one_daily_summary_task(
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _: _run_once(), range(2)))
 
-    assert [item["scheduled"] for item in results].count(True) == 1
-    assert any(item.get("reason") == "dispatch_guard_blocked" for item in results)
-
-    dispatcher = _container.get_container().dispatcher
-    assert isinstance(dispatcher, FakeTaskDispatcher)
+    assert all(item["scheduled"] for item in results)
+    assert all(item["target_date"] == "2026-03-13" for item in results)
     assert len(dispatcher.dispatched_daily_summary) == 1
     assert dispatcher.dispatched_daily_summary[0].target_date_str == "2026-03-13"
 
+    verify_db = pg_db_factory()
+    try:
+        active = (
+            verify_db.query(TaskLog)
+            .filter(
+                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskLog.status.in_(["pending", "running"]),
+            )
+            .all()
+        )
+        assert len(active) == 1
+    finally:
+        verify_db.close()
 
-# ---------------------------------------------------------------------------
-# Generation — container-seam rewrite (B tests)
-# ---------------------------------------------------------------------------
 
-
-def test_generate_daily_summary_enrolls_one_outbox_per_subscriber(
+def test_scheduled_dispatch_skips_terminal_attempt_but_manual_regenerates(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Two enabled webhooks subscribed to ``daily_summary_generated`` → two outbox rows.
+    """A FAILED attempt skips the scheduled beat (no retry storm) yet a manual run claims again.
 
-    The publish use case enrols one ``TaskDelivery`` per subscriber
-    directly via :func:`src.application.outbox.enqueue.enqueue_command`
-    — the container's :class:`FakeTaskDispatcher` never receives a
-    ``dispatch_webhook`` call because the outbox publisher (a separate
-    process) is what later drives that path. The observable contract
-    is two ``outbox_event`` rows with ``webhook_id`` matching the
-    seeded ``WebhookConfig`` ids.
+    This pins the preserved one-shot-per-date semantics: the heartbeat
+    never auto-retries a date whose generation ended terminal, but the
+    terminal row frees the per-date partial unique index, so the
+    operator's manual generate creates attempt #2 and publishes.
     """
 
     db = pg_db_factory()
     try:
+        _seed_schedule(db, schedule_text="00:30", zone_name="UTC")
         _seed_qa_provider(db)
-        source_id, session_id = _create_source_and_session(
-            db,
-            session_start_time=datetime(2026, 3, 13, 0, 0, 0, tzinfo=timezone.utc),
-            session_end_time=datetime(2026, 3, 13, 23, 59, 59, tzinfo=timezone.utc),
-        )
-
-        db.add_all(
-            [
-                WebhookConfig(
-                    name="hook-one",
-                    url="https://example.com/hook-one",
-                    event_subscriptions_json=[{"event": "daily_summary_generated", "version": ""}],
-                    enabled=True,
-                ),
-                WebhookConfig(
-                    name="hook-two",
-                    url="https://example.com/hook-two",
-                    event_subscriptions_json=[{"event": "daily_summary_generated", "version": ""}],
-                    enabled=True,
-                ),
-            ]
-        )
         db.add(
-            EventRecord(
-                source_id=source_id,
-                session_id=session_id,
-                event_start_time=datetime(2026, 3, 13, 9, 0, 0, tzinfo=timezone.utc),
-                description="成员出现在客厅",
-                event_type="member_appear",
-                title="成员出现",
-                summary="爸爸上午出现在客厅并活动",
+            DailySummaryGenerationAttempt(
+                summary_date=datetime(2026, 3, 13).date(),
+                attempt_no=1,
+                status="failed",
+                triggered_by="schedule",
+                failure_reason="llm_error",
+                finished_at=datetime.now(timezone.utc),
             )
         )
         db.commit()
     finally:
         db.close()
 
-    response_payload = {
-        "overall_summary": "昨天家中整体平稳，成员在客厅有活动。",
-        "subject_sections": [
-            {
-                "subject_name": "爸爸",
-                "subject_type": "member",
-                "summary": "上午在客厅活动较多。",
-                "attention_needed": False,
-            }
-        ],
-        "attention_items": [],
-    }
-    _set_text_responses(json.dumps(response_payload, ensure_ascii=False))
+    now = datetime(2026, 3, 14, 0, 31, tzinfo=ZoneInfo("UTC"))
+    db = pg_db_factory()
+    try:
+        result = run_dispatch_scheduled(db, container=_container.get_container(), now=now)
+    finally:
+        db.close()
 
-    result = summarizer.generate_daily_summary_task.run("2026-03-13")
+    assert result["scheduled"] is False
+    assert result["reason"] == "already_exists"
+    assert result["target_date"] == "2026-03-13"
 
-    assert result["summary_date"] == "2026-03-13"
-    assert len(_latest_gateway().calls) == 1
+    summarizer_result = summarizer.generate_daily_summary_task.run("2026-03-13")
+
+    assert summarizer_result["summary_date"] == "2026-03-13"
 
     verify_db = pg_db_factory()
     try:
-        outbox_rows = verify_db.query(TaskDelivery).all()
-        assert len(outbox_rows) == 2
-        targeted_webhook_ids = sorted(int(row.kwargs_json["webhook_id"]) for row in outbox_rows)
-        assert targeted_webhook_ids == [1, 2]
-        for row in outbox_rows:
-            assert row.task_name == "src.tasks.webhook.send_webhook_task"
-            assert row.kwargs_json["event_type"] == "daily_summary_generated"
-
-        dispatcher = _container.get_container().dispatcher
-        assert isinstance(dispatcher, FakeTaskDispatcher)
-        # The publish use case enrolls outbox rows directly; the
-        # fake dispatcher never receives a ``dispatch_webhook`` call
-        # during the generation flow — the outbox publisher (a
-        # separate process) is what later drives that path.
-        assert dispatcher.dispatched_webhook == []
+        summary = (
+            verify_db.query(DailySummary)
+            .filter(DailySummary.summary_date == datetime(2026, 3, 13).date())
+            .first()
+        )
+        assert summary is not None
+        attempts = (
+            verify_db.query(DailySummaryGenerationAttempt)
+            .filter(DailySummaryGenerationAttempt.summary_date == datetime(2026, 3, 13).date())
+            .order_by(DailySummaryGenerationAttempt.attempt_no)
+            .all()
+        )
+        assert [attempt.attempt_no for attempt in attempts] == [1, 2]
+        assert attempts[1].status == "succeeded"
+        assert attempts[1].triggered_by == "schedule"
     finally:
         verify_db.close()
+
+
+# ---------------------------------------------------------------------------
+# Generation — container-seam rewrite (B tests)
+# ---------------------------------------------------------------------------
 
 
 def test_generate_daily_summary_uses_single_pass_under_threshold(

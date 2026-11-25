@@ -89,12 +89,6 @@ export function SettingsPage() {
       descriptionKey: 'settings.entry_tasks_desc',
       target: '/tasks',
     },
-    {
-      key: 'webhooks',
-      titleKey: 'settings.entry_webhooks_title',
-      descriptionKey: 'settings.entry_webhooks_desc',
-      target: '/webhooks',
-    },
   ]
 
   return (

@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 from src.application.pipeline.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,
-    SendWebhookCommand,
     SessionBuildCommand,
 )
 
@@ -35,5 +34,3 @@ class TaskDispatcherPort(Protocol):
     def dispatch_generate_daily_summary(
         self, db: Session, command: GenerateDailySummaryCommand
     ) -> str | None: ...
-
-    def dispatch_webhook(self, db: Session, command: SendWebhookCommand) -> str | None: ...

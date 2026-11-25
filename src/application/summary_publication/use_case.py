@@ -1,7 +1,7 @@
-"""Atomic publish use case for daily summaries + notification events.
+"""Atomic publish use case for daily summaries.
 
 This module is the seam that turns a *successful*
-``daily_summary_generation_attempt`` into three durable, atomic writes:
+``daily_summary_generation_attempt`` into two durable, atomic writes:
 
 1. ``daily_summary`` is upserted with the LLM-produced content for the
    date.
@@ -11,13 +11,8 @@ This module is the seam that turns a *successful*
    terminal state is rejected with
    :class:`AttemptNotInValidStateError` and the business write is
    rolled back.
-3. For every webhook subscriber the use case creates its own
-   ``TaskLog`` row and enrolls an :class:`OutboxCommand` pointing at
-   ``src.tasks.webhook.send_webhook_task`` via :func:`enqueue_command`.
-   The outbox publisher picks the rows up from
-   the durable table and publishes to the broker.
 
-All three writes happen in the **caller's** transaction. The caller
+Both writes happen in the **caller's** transaction. The caller
 owns the commit; a ``rollback()`` between any two writes leaves zero
 rows behind, satisfying the atomicity contract.
 
@@ -32,36 +27,13 @@ helpers **do not** touch ``daily_summary``; a previous successful
 summary for the same date is therefore preserved verbatim — exactly
 what the product brief asks for: a failure or cancellation only
 terminates the attempt and never deletes an already-published summary.
-
-Why one OutboxCommand per subscriber (not one fan-out command)
-===============================================================
-
-The outbox's partial unique index
-``(task_log_id) WHERE status='pending'`` rejects two pending rows for
-the same ``task_log_id`` — using a single ``TaskLog`` for the fan-out
-would mean a retry / re-publish of the daily summary cannot enqueue a
-*new* batch of webhook rows until the original fan-out leaves the
-pending state. Giving each subscriber its own ``TaskLog`` keeps the
-partial unique from blocking legitimate concurrent webhooks and keeps
-each delivery's idempotency story self-contained (the publisher's
-``task_id`` is the per-subscriber ``event_id``).
-
-Why the payload embeds ``webhook_id``
-=====================================
-
-``src.tasks.webhook.send_webhook_task`` honours ``webhook_id`` when it
-is present, so each outbox row delivers to exactly one subscriber. The
-publish use case already knows which subscribers match the
-``daily_summary_generated`` event, so the payload embeds ``webhook_id``.
-The PG tests assert the field is round-tripped in ``kwargs_json``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from dataclasses import dataclass
+from datetime import date
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -71,27 +43,7 @@ from src.application.summary_attempt.state_machine import (
     DailySummaryAttemptStatus,
 )
 from src.application.summary_publication.repository import DailySummaryRepository
-from src.core.contracts import (
-    WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED,
-    WEBHOOK_SIGNATURE_VERSION,
-)
-from src.core.pipeline_constants import TaskType
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.services.dispatch import create_pending_task_log
-from src.services.dispatch.outbox import new_task_id, record_delivery
-from src.services.dispatch.task_command import TaskCommand
-
-#: Event type string emitted by the daily-summary webhook payload. Sourced
-#: from the cross-layer contract module so the consumer-side subscription
-#: filter cannot drift from the producer.
-DAILY_SUMMARY_WEBHOOK_EVENT_TYPE: str = WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED
-
-#: Celery task the outbox publishes for each subscriber. Listed in
-#: :attr:`src.services.dispatch.outbox.RETIRED_OUTBOX_TASK_NAMES`.
-_WEBHOOK_TASK_NAME: str = "src.tasks.webhook.send_webhook_task"
-
-#: Default queue for the webhook task. Matches the registry's default.
-_DEFAULT_QUEUE: str = "celery"
 
 #: Stable fallback ``overall_summary`` for the empty-event day. The
 #: summarizer is free to override by supplying a non-empty
@@ -146,25 +98,12 @@ class PublishDailySummaryCommand:
             - ``provider_id`` (``int | None``): provider FK.
             - ``provider_name_snapshot`` (``str | None``):
               provider's display name at generation time.
-
-        webhook_subscribers: List of ``WebhookConfig.id`` values that
-            should receive the ``daily_summary_generated`` event.
-            One ``TaskLog`` + ``OutboxEvent`` pair is enrolled per id.
-            Pass an empty list to skip webhook emission.
-        dry_run: When ``True`` the use case still validates the
-            attempt state and computes the upserted ``summary_id``
-            (so the caller's tests can assert on it) yet does NOT
-            enroll webhook outbox rows. Use this in unit tests that
-            want to inspect the would-be payload without standing up
-            the full outbox flow.
     """
 
     summary_date: date
     attempt_id: int
     task_log_id: int
     summary_content_json: dict[str, Any]
-    webhook_subscribers: list[int] = field(default_factory=list)
-    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,15 +114,10 @@ class PublishDailySummaryOutcome:
         summary_id: The ``daily_summary.id`` that was upserted.
         attempt_status: The attempt row's status after the call
             (``SUCCEEDED`` on the happy path).
-        webhook_event_ids: One ``event_id`` per enrolled webhook
-            outbox row. Empty when ``cmd.webhook_subscribers`` is
-            empty or ``dry_run`` is ``True``. Order matches
-            ``cmd.webhook_subscribers``.
     """
 
     summary_id: int
     attempt_status: DailySummaryAttemptStatus
-    webhook_event_ids: list[UUID] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -195,9 +129,9 @@ def publish_daily_summary(
     db: Session,
     cmd: PublishDailySummaryCommand,
 ) -> PublishDailySummaryOutcome:
-    """Atomically publish a successful daily summary + notification events.
+    """Atomically publish a successful daily summary.
 
-    All three writes happen in the **caller's** transaction. The caller
+    Both writes happen in the **caller's** transaction. The caller
     MUST commit; a ``rollback()`` between any two writes leaves zero
     rows behind.
 
@@ -215,12 +149,7 @@ def publish_daily_summary(
        state-machine guard (``mark_succeeded``). The helper stamps
        ``finished_at`` and clears residue ``error_type`` /
        ``last_error`` / ``failure_reason`` columns.
-    4. For each subscriber id in ``cmd.webhook_subscribers``:
-       ``create_pending_task_log`` + ``enqueue_command`` enroll an
-       :class:`OutboxCommand` whose ``kwargs_json`` carries
-       ``event_type``, ``webhook_id`` and a JSON-safe ``payload``
-       (built from the upserted content).
-    5. Return :class:`PublishDailySummaryOutcome`.
+    4. Return :class:`PublishDailySummaryOutcome`.
 
     Args:
         db: Caller-owned SQLAlchemy session. The use case never
@@ -229,19 +158,12 @@ def publish_daily_summary(
 
     Returns:
         :class:`PublishDailySummaryOutcome` summarising the upserted
-        row, the new attempt status and the enrolled webhook
-        ``event_id`` values.
+        row and the new attempt status.
 
     Raises:
         :class:`AttemptNotInValidStateError`: the attempt is not in a
             state that may transition to ``succeeded`` (terminal
             state, or unknown state). The caller MUST roll back.
-        :class:`OutboxRegistryError`: the webhook task name is not in
-            the registry whitelist (should not happen in production;
-            the constant lives next to the registry entry).
-        :class:`OutboxPayloadError`: the JSON-safety rules reject the
-            would-be payload (the use case only builds JSON-safe
-            values today, but the guard is structural).
         :class:`ValueError`: ``cmd.task_log_id`` is ``None`` /
             inconsistent with the attempt row.
     """
@@ -281,17 +203,9 @@ def publish_daily_summary(
             },
         )
 
-    # Step 4: enroll webhook outbox rows. Skip entirely in ``dry_run``
-    # mode (the test surface wants the would-be outcome without the
-    # broker side effects).
-    webhook_event_ids: list[UUID] = []
-    if not cmd.dry_run:
-        webhook_event_ids = _enroll_webhook_outbox(db, cmd, summary_id)
-
     return PublishDailySummaryOutcome(
         summary_id=summary_id,
         attempt_status=DailySummaryAttemptStatus(finalised.status),
-        webhook_event_ids=webhook_event_ids,
     )
 
 
@@ -365,96 +279,7 @@ def _upsert_summary(
     )
 
 
-def _enroll_webhook_outbox(
-    db: Session,
-    cmd: PublishDailySummaryCommand,
-    summary_id: int,
-) -> list[UUID]:
-    """Create a pending ``TaskLog`` + outbox row per subscriber.
-
-    Each subscriber gets its own ``TaskLog`` row so the outbox's
-    partial unique on ``(task_log_id) WHERE status='pending'`` does
-    not block legitimate concurrent webhooks (one per subscriber).
-    The returned ``event_id`` list mirrors ``cmd.webhook_subscribers``
-    one-to-one.
-    """
-    enrolled: list[UUID] = []
-    timestamp = datetime.now(tz=timezone.utc).isoformat()
-    for webhook_id in cmd.webhook_subscribers:
-        task_log, _created = create_pending_task_log(
-            db,
-            task_type=TaskType.WEBHOOK_PUSH,
-            task_target_id=int(webhook_id),
-            detail_json={
-                "event_type": DAILY_SUMMARY_WEBHOOK_EVENT_TYPE,
-                "webhook_id": int(webhook_id),
-                "summary_date": cmd.summary_date.isoformat(),
-                "summary_id": summary_id,
-            },
-        )
-        payload = _build_webhook_payload(
-            cmd=cmd,
-            summary_id=summary_id,
-            webhook_id=int(webhook_id),
-            timestamp=timestamp,
-        )
-        command = TaskCommand(
-            task_name=_WEBHOOK_TASK_NAME,
-            queue=_DEFAULT_QUEUE,
-            kwargs={
-                "event_type": DAILY_SUMMARY_WEBHOOK_EVENT_TYPE,
-                "webhook_id": int(webhook_id),
-                "payload": payload,
-            },
-        )
-        task_id = new_task_id()
-        record_delivery(db, task_log, command, task_id=task_id)
-        enrolled.append(UUID(task_id))
-    return enrolled
-
-
-def _build_webhook_payload(
-    *,
-    cmd: PublishDailySummaryCommand,
-    summary_id: int,
-    webhook_id: int,
-    timestamp: str,
-) -> dict[str, Any]:
-    """Build the JSON-safe webhook payload dict.
-
-    The shape mirrors :func:`src.services.webhook_payload.build_webhook_event_payload`
-    — ``event`` + ``version`` + ``generated_at`` + ``data`` — so the
-    consumer-side :func:`is_webhook_event_payload` guard accepts it.
-    """
-    content = cmd.summary_content_json
-    data: dict[str, Any] = {
-        "summary_date": cmd.summary_date.isoformat(),
-        "summary_id": summary_id,
-        "events_count": int(content.get("events_count") or 0),
-        "webhook_id": webhook_id,
-    }
-    title = content.get("summary_title")
-    if title:
-        data["summary_title"] = str(title)
-    overall = content.get("overall_summary")
-    if overall:
-        data["overall_summary"] = str(overall)
-    subject_sections = content.get("subject_sections")
-    if subject_sections is not None:
-        data["subject_sections"] = subject_sections
-    attention_items = content.get("attention_items")
-    if attention_items is not None:
-        data["attention_items"] = attention_items
-    return {
-        "event": DAILY_SUMMARY_WEBHOOK_EVENT_TYPE,
-        "version": WEBHOOK_SIGNATURE_VERSION,
-        "generated_at": timestamp,
-        "data": data,
-    }
-
-
 __all__ = [
-    "DAILY_SUMMARY_WEBHOOK_EVENT_TYPE",
     "EMPTY_DAY_FALLBACK_TEXT",
     "AttemptNotInValidStateError",
     "PublishDailySummaryCommand",

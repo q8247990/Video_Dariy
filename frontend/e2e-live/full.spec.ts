@@ -107,13 +107,11 @@ const ROUTES: RouteSpec[] = [
   { name: '04-chat', path: '/chat', title: '视频问答' },
   { name: '05-events', path: '/events', title: '视频片段' },
   { name: '06-daily-summaries', path: '/daily-summaries', title: '家庭日报' },
-  { name: '07-sessions', path: '/sessions', title: '录像片段列表' },
   { name: '08-tasks', path: '/tasks', title: '任务状态' },
   { name: '09-system-config', path: '/system-config', title: '系统配置' },
   { name: '10-video-sources', path: '/video-sources', title: '录像来源' },
   { name: '11-providers', path: '/providers', title: '模型服务' },
   { name: '12-system-status', path: '/system-status', title: '系统概况' },
-  { name: '13-webhooks', path: '/webhooks', title: 'Webhooks' },
   { name: '14-settings', path: '/settings', title: '系统设置' },
   { name: '15-home-profile-hub', path: '/home-profile', title: '家庭画像' },
   { name: '16-home-profile-overview', path: '/home-profile/overview', title: '家庭画像' },
@@ -176,7 +174,6 @@ const NAV_LINKS: { href: string; title: string }[] = [
   { href: '/providers', title: '模型服务' },
   { href: '/system-status', title: '系统概况' },
   { href: '/tasks', title: '任务状态' },
-  { href: '/webhooks', title: 'Webhooks' },
 ]
 
 test.describe.serial('侧边栏导航点击', () => {
@@ -187,7 +184,7 @@ test.describe.serial('侧边栏导航点击', () => {
       await expect(page).toHaveURL(new RegExp(`${link.href.replace(/\//g, '\\/')}$`))
       await expect(page.locator('.page-header h1')).toContainText(link.title)
     }
-    await shot(page, '30-nav-final-webhooks')
+    await shot(page, '30-nav-final-tasks')
   })
 })
 
@@ -234,21 +231,6 @@ test.describe.serial('功能交互', () => {
         timeout: 15_000,
       })
       await shot(page, '33-events-playback')
-    }
-  })
-
-  test('录像片段列表：回放与分页', async ({ page }) => {
-    await page.goto('/sessions')
-    await expect(page.locator('table.table')).toBeVisible()
-    await expect(page.locator('.page-header h1')).toContainText('录像片段列表')
-
-    const playbackBtn = page.getByRole('button', { name: '查看回放' }).first()
-    if (await playbackBtn.count()) {
-      await playbackBtn.click()
-      await expect(page.locator('.playback-card')).toBeVisible({ timeout: 15_000 })
-      await shot(page, '34-sessions-playback')
-      await page.getByRole('button', { name: '关闭' }).click()
-      await expect(page.locator('.playback-card')).toHaveCount(0)
     }
   })
 
@@ -337,17 +319,6 @@ test.describe.serial('功能交互', () => {
       await expect(page.locator('.page-header h1')).toContainText('模型服务')
       await shot(page, '42-provider-tested')
     }
-  })
-
-  test('Webhooks：新增弹窗开关与样例卡片', async ({ page }) => {
-    await page.goto('/webhooks')
-    await expect(page.locator('.page-header h1')).toContainText('Webhooks')
-    await expect(page.locator('.debug-sample-card').first()).toBeVisible()
-
-    await page.getByRole('button', { name: '添加 Webhook' }).click()
-    await expect(page.locator('.dialog h3')).toContainText('添加 Webhook')
-    await shot(page, '43-webhook-dialog')
-    await closeDialog(page)
   })
 
   test('家庭成员：新增弹窗开关', async ({ page }) => {
