@@ -6,8 +6,8 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from src.application.bootstrap import Container
-from src.application.container_holder import get_container, set_container_for_tests
-from src.application.pipeline.orchestrator import PipelineOrchestrator
+from src.application.container_holder import get_container
+from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LOCALE
 from src.core.security import ALGORITHM
@@ -61,13 +61,17 @@ ContainerDep = Annotated[Container, Depends(get_container_dep)]
 
 def get_pipeline_orchestrator(
     container: ContainerDep,
-) -> PipelineOrchestrator:
-    """Build a :class:`PipelineOrchestrator` bound to the container's dispatcher."""
+) -> TaskDispatcherPort:
+    """Resolve the pipeline orchestrator — the container's dispatcher port itself.
 
-    return PipelineOrchestrator(dispatcher=container.dispatcher)
+    ``TaskDispatcherPort`` is the application port that performs the
+    dispatch operations the endpoints invoke; there is no wrapper class.
+    """
+
+    return container.dispatcher
 
 
-Orchestrator = Annotated[PipelineOrchestrator, Depends(get_pipeline_orchestrator)]
+Orchestrator = Annotated[TaskDispatcherPort, Depends(get_pipeline_orchestrator)]
 
 __all__ = [
     "ContainerDep",
@@ -80,5 +84,4 @@ __all__ = [
     "get_locale",
     "get_pipeline_orchestrator",
     "oauth2_scheme",
-    "set_container_for_tests",
 ]

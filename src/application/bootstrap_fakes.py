@@ -17,11 +17,8 @@ The fakes must remain dependency-free — they do not import
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
-from uuid import uuid4
 
-from src.application.ports.clock import ClockPort, IdGeneratorPort
 from src.application.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
 from src.application.ports.task_control import HeartbeatReport, TaskControlPort
 from src.application.ports.task_dispatcher import TaskDispatcherPort
@@ -50,7 +47,6 @@ class FakeTaskDispatcher(TaskDispatcherPort):
         self.dispatched_session_build: list[Any] = []
         self.dispatched_analyze_session: list[Any] = []
         self.dispatched_daily_summary: list[Any] = []
-        self.dispatched_webhook: list[Any] = []
         self.dispatched_sessions: list[Any] = []
         # Sentinel distinguishes "no scripted return" (counter fallback)
         # from "scripted return of None" (dispatcher declined to enqueue).
@@ -89,11 +85,6 @@ class FakeTaskDispatcher(TaskDispatcherPort):
         self.dispatched_daily_summary.append(command)
         return self._dispatch_or_scripted()
 
-    def dispatch_webhook(self, db: Any, command: Any) -> str | None:
-        self.dispatched_sessions.append(db)
-        self.dispatched_webhook.append(command)
-        return self._dispatch_or_scripted()
-
     def _dispatch_or_scripted(self) -> str | None:
         if self._next_return is not _UNSET:
             value: str | None = self._next_return
@@ -113,84 +104,7 @@ class FakeTaskDispatcher(TaskDispatcherPort):
             len(self.dispatched_session_build)
             + len(self.dispatched_analyze_session)
             + len(self.dispatched_daily_summary)
-            + len(self.dispatched_webhook)
         )
-
-    # ---------------------------------------------------------------------------
-
-
-# ClockPort fake
-# ---------------------------------------------------------------------------
-
-
-class FakeClock(ClockPort):
-    """Deterministic clock for tests.
-
-    Initial value defaults to a fixed ``epoch_utc`` so tests can assert on
-    exact timestamps without worrying about the system clock. ``tick``
-    advances the clock by a ``timedelta`` (default 1 second) and
-    ``set_now`` lets a test rewind or freeze at an arbitrary instant.
-    """
-
-    epoch_utc: datetime = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
-
-    def __init__(self, *, initial: datetime | None = None) -> None:
-        if initial is None:
-            initial = self.epoch_utc
-        elif initial.tzinfo is None:
-            raise ValueError("FakeClock initial instant must be timezone-aware UTC")
-        self._now: datetime = initial
-        self.ticks: list[timedelta] = []
-
-    def now(self) -> datetime:
-        return self._now
-
-    def tick(self, *, by: timedelta = timedelta(seconds=1)) -> datetime:
-        self.ticks.append(by)
-        self._now = self._now + by
-        return self._now
-
-    def set_now(self, instant: datetime) -> None:
-        if instant.tzinfo is None:
-            raise ValueError("FakeClock.set_now requires a timezone-aware instant")
-        self._now = instant
-
-
-# ---------------------------------------------------------------------------
-# IdGeneratorPort fake
-# ---------------------------------------------------------------------------
-
-
-class FakeIdGenerator(IdGeneratorPort):
-    """Returns monotonic, predictable IDs by default.
-
-    Tests that need real UUID-shape strings can opt into ``use_uuid=True``
-    (still deterministic per-test when ``seed`` is supplied). The default
-    counter mode makes assertions like
-    ``container.id_gen.new_id() == "fake-id-3"`` trivial.
-    """
-
-    def __init__(
-        self,
-        *,
-        prefix: str = "fake-id",
-        use_uuid: bool = False,
-        seed: int | None = None,
-    ) -> None:
-        self._prefix = prefix
-        self._counter = 0
-        self._use_uuid = use_uuid
-        self._uuid_seed = seed
-        self.issued: list[str] = []
-
-    def new_id(self) -> str:
-        self._counter += 1
-        if self._use_uuid:
-            value = str(uuid4())
-        else:
-            value = f"{self._prefix}-{self._counter}"
-        self.issued.append(value)
-        return value
 
 
 # ---------------------------------------------------------------------------
@@ -633,8 +547,6 @@ class FakeAnalysisPorts:
 
 __all__ = [
     "FakeAnalysisPorts",
-    "FakeClock",
-    "FakeIdGenerator",
     "FakeLLMGateway",
     "FakeLLMGatewayFactory",
     "FakeTaskControl",

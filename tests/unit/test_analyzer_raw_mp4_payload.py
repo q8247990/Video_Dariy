@@ -36,6 +36,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.application import container_holder as _container
+from src.application import container_holder as _ports_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -53,7 +54,6 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
-from src.tasks import _container as _ports_holder
 from src.tasks.analyzer import analyze_session_task
 
 SessionFactory = Callable[[], Session]

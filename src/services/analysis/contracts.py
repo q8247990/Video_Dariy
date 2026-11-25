@@ -10,10 +10,6 @@ RAW_MP4_NUM_FRAMES: int = 120
 
 
 # --- constants.py ---
-WEBHOOK_EVENT_SESSION_ANALYZED: str = "session_analyzed"
-
-
-# --- constants.py ---
 DEADLOCK_MAX_RETRIES: int = 3
 
 
@@ -34,41 +30,13 @@ class AnalysisStageError(Exception):
 class LateWorkerFencingError(AnalysisStageError):
     """The worker's claim has been invalidated by a recovery take-over.
 
-    Raised by the checkpoint / finalize / aggregate stages when one of
-    the fencing guards (run_id, generation, lease_owner, input
-    fingerprint) does not match the value captured by :func:`claim`.
-    Callers must treat this as a no-op: the new worker owns the lease
-    and the late worker is expected to exit cleanly without writing.
+    Raised by the checkpoint / finalize stages when the TaskLog gate
+    (``status = RUNNING`` + ``lease_owner`` captured by :func:`claim`)
+    or the checkpoint-level guards (run id / input fingerprint) fail
+    at write time. Callers must treat this as a no-op: the new worker
+    owns the lease and the late worker is expected to exit cleanly
+    without writing.
     """
-
-
-# --- errors.py ---
-class DeadlockRetrySignal(AnalysisStageError):
-    """Internal: the analyzer hit a retryable PG serialization fault.
-
-    The Celery task catches this and calls ``self.retry`` with
-    exponential backoff. The string carries the original ``pgcode``
-    for the operator log.
-    """
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(str(original))
-        self.original = original
-
-
-# --- errors.py ---
-class RecoverySignalError(AnalysisStageError):
-    """Internal: the analyzer exhausted its retry budget.
-
-    The Celery task catches this, transitions the TaskLog to FAILED,
-    and either marks the session as FAILED (no checkpoints written) or
-    PARTIAL (some checkpoints written). The original exception is
-    preserved on ``self.original``.
-    """
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(str(original))
-        self.original = original
 
 
 # --- errors.py ---
@@ -159,13 +127,10 @@ __all__ = [
     "AnalysisPorts",
     "AnalysisStageError",
     "DEADLOCK_MAX_RETRIES",
-    "DeadlockRetrySignal",
     "LateWorkerFencingError",
     "NOT_FOUND_RETRY_DELAYS_SECONDS",
     "POSTGRES_RETRYABLE_SQLSTATES",
     "RAW_MP4_NUM_FRAMES",
     "RawResponseCapture",
-    "RecoverySignalError",
-    "WEBHOOK_EVENT_SESSION_ANALYZED",
     "build_analysis_ports",
 ]

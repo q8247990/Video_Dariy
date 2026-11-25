@@ -6,18 +6,14 @@ deduplication and truncation.
 
 from typing import Any
 
+from src.services.attention import ATTENTION_EVENT_TYPES
+
 MAX_SUBJECT_CLUSTERS = 16
 RESERVED_LONG_TAIL_CLUSTERS = 4
 MAX_ATTENTION_ITEMS = 8
 MAX_DATA_INPUT_PROMPT_CHARS = 12000
 MAX_CLUSTER_SUMMARY_LEN = 72
 MAX_ATTENTION_SUMMARY_LEN = 84
-
-RISK_EVENT_TYPES = {
-    "unknown_person_appear",
-    "abnormal_stay",
-    "scene_attention_needed",
-}
 
 
 def _normalize_text(value: str) -> str:
@@ -63,13 +59,13 @@ def _compress_subject_section(section: dict[str, Any]) -> dict[str, Any]:
                 "title": title,
                 "summary": _truncate_text(summary, MAX_CLUSTER_SUMMARY_LEN),
                 "occurrence_count": 1,
-                "attention": event_type in RISK_EVENT_TYPES,
+                "attention": event_type in ATTENTION_EVENT_TYPES,
                 "recognition_status": recognition_status,
             }
             continue
 
         cluster["occurrence_count"] += 1
-        if event_type in RISK_EVENT_TYPES:
+        if event_type in ATTENTION_EVENT_TYPES:
             cluster["attention"] = True
         if recognition_status == "confirmed":
             cluster["recognition_status"] = "confirmed"
@@ -140,7 +136,7 @@ def _compress_attention_candidates(
     rows = list(cluster_map.values())
     rows.sort(
         key=lambda item: (
-            1 if item.get("event_type") in RISK_EVENT_TYPES else 0,
+            1 if item.get("event_type") in ATTENTION_EVENT_TYPES else 0,
             int(item.get("occurrence_count") or 0),
         ),
         reverse=True,

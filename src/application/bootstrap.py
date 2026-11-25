@@ -43,19 +43,9 @@ Architectural rules (enforced by ``tests/architecture/test_dependency_boundaries
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from src.application.bootstrap_errors import ConfigurationError
-from src.application.bootstrap_fakes import (
-    FakeClock,
-    FakeIdGenerator,
-    FakeLLMGatewayFactory,
-    FakeTaskControl,
-    FakeTaskDispatcher,
-)
-from src.application.ports.clock import ClockPort, IdGeneratorPort
 from src.application.ports.llm_gateway import LLMGatewayFactoryPort
 from src.application.ports.task_control import HeartbeatReport, TaskControlPort
 from src.application.ports.task_dispatcher import TaskDispatcherPort
@@ -78,15 +68,10 @@ class Container:
 
     Attributes:
         dispatcher: Async task dispatcher (Celery in production, fake in
-            tests). Routes session build / analyzer / summary / webhook
+            tests). Routes session build / analyzer / summary
             commands into the broker (or in-memory list, under tests).
         llm_factory: LLM gateway factory. ``build(...)`` returns a fresh
             gateway per provider; the factory itself is stateless.
-        clock: Wall-clock source. Production returns timezone-aware UTC
-            ``datetime``; tests substitute a deterministic
-            :class:`FakeClock`.
-        id_gen: Identifier generator. Production returns ``uuid.uuid4``
-            hex; tests return ``"fake-id-N"`` or seeded UUIDs.
         task_control: Celery ``app.control`` surface — revoke / heartbeat.
             Always present so endpoints can assert broker state without
             importing ``src.core.celery_app`` directly.
@@ -94,28 +79,12 @@ class Container:
 
     dispatcher: TaskDispatcherPort
     llm_factory: LLMGatewayFactoryPort
-    clock: ClockPort
-    id_gen: IdGeneratorPort
     task_control: TaskControlPort
 
 
 # ---------------------------------------------------------------------------
 # Production adapters
 # ---------------------------------------------------------------------------
-
-
-class _SystemClock(ClockPort):
-    """Wall-clock adapter — returns timezone-aware UTC."""
-
-    def now(self) -> datetime:
-        return datetime.now(timezone.utc)
-
-
-class _UuidIdGenerator(IdGeneratorPort):
-    """UUIDv4 adapter — opaque, collision-resistant in production."""
-
-    def new_id(self) -> str:
-        return str(uuid4())
 
 
 class _CeleryTaskControl(TaskControlPort):
@@ -213,8 +182,6 @@ def bootstrap_production() -> Container:
     return Container(
         dispatcher=CeleryTaskDispatcher(),
         llm_factory=OpenAICompatGatewayFactory(),
-        clock=_SystemClock(),
-        id_gen=_UuidIdGenerator(),
         task_control=_CeleryTaskControl(),
     )
 
@@ -252,8 +219,6 @@ def bootstrap_for_tests(
     *,
     dispatcher: TaskDispatcherPort | None = None,
     llm_factory: LLMGatewayFactoryPort | None = None,
-    clock: ClockPort | None = None,
-    id_gen: IdGeneratorPort | None = None,
     task_control: TaskControlPort | None = None,
 ) -> Container:
     """Build a hermetic :class:`Container` for tests.
@@ -264,7 +229,15 @@ def bootstrap_for_tests(
     satisfy the corresponding port ``Protocol`` raises
     :class:`ConfigurationError` so test setup failures surface clearly
     instead of producing a runtime ``AttributeError`` later.
+
+    The fakes module is imported **inside** this function so production
+    startup never loads the test doubles.
     """
+    from src.application.bootstrap_fakes import (
+        FakeLLMGatewayFactory,
+        FakeTaskControl,
+        FakeTaskDispatcher,
+    )
 
     resolved_dispatcher: TaskDispatcherPort = dispatcher or FakeTaskDispatcher()
     _verify_port(
@@ -280,20 +253,6 @@ def bootstrap_for_tests(
         binding="llm_factory",
     )
 
-    resolved_clock: ClockPort = clock or FakeClock()
-    _verify_port(
-        resolved_clock,
-        ClockPort,
-        binding="clock",
-    )
-
-    resolved_id_gen: IdGeneratorPort = id_gen or FakeIdGenerator()
-    _verify_port(
-        resolved_id_gen,
-        IdGeneratorPort,
-        binding="id_gen",
-    )
-
     resolved_task_control: TaskControlPort = task_control or FakeTaskControl()
     _verify_port(
         resolved_task_control,
@@ -306,8 +265,6 @@ def bootstrap_for_tests(
     return Container(
         dispatcher=resolved_dispatcher,
         llm_factory=resolved_llm_factory,
-        clock=resolved_clock,
-        id_gen=resolved_id_gen,
         task_control=resolved_task_control,
     )
 

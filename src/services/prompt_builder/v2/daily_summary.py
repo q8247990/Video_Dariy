@@ -155,26 +155,6 @@ def build_daily_rollup_prompt(
 # ---------------------------------------------------------------------------
 
 
-def build_daily_home_context_prompt(home_context: dict[str, Any]) -> str:
-    """构建日报域的家庭上下文 prompt 文本。"""
-    return _render_home_context(home_context)
-
-
-def build_daily_task_prompt(
-    *,
-    summary_date: date,
-    time_range_start: str,
-    time_range_end: str,
-) -> str:
-    """构建日报任务上下文 prompt 文本。"""
-    return render_template(
-        "daily_summary/task_context.j2",
-        summary_date=summary_date,
-        time_range_start=time_range_start,
-        time_range_end=time_range_end,
-    )
-
-
 def build_daily_data_input_prompt(
     *,
     subject_sections: list[dict[str, Any]],

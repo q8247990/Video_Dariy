@@ -158,7 +158,6 @@ def test_dispatcher_port_satisfies_protocol() -> None:
     assert callable(dispatcher.dispatch_session_build)
     assert callable(dispatcher.dispatch_analyze_session)
     assert callable(dispatcher.dispatch_generate_daily_summary)
-    assert callable(dispatcher.dispatch_webhook)
 
 
 def test_llm_factory_via_container_uses_fake() -> None:
