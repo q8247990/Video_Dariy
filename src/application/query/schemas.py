@@ -24,6 +24,12 @@ class DateRange:
     end_date: date
 
 
+#: Hard upper bound for :attr:`EventFilters.limit`. The QA/MCP tool schemas
+#: expose ``limit`` as a free integer, so the service layer must not trust a
+#: caller asking for an unbounded payload.
+MAX_EVENT_FILTER_LIMIT = 200
+
+
 @dataclass
 class EventFilters:
     subjects: list[str] = field(default_factory=list)
@@ -31,6 +37,18 @@ class EventFilters:
     event_types: list[str] = field(default_factory=list)
     attention: bool | None = None
     limit: int = 20
+
+    def __post_init__(self) -> None:
+        if self.limit > MAX_EVENT_FILTER_LIMIT:
+            self.limit = MAX_EVENT_FILTER_LIMIT
+
+
+@dataclass
+class SessionListFilters:
+    source_id: int | None = None
+    analysis_status: str | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from src.api.deps import DB, CurrentUser, Locale
+from src.api.error_status import BusinessCode
 from src.core.config import settings
 from src.core.i18n import t
 from src.models.video_file import VideoFile
@@ -111,7 +112,7 @@ def send_bytes_range_requests(
             yield chunk
 
 
-def _capability_url(
+def capability_url(
     path: str,
     resource_kind: MediaResourceKind,
     resource_id: int,
@@ -128,7 +129,7 @@ def _capability_url(
     return MediaSigningService.from_settings().signed_url(path, capability)
 
 
-def _verify_media_capability(
+def verify_media_capability(
     token: str | None,
     resource_kind: MediaResourceKind,
     resource_id: int,
@@ -196,7 +197,7 @@ def _resolve_playback_url(
         mode = "merged_stream"
 
     if mode == "merged_stream":
-        return mode, _capability_url(
+        return mode, capability_url(
             f"/media/sessions/{session_id}/stream",
             "session_stream",
             session_id,
@@ -213,7 +214,7 @@ def _resolve_playback_url(
 def stream_video(
     file_id: int, db: DB, locale: Locale, request: Request, token: str | None = Query(default=None)
 ) -> FileResponse | StreamingResponse:
-    capability = _verify_media_capability(token, "file", file_id)
+    capability = verify_media_capability(token, "file", file_id)
     _verify_file_session_scope(db, file_id, capability)
     video_file = db.query(VideoFile).filter(VideoFile.id == file_id).first()
     if not video_file:
@@ -256,7 +257,7 @@ def get_session_playback(
 ) -> BaseResponse[dict]:
     session = db.query(VideoSession).filter(VideoSession.id == session_id).first()
     if not session:
-        return BaseResponse(code=4002, message=t("session.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("session.not_found", locale))
 
     ttl_config = get_configs(db, (MEDIA_SEGMENT_TTL_SECONDS, MEDIA_MANIFEST_TTL_SECONDS))
     segment_ttl_seconds = int(ttl_config[MEDIA_SEGMENT_TTL_SECONDS])
@@ -299,7 +300,7 @@ def get_session_playback(
                 "file_id": vf.id,
                 "file_name": vf.file_name,
                 "stream_url": (
-                    _capability_url(
+                    capability_url(
                         f"/media/files/{vf.id}/stream",
                         "file",
                         vf.id,
@@ -325,7 +326,7 @@ def get_session_playback(
     elif available_count != len(files_data):
         availability = "partial"
 
-    hls_url = _capability_url(
+    hls_url = capability_url(
         f"/media/sessions/{session.id}/hls/index.m3u8",
         "session_hls",
         session.id,
@@ -357,7 +358,7 @@ def get_session_playback(
 def stream_session_hls_manifest(
     session_id: int, db: DB, locale: Locale, token: str | None = Query(default=None)
 ) -> Response:
-    _verify_media_capability(token, "session_hls", session_id)
+    verify_media_capability(token, "session_hls", session_id)
     session = db.query(VideoSession).filter(VideoSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail=t("session.not_found", locale))
@@ -394,7 +395,7 @@ def stream_session_merged_video(
     request: Request,
     token: str | None = Query(default=None),
 ) -> FileResponse | StreamingResponse:
-    _verify_media_capability(token, "session_stream", session_id)
+    verify_media_capability(token, "session_stream", session_id)
     session = db.query(VideoSession).filter(VideoSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail=t("session.not_found", locale))

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -49,3 +50,8 @@ class QAResult:
     referenced_events: list[EventEvidence] = field(default_factory=list)
     referenced_sessions: list[SessionEvidence] = field(default_factory=list)
     provider_id: int | None = None
+
+
+def project_event_references(items: Sequence[EventEvidence]) -> list[dict[str, Any]]:
+    """事件引用投影（chat HTTP 响应与 MCP ``ask_home_monitor`` 共用形状）。"""
+    return [{"id": item.id, "description": item.summary or item.title} for item in items]

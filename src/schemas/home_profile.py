@@ -218,12 +218,6 @@ class HomeEntityResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class HomeContextResponse(BaseModel):
-    home_profile: HomeProfileResponse
-    members: list[HomeEntityResponse]
-    pets: list[HomeEntityResponse]
-
-
 class HomeOptionsResponse(BaseModel):
     family_tags: list[str]
     focus_points: list[FocusPointItem]

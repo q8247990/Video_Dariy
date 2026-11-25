@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query
 
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
+from src.api.error_status import BusinessCode
 from src.application.llm_providers import (
     create_provider_use_case,
     delete_provider_use_case,
@@ -54,7 +55,7 @@ def get_providers(
             capability_field = capability_field_for_provider_type(provider_type)
         except ValueError as e:
             return PaginatedResponse[LLMProviderResponse](
-                code=4001,
+                code=BusinessCode.CONFLICT,
                 message=str(e),
                 data=PaginatedData(
                     list=[],

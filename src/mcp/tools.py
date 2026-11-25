@@ -4,11 +4,15 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.application.container_holder import get_container
-from src.application.mcp.service import MCPInvalidArgumentError, MCPNotFoundError
-from src.application.mcp.use_case_tools import MCPToolUseCase
 from src.application.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
+from src.application.query.tool_service import (
+    ToolArgumentError,
+    ToolNotFoundError,
+    ToolQueryService,
+    build_tool_specs,
+    dispatch_tool,
+)
 from src.core.config import settings
-from src.core.i18n.locale_directive import get_mcp_field_description, get_mcp_tool_description
 from src.mcp.auth import log_mcp_call
 
 MCP_ERROR_INVALID_ARGUMENT = "INVALID_ARGUMENT"
@@ -25,20 +29,16 @@ def negotiate_protocol_version(requested_version: str) -> str:
     return LATEST_PROTOCOL_VERSION
 
 
-def _build_stream_url(file_id: int) -> str:
-    return f"{settings.API_V1_STR}/media/files/{file_id}/stream"
-
-
 def _build_session_playback_url(session_id: int) -> str:
     return f"{settings.API_V1_STR}/media/sessions/{session_id}/playback"
 
 
-def build_tool_use_case(db: Session) -> MCPToolUseCase:
-    return MCPToolUseCase(
-        db=db,
-        container=get_container(),
-        stream_url_builder=_build_stream_url,
+def _build_tool_service(db: Session) -> ToolQueryService:
+    """MCP transport 的 ToolQueryService 接线：LLM factory 走组合根，URL builder 走本层。"""
+    return ToolQueryService(
+        db,
         session_playback_url_builder=_build_session_playback_url,
+        llm_factory=get_container().llm_factory,
     )
 
 
@@ -59,126 +59,18 @@ def _tool_error(code: str, message: str) -> dict[str, Any]:
     return _tool_result({"error": {"code": code, "message": message}}, is_error=True)
 
 
-def _build_tools(locale: str | None = None) -> list[dict[str, Any]]:
-    return [
-        {
-            "name": "get_data_availability",
-            "description": get_mcp_tool_description("get_data_availability", locale),
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "search_events",
-            "description": get_mcp_tool_description("search_events", locale),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "start_time": {
-                        "type": "string",
-                        "description": get_mcp_field_description("start_time", locale),
-                    },
-                    "end_time": {
-                        "type": "string",
-                        "description": get_mcp_field_description("end_time", locale),
-                    },
-                    "subjects": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": get_mcp_field_description("subjects", locale),
-                    },
-                    "keywords": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": get_mcp_field_description("keywords", locale),
-                    },
-                    "event_types": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": get_mcp_field_description("event_types", locale),
-                    },
-                    "attention": {
-                        "type": "boolean",
-                        "description": get_mcp_field_description("attention", locale),
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": get_mcp_field_description("limit", locale),
-                    },
-                },
-                "required": ["start_time", "end_time"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "get_sessions",
-            "description": get_mcp_tool_description("get_sessions", locale),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "start_time": {
-                        "type": "string",
-                        "description": get_mcp_field_description("start_time", locale),
-                    },
-                    "end_time": {
-                        "type": "string",
-                        "description": get_mcp_field_description("end_time", locale),
-                    },
-                    "subjects": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": get_mcp_field_description("subjects", locale),
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": get_mcp_field_description("limit", locale),
-                    },
-                },
-                "required": ["start_time", "end_time"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "get_daily_summary",
-            "description": get_mcp_tool_description("get_daily_summary", locale),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "start_date": {
-                        "type": "string",
-                        "description": get_mcp_field_description("start_date", locale),
-                    },
-                    "end_date": {
-                        "type": "string",
-                        "description": get_mcp_field_description("end_date", locale),
-                    },
-                },
-                "required": ["start_date"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "ask_home_monitor",
-            "description": get_mcp_tool_description("ask_home_monitor", locale),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "question": {
-                        "type": "string",
-                        "description": get_mcp_field_description("question", locale),
-                    },
-                },
-                "required": ["question"],
-                "additionalProperties": False,
-            },
-        },
-    ]
-
-
 def list_tools(locale: str | None = None) -> dict[str, Any]:
-    return {"tools": _build_tools(locale)}
+    """MCP renderer：spec 表直通 ``tools/list``（结构受 golden 保护）。"""
+    return {
+        "tools": [
+            {
+                "name": spec["name"],
+                "description": spec["description"],
+                "inputSchema": spec["inputSchema"],
+            }
+            for spec in build_tool_specs(locale)
+        ]
+    }
 
 
 def call_tool(
@@ -198,15 +90,15 @@ def call_tool(
             "session_id": session_id or "unknown",
         },
     }
-    use_case = build_tool_use_case(db)
+    service = _build_tool_service(db)
 
     try:
-        response = use_case.execute(tool_name, arguments, locale=locale)
-    except MCPInvalidArgumentError as exc:
+        response = dispatch_tool(service, tool_name, arguments, locale=locale)
+    except ToolArgumentError as exc:
         error_result = _tool_error(MCP_ERROR_INVALID_ARGUMENT, str(exc))
         log_mcp_call(db, tool_name, request_data, error_result, "failed")
         return error_result
-    except MCPNotFoundError as exc:
+    except ToolNotFoundError as exc:
         error_result = _tool_error(MCP_ERROR_NOT_FOUND, str(exc))
         log_mcp_call(db, tool_name, request_data, error_result, "failed")
         return error_result

@@ -646,21 +646,3 @@ def test_entity_image_ttl_follows_system_config(
     capability = MediaSigningService.from_settings().verify(token, expected)
 
     assert 80 <= capability.expires_at - int(time.time()) <= 95
-
-
-def test_home_context_returns_profile_members_and_pets(client: TestClient) -> None:
-    """``GET /context`` 返回 home_profile + members + pets。"""
-    _create_member(client, name="小米")
-    client.post(
-        "/api/v1/home-profile/entities/pet",
-        json={"name": "糖糖", "role_type": "cat", "age_group": "adult", "sort_order": 1},
-    )
-
-    response = client.get("/api/v1/home-profile/context")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["code"] == 0
-    assert body["data"]["home_profile"]["home_name"]
-    assert [entity["name"] for entity in body["data"]["members"]] == ["小米"]
-    assert [entity["name"] for entity in body["data"]["pets"]] == ["糖糖"]

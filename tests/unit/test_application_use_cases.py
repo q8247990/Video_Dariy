@@ -3,8 +3,8 @@
 These tests prove the contract of every use case introduced under Todo
 6 — ``stop_task_log_use_case`` / ``retry_task_log_use_case`` (Task
 cancel/retry), ``generate_entity_appearance_use_case`` (Home Profile
-vision) and the QA / MCP ``AnswerQuestionUseCase`` /
-``MCPToolUseCase`` wrappers. They drive the use cases against a
+vision) and the shared tool core (``ToolQueryService`` + ``dispatch_tool``
+that backs both the MCP and QA wrappers). They drive the use cases against a
 :class:`Container` built by ``bootstrap_for_tests`` so the tests stay
 hermetic — no monkeypatching, no Celery / Redis / SQLAlchemy fixtures.
 
@@ -26,8 +26,12 @@ from src.application.bootstrap_fakes import (
     FakeTaskDispatcher,
 )
 from src.application.home_profile import generate_entity_appearance_use_case
-from src.application.mcp.use_case_tools import MCPToolUseCase
 from src.application.qa.schemas import QARequest
+from src.application.query.tool_service import (
+    ToolArgumentError,
+    ToolQueryService,
+    dispatch_tool,
+)
 from src.application.tasks import (
     retry_task_log_use_case,
     stop_task_log_use_case,
@@ -176,7 +180,7 @@ def test_retry_task_log_use_case_dispatches_via_container(pg_db: Session) -> Non
     assert result.error_code == 0
     assert result.task_id == "dispatched-id"
     # Dispatcher was called with the session_build command (via the
-    # use case's PipelineOrchestrator binding).
+    # use case's dispatcher-port binding).
     assert len(fake_dispatcher.dispatched_session_build) == 1
 
 
@@ -300,21 +304,21 @@ class _RecordingQAService:
         )
 
 
-def test_mcp_tool_use_case_routes_ask_home_monitor(pg_db: Session) -> None:
+def test_dispatch_tool_routes_ask_home_monitor(pg_db: Session) -> None:
     _RecordingQAService.instances.clear()
     container = bootstrap_for_tests()
 
-    use_case = MCPToolUseCase(
-        db=pg_db,
-        container=container,
-        stream_url_builder=lambda fid: f"/files/{fid}",
+    service = ToolQueryService(
+        pg_db,
         session_playback_url_builder=lambda sid: f"/sessions/{sid}",
+        llm_factory=container.llm_factory,
         qa_service_factory=lambda db, llm_factory: _RecordingQAService(
             db=db, llm_factory=llm_factory
         ),
     )
 
-    result = use_case.execute(
+    result = dispatch_tool(
+        service,
         "ask_home_monitor",
         {"question": "where is the cat?"},
         locale="zh-CN",
@@ -325,19 +329,8 @@ def test_mcp_tool_use_case_routes_ask_home_monitor(pg_db: Session) -> None:
     assert result["referenced_sessions"] == []
 
 
-def test_mcp_tool_use_case_surfaces_invalid_argument(
-    monkeypatch: pytest.MonkeyPatch, pg_db: Session
-) -> None:
-    from src.application.mcp.service import MCPInvalidArgumentError
+def test_dispatch_tool_surfaces_invalid_argument(pg_db: Session) -> None:
+    service = ToolQueryService(pg_db)
 
-    container = bootstrap_for_tests()
-
-    use_case = MCPToolUseCase(
-        db=pg_db,
-        container=container,
-        stream_url_builder=lambda fid: f"/files/{fid}",
-        session_playback_url_builder=lambda sid: f"/sessions/{sid}",
-    )
-
-    with pytest.raises(MCPInvalidArgumentError):
-        use_case.execute("ask_home_monitor", {}, locale="zh-CN")
+    with pytest.raises(ToolArgumentError):
+        dispatch_tool(service, "ask_home_monitor", {}, locale="zh-CN")

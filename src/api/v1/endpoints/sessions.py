@@ -3,13 +3,19 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
-from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+from src.api.common import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    event_with_session_payload,
+    paginate,
+)
 from src.api.deps import DB, CurrentUser, Locale
+from src.api.error_status import BusinessCode
+from src.application.query.schemas import SessionListFilters
+from src.application.query.service import HomeQueryService
 from src.core.i18n import t
-from src.models.event_record import EventRecord
-from src.models.video_session import VideoSession
 from src.schemas.event import EventResponse
-from src.schemas.response import BaseResponse, PaginatedData, PaginatedResponse, PaginationDetails
+from src.schemas.response import BaseResponse, PaginatedResponse
 from src.schemas.session import VideoSessionResponse
 
 router = APIRouter()
@@ -26,30 +32,16 @@ def get_sessions(
     start_time: datetime | None = None,
     end_time: datetime | None = None,
 ) -> Any:
-    query = db.query(VideoSession)
-    if source_id:
-        query = query.filter(VideoSession.source_id == source_id)
-    if analysis_status:
-        query = query.filter(VideoSession.analysis_status == analysis_status)
-    if start_time:
-        query = query.filter(VideoSession.session_start_time >= start_time)
-    if end_time:
-        query = query.filter(VideoSession.session_start_time <= end_time)
-
-    query = query.order_by(
-        VideoSession.session_start_time.desc(),
-        VideoSession.updated_at.desc(),
-    )
-
-    total = query.count()
-    sessions = query.offset((page - 1) * page_size).limit(page_size).all()
-
-    return PaginatedResponse(
-        data=PaginatedData(
-            list=[VideoSessionResponse.model_validate(s) for s in sessions],
-            pagination=PaginationDetails(page=page, page_size=page_size, total=total),
+    service = HomeQueryService(db)
+    query = service.session_list_query(
+        SessionListFilters(
+            source_id=source_id,
+            analysis_status=analysis_status,
+            start_time=start_time,
+            end_time=end_time,
         )
     )
+    return paginate(query, page, page_size, VideoSessionResponse)
 
 
 @router.get("/{id}/events", response_model=BaseResponse[list[EventResponse]])
@@ -60,26 +52,12 @@ def get_session_events(
     id: int,
     order: str = "asc",
 ) -> Any:
-    session = db.query(VideoSession).filter(VideoSession.id == id).first()
-    if not session:
-        return BaseResponse(code=4002, message=t("session.not_found", locale))
+    service = HomeQueryService(db)
+    session, events = service.list_session_events(id, order=order)
+    if session is None:
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("session.not_found", locale))
 
-    query = db.query(EventRecord).filter(EventRecord.session_id == id)
-    if order == "desc":
-        query = query.order_by(EventRecord.event_start_time.desc())
-    else:
-        query = query.order_by(EventRecord.event_start_time.asc())
-
-    events = query.all()
     payload = [
-        EventResponse.model_validate(
-            {
-                **event.__dict__,
-                "session_start_time": session.session_start_time,
-                "session_total_duration_seconds": session.total_duration_seconds,
-                "session_analysis_status": session.analysis_status,
-            }
-        )
-        for event in events
+        EventResponse.model_validate(event_with_session_payload(event, session)) for event in events
     ]
     return BaseResponse(data=payload)

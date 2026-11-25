@@ -125,25 +125,34 @@ _RETRY_SYSTEM_ROLE: dict[str, str] = {
 
 
 # ---------------------------------------------------------------------------
-# MCP tool descriptions
+# 工具描述（MCP tools/list 与 QA function schema 共用的唯一来源）
 # ---------------------------------------------------------------------------
 
 _MCP_TOOL_DESCRIPTIONS: dict[str, dict[str, str]] = {
     "get_data_availability": {
-        "zh-CN": "查询系统中数据的时间范围和视频源列表",
-        "en-US": "Query the time range and video source list of data in the system",
+        "zh-CN": "查询系统中数据的时间范围和视频源列表，了解系统里有什么数据",
+        "en-US": (
+            "Query the time range and video source list of data in the system;"
+            " use it to understand what data exists"
+        ),
     },
     "search_events": {
         "zh-CN": "按时间范围和过滤条件查询事件列表",
         "en-US": "Search events by time range and filter conditions",
     },
     "get_sessions": {
-        "zh-CN": "按时间范围和主体查询 session 摘要列表",
-        "en-US": "Query session summaries by time range and subjects",
+        "zh-CN": "按时间范围和主体查询 session 摘要列表，适合了解某段时间内的活动轨迹",
+        "en-US": (
+            "Query session summaries by time range and subjects;"
+            " useful for understanding the activity timeline over a period"
+        ),
     },
     "get_daily_summary": {
-        "zh-CN": "按日期范围查询日报",
-        "en-US": "Query daily summaries by date range",
+        "zh-CN": "按日期范围查询日报，适合了解某天或某段时间的整体概况",
+        "en-US": (
+            "Query daily summaries by date range;"
+            " useful for the overall picture of a day or a period"
+        ),
     },
     "ask_home_monitor": {
         "zh-CN": "对家庭监控数据进行自然语言问答",
@@ -152,29 +161,29 @@ _MCP_TOOL_DESCRIPTIONS: dict[str, dict[str, str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# MCP tool inputSchema field descriptions
+# 工具 inputSchema 字段描述（同样为 MCP / QA 共用）
 # ---------------------------------------------------------------------------
 
 _MCP_FIELD_DESCRIPTIONS: dict[str, dict[str, str]] = {
     "start_time": {
-        "zh-CN": "开始时间，ISO 8601 格式",
-        "en-US": "Start time in ISO 8601 format",
+        "zh-CN": "开始时间，ISO 8601 格式，例如 2026-03-28T00:00:00",
+        "en-US": "Start time in ISO 8601 format, e.g. 2026-03-28T00:00:00",
     },
     "end_time": {
-        "zh-CN": "结束时间，ISO 8601 格式",
-        "en-US": "End time in ISO 8601 format",
+        "zh-CN": "结束时间，ISO 8601 格式，例如 2026-03-28T23:59:59",
+        "en-US": "End time in ISO 8601 format, e.g. 2026-03-28T23:59:59",
     },
     "subjects": {
-        "zh-CN": "主体名称列表",
-        "en-US": "List of subject names",
+        "zh-CN": "主体名称列表，从已知主体中选取",
+        "en-US": "List of subject names, chosen from the known subjects",
     },
     "keywords": {
         "zh-CN": "关键词列表，匹配事件标题/摘要/详情",
         "en-US": "Keywords to match event title/summary/details",
     },
     "event_types": {
-        "zh-CN": "事件类型列表",
-        "en-US": "List of event types",
+        "zh-CN": "事件类型列表，从已知事件类型中选取",
+        "en-US": "List of event types, chosen from the known event types",
     },
     "attention": {
         "zh-CN": "仅返回需关注事件",
@@ -189,8 +198,8 @@ _MCP_FIELD_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "en-US": "Start date in YYYY-MM-DD format",
     },
     "end_date": {
-        "zh-CN": "结束日期，格式 YYYY-MM-DD",
-        "en-US": "End date in YYYY-MM-DD format",
+        "zh-CN": "结束日期，格式 YYYY-MM-DD，缺省与开始日期相同",
+        "en-US": "End date in YYYY-MM-DD format; defaults to the start date when omitted",
     },
     "question": {
         "zh-CN": "自然语言问题",

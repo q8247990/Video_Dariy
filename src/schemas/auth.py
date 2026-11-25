@@ -6,11 +6,6 @@ class UserLogin(BaseModel):
     password: str
 
 
-class UserInit(BaseModel):
-    username: str
-    password: str
-
-
 class UserChangePassword(BaseModel):
     old_password: str
     new_password: str = Field(min_length=8)

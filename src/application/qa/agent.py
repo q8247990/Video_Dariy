@@ -14,7 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.application.qa.tools import QA_TOOLS, execute_tool
+from src.application.qa.tools import build_qa_tools, execute_tool
 from src.application.query.service import HomeQueryService
 from src.services.home_profile import build_home_context
 from src.services.llm_qos import enforce_token_quota, record_token_usage
@@ -106,6 +106,7 @@ class QAAgent:
         home_context = build_home_context(self.db)
         query_service = HomeQueryService(self.db)
         availability = query_service.get_data_availability()
+        tools = build_qa_tools(locale)
 
         import dataclasses
 
@@ -135,7 +136,7 @@ class QAAgent:
 
             content, tool_calls = self.gateway.chat_completion_with_tools(
                 messages=messages,
-                tools=QA_TOOLS,
+                tools=tools,
                 temperature=0.2,
                 max_tokens=resolve_max_output_tokens(self.provider, scene_default=None),
             )
@@ -179,7 +180,7 @@ class QAAgent:
                     arguments,
                 )
 
-                result_str = execute_tool(self.db, tool_name, arguments)
+                result_str = execute_tool(self.db, tool_name, arguments, locale=locale)
 
                 new_event_ids, new_session_ids = _extract_reference_ids(result_str)
                 _append_unique(referenced_event_ids, new_event_ids)

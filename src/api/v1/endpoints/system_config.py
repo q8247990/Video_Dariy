@@ -3,7 +3,9 @@ from typing import Any
 from fastapi import APIRouter
 
 from src.api.deps import DB, CurrentUser
+from src.api.error_status import BusinessCode
 from src.core.i18n import DEFAULT_LOCALE, reload_catalogs
+from src.mcp.auth import get_mcp_token
 from src.schemas.response import BaseResponse
 from src.schemas.system_config import SystemConfigUpdate
 from src.services.system_config_registry import (
@@ -28,14 +30,10 @@ router = APIRouter()
 @router.get("", response_model=BaseResponse[dict])
 def get_system_config(db: DB, current_user: CurrentUser) -> Any:
     result = get_configs(db, REGISTRY)
-    if not result[MCP_TOKEN]:
-        from src.core.config import settings
-
-        result[MCP_TOKEN] = settings.MCP_TOKEN
     if not result[DEFAULT_LOCALE_KEY]:
         result[DEFAULT_LOCALE_KEY] = DEFAULT_LOCALE
 
-    result["mcp_token_set"] = bool(str(result.get(MCP_TOKEN) or "").strip())
+    result["mcp_token_set"] = bool(get_mcp_token(db).strip())
     for key in _REDACTED_CONFIG_KEYS:
         result.pop(key, None)
     return BaseResponse(data=result)
@@ -46,7 +44,7 @@ def update_system_config(db: DB, current_user: CurrentUser, data: SystemConfigUp
     try:
         updates = validate_updates(data.model_dump(exclude_unset=True))
     except SystemConfigValidationError as error:
-        return BaseResponse(code=4000, message=str(error))
+        return BaseResponse(code=BusinessCode.VALIDATION_ERROR, message=str(error))
     locale_changed = DEFAULT_LOCALE_KEY in updates
     for key, value in updates.items():
         set_config(db, key, value)

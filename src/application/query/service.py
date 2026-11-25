@@ -8,7 +8,7 @@ import logging
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, func, or_, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session
 
 from src.application.query.schemas import (
     DailySummaryResult,
@@ -16,6 +16,7 @@ from src.application.query.schemas import (
     DateRange,
     EventFilters,
     EventResult,
+    SessionListFilters,
     SessionResult,
     TimeRange,
 )
@@ -25,10 +26,18 @@ from src.models.home_profile import HomeProfile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.schemas.home_profile import coerce_focus_points
-from src.services.attention import ATTENTION_EVENT_TYPES, attention_focus_keys, is_attention_event
-from src.services.measures.queries import focus_keys_condition
+from src.services.attention import attention_focus_keys, is_attention_event
+from src.services.measures.queries import attention_condition
 
 logger = logging.getLogger(__name__)
+
+#: 上限与 HTTP 分页的 ``MAX_PAGE_SIZE`` 对齐，防止工具参数拉走整表。
+_LIMIT_MAX = 100
+
+
+def _clamp_limit(value: int) -> int:
+    """将调用方传入的行数上限夹紧到 1..100。"""
+    return max(1, min(int(value), _LIMIT_MAX))
 
 
 class HomeQueryService:
@@ -45,19 +54,6 @@ class HomeQueryService:
                 else frozenset()
             )
         return self._attention_cache
-
-    def _attention_condition(self) -> ColumnElement[bool]:
-        conditions: list[Any] = [EventRecord.event_type.in_(sorted(ATTENTION_EVENT_TYPES))]
-        conditions.append(
-            text(
-                "EXISTS (SELECT 1 FROM json_array_elements(event_record.related_entities_json) e "
-                "WHERE e->>'entity_type' = 'unknown_person')"
-            )
-        )
-        keys = self._attention_keys()
-        if keys:
-            conditions.append(focus_keys_condition(keys))
-        return or_(*conditions)
 
     # ------------------------------------------------------------------
     # get_data_availability
@@ -138,7 +134,7 @@ class HomeQueryService:
                 query = query.filter(or_(*keyword_conditions))
 
         query = query.order_by(EventRecord.event_start_time.desc())
-        rows = query.limit(filters.limit).all()
+        rows = query.limit(_clamp_limit(filters.limit)).all()
 
         return [self._event_to_result(row) for row in rows]
 
@@ -176,7 +172,7 @@ class HomeQueryService:
                 query = query.filter(or_(*subject_conditions))
 
         query = query.order_by(VideoSession.session_start_time.desc())
-        rows = query.limit(limit).all()
+        rows = query.limit(_clamp_limit(limit)).all()
 
         return [
             SessionResult(
@@ -190,6 +186,45 @@ class HomeQueryService:
             )
             for row in rows
         ]
+
+    # ------------------------------------------------------------------
+    # 页面查询（与 HTTP 端点共用同一份 WHERE / 排序事实）
+    # ------------------------------------------------------------------
+
+    def session_list_query(self, filters: SessionListFilters | None = None) -> Query:
+        """Session 列表查询（过滤 + 排序）；分页交给 ``api.common.paginate``。"""
+        effective = filters or SessionListFilters()
+        query = self.db.query(VideoSession)
+        if effective.source_id:
+            query = query.filter(VideoSession.source_id == effective.source_id)
+        if effective.analysis_status:
+            query = query.filter(VideoSession.analysis_status == effective.analysis_status)
+        if effective.start_time:
+            query = query.filter(VideoSession.session_start_time >= effective.start_time)
+        if effective.end_time:
+            query = query.filter(VideoSession.session_start_time <= effective.end_time)
+        return query.order_by(
+            VideoSession.session_start_time.desc(),
+            VideoSession.updated_at.desc(),
+        )
+
+    def list_session_events(
+        self,
+        session_id: int,
+        *,
+        order: str = "asc",
+    ) -> tuple[VideoSession | None, list[EventRecord]]:
+        """返回 (session, 子事件)。session 不存在时第一项为 ``None``。"""
+        session = self.db.query(VideoSession).filter(VideoSession.id == session_id).first()
+        if session is None:
+            return None, []
+
+        query = self.db.query(EventRecord).filter(EventRecord.session_id == session_id)
+        if order == "desc":
+            query = query.order_by(EventRecord.event_start_time.desc())
+        else:
+            query = query.order_by(EventRecord.event_start_time.asc())
+        return session, query.all()
 
     # ------------------------------------------------------------------
     # get_daily_summary
@@ -227,7 +262,7 @@ class HomeQueryService:
     # ------------------------------------------------------------------
 
     def _apply_attention_filter(self, query: Any, attention: bool) -> Any:
-        condition = self._attention_condition()
+        condition = attention_condition(self.db)
         return query.filter(condition if attention else ~condition)
 
     def _event_to_result(self, row: EventRecord) -> EventResult:

@@ -6,6 +6,7 @@ from sqlalchemy import or_
 
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, CurrentUser, Locale
+from src.api.error_status import BusinessCode
 from src.core.i18n import t
 from src.core.pipeline_constants import ValidationStatus
 from src.models.event_record import EventRecord
@@ -70,7 +71,9 @@ def get_video_sources_status_batch(
         if not raw:
             continue
         if not raw.isdigit():
-            return BaseResponse(code=4001, message=t("source.invalid_id", locale, id=raw))
+            return BaseResponse(
+                code=BusinessCode.CONFLICT, message=t("source.invalid_id", locale, id=raw)
+            )
         parsed_ids.append(int(raw))
 
     if not parsed_ids:
@@ -98,7 +101,7 @@ def create_video_source(db: DB, current_user: CurrentUser, data: VideoSourceCrea
 def get_video_source_status(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
 
     status_payload = build_video_source_status(db=db, source_id=id)
     return BaseResponse(data=VideoSourceStatusResponse.model_validate(status_payload))
@@ -108,7 +111,7 @@ def get_video_source_status(db: DB, current_user: CurrentUser, locale: Locale, i
 def pause_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
 
     source.source_paused = True
     source.paused_at = datetime.now(timezone.utc)
@@ -120,7 +123,7 @@ def pause_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: in
 def resume_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
 
     source.source_paused = False
     source.paused_at = None
@@ -134,7 +137,7 @@ def update_video_source(
 ) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
 
     updates = data.model_dump(exclude_unset=True)
     old_source_type = source.source_type
@@ -159,18 +162,18 @@ def update_video_source(
 def delete_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
     running_task_type = find_running_source_task_type(db, id)
     if running_task_type is not None:
         return BaseResponse(
-            code=4004,
+            code=BusinessCode.UNPROCESSABLE_ENTITY,
             message=t("source.has_running_task", locale, task_type=running_task_type),
         )
 
     has_retained_history = db.query(EventRecord.id).filter(EventRecord.source_id == id).first()
     if has_retained_history is not None:
         return BaseResponse(
-            code=4004,
+            code=BusinessCode.UNPROCESSABLE_ENTITY,
             message=t("source.has_retained_history", locale),
         )
 
@@ -183,7 +186,7 @@ def delete_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: i
 def test_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
     source = db.query(VideoSource).filter(VideoSource.id == id).first()
     if not source:
-        return BaseResponse(code=4002, message=t("source.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
 
     config = source.config_json if isinstance(source.config_json, dict) else {}
     root_path = str(config.get("root_path") or "")
