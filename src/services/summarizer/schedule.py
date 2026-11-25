@@ -1,4 +1,4 @@
-"""Scheduling helpers: home timezone, daily trigger and dispatch guard."""
+"""Scheduling helpers: home timezone and the daily dispatch trigger."""
 
 from __future__ import annotations
 
@@ -7,16 +7,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
 from src.models.daily_summary import DailySummary
-from src.models.task_log import TaskLog
-from src.services.app_runtime_state import (
-    claim_runtime_state,
-    clear_runtime_state,
-)
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.services.home_timezone import get_home_timezone
 from src.services.onboarding import DEFAULT_DAILY_SUMMARY_SCHEDULE
-from src.services.summarizer.contracts import DISPATCH_GUARD_STATE_KEY_PREFIX
 from src.services.system_config_registry import (
     DAILY_SUMMARY_SCHEDULE,
     get_config,
@@ -56,64 +50,47 @@ def resolve_target_date(now: datetime) -> date:
 
 
 # --- schedule.py ---
-def _dispatch_guard_key(target_date: date) -> str:
-    """Return the ``AppRuntimeState`` key for a per-date dispatch lock."""
-    return f"{DISPATCH_GUARD_STATE_KEY_PREFIX}:{target_date.isoformat()}"
+def has_generation_attempt_or_summary(db: Session, target_date: date) -> bool:
+    """Return ``True`` when this date was already dispatched or published.
 
+    Read-only one-shot gate backed purely by EXISTING facts: a
+    published ``daily_summary`` row, or ANY
+    ``daily_summary_generation_attempt`` row for the date. The attempt
+    table is append-only and its status CHECK constrains every row to
+    the eight legal states, which partition exactly into the active set
+    (``claimed`` / ``queued`` / ``running`` —
+    :func:`~src.application.summary_attempt.repository.DailySummaryAttemptRepository.find_active_for_date`)
+    and the terminal set
+    (:func:`~src.application.summary_attempt.repository.DailySummaryAttemptRepository.find_terminal_for_date`),
+    so "any attempt row" is equivalent to "active OR terminal attempt"
+    without enumerating statuses here.
 
-# --- schedule.py ---
-def has_existing_summary_or_task(db: Session, target_date: date) -> bool:
-    """Return ``True`` when a daily summary or in-flight task already exists.
+    Counting TERMINAL attempts preserves the historical
+    "at most one scheduled generation per date" semantics: a failed /
+    timed-out attempt never re-enters the 60-second auto-retry loop.
+    Recovery from a crashed generation is the operator's manual
+    ``POST /api/v1/tasks/summarize`` (a terminal attempt frees the
+    partial unique index, so the manual claim succeeds).
 
-    Both a published ``daily_summary`` row and a pending / running
-    ``task_log`` count as "already exists"; the dispatcher skips
-    both to keep the per-day generation idempotent.
+    ``task_log`` rows are deliberately NOT consulted: the partial
+    unique index on the active ``dedupe_key`` already serializes
+    concurrent dispatches at INSERT time
+    (:func:`src.services.dispatch.claim.create_pending_task_log`).
     """
     exists_summary = (
-        db.query(DailySummary).filter(DailySummary.summary_date == target_date).first() is not None
+        db.query(DailySummary.id).filter(DailySummary.summary_date == target_date).first()
+        is not None
     )
     if exists_summary:
         return True
 
-    date_str = str(target_date)
-    task_log = (
-        db.query(TaskLog)
-        .filter(
-            TaskLog.task_type == "daily_summary_generation",
-            TaskLog.dedupe_key == f"daily_summary_generation|{date_str}",
-            TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.SUCCESS]),
-        )
-        .order_by(TaskLog.created_at.desc())
+    exists_attempt = (
+        db.query(DailySummaryGenerationAttempt.id)
+        .filter(DailySummaryGenerationAttempt.summary_date == target_date)
         .first()
+        is not None
     )
-    return task_log is not None
-
-
-# --- schedule.py ---
-def claim_dispatch_guard(db: Session, now: datetime, target_date: date) -> bool:
-    """Atomically reserve the per-date dispatch slot.
-
-    Backed by :func:`claim_runtime_state` which itself relies on the
-    ``app_runtime_state`` table's UNIQUE key for the serialisation
-    guarantee. ``False`` means another dispatch already holds the
-    slot for this date.
-    """
-    return claim_runtime_state(
-        db,
-        _dispatch_guard_key(target_date),
-        {
-            "target_date": str(target_date),
-            "scheduled_for_date": now.date().isoformat(),
-            "dispatched_at": now.isoformat(),
-            "task_id": None,
-        },
-    )
-
-
-# --- schedule.py ---
-def release_dispatch_guard(db: Session, target_date: date) -> None:
-    """Clear the per-date dispatch slot so a retry can claim it again."""
-    clear_runtime_state(db, _dispatch_guard_key(target_date))
+    return exists_attempt
 
 
 # --- schedule.py ---
@@ -124,12 +101,10 @@ def scheduled_local_datetime(now: datetime, schedule_text: str, zone: ZoneInfo) 
 
 
 __all__ = [
-    "claim_dispatch_guard",
     "get_daily_schedule",
     "get_home_timezone",
-    "has_existing_summary_or_task",
+    "has_generation_attempt_or_summary",
     "parse_schedule_time",
-    "release_dispatch_guard",
     "resolve_target_date",
     "scheduled_local_datetime",
 ]

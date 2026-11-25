@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from src.application.container_holder import get_container
+from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.core.celery_app import celery_app
 from src.core.pipeline_constants import TaskType
 from src.db.session import task_db_session
@@ -112,6 +113,18 @@ def generate_daily_summary_task(self: Any, target_date_str: str | None = None) -
                         refreshed,
                         str(exc),
                         {"target_date": str(target_date), "cancelled": True},
+                    )
+                # A committed active attempt correlated to this TaskLog
+                # (claim already flushed + committed by an earlier stage)
+                # must reach a terminal status in the SAME transaction:
+                # otherwise the date slot stays reserved and the
+                # watchdog sweep is the only recovery.
+                attempt_repo = DailySummaryAttemptRepository(db)
+                active_attempt = attempt_repo.find_active_for_task_log(int(task_log.id))
+                if active_attempt is not None:
+                    attempt_repo.mark_cancelled(
+                        int(active_attempt.id),
+                        last_error=str(exc)[:1024],
                     )
                 db.commit()
                 return {"cancelled": True, "summary_date": str(target_date)}

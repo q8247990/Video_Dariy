@@ -2,9 +2,9 @@
 
 The Celery task in :mod:`src.tasks.summarizer` is a thin wrapper
 that opens a :func:`task_db_session` and delegates the entire
-orchestration (dispatch guard / claim + evidence / single-or-serial
-LLM phase / publish + finalize) to this module so the task entry
-stays a ~100-line delegate.
+orchestration (one-shot dispatch gate / claim + evidence /
+single-or-serial LLM phase / publish + finalize) to this module so
+the task entry stays a ~100-line delegate.
 
 Every helper this module calls is imported at module top level and
 called directly; tests that need to stub one monkeypatch the name in
@@ -15,16 +15,16 @@ this module's namespace
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.application.container_holder import get_container
 from src.application.pipeline.commands import (
     GenerateDailySummaryCommand,
 )
-from src.application.pipeline.orchestrator import PipelineOrchestrator
 from src.application.prompt.compiler import compile_daily_summary_prompt
 from src.application.prompt.contracts import DailySummaryPromptInput
 from src.application.summary_attempt.repository import DailySummaryAttemptRepository
@@ -44,6 +44,7 @@ from src.services.dispatch import (
     finalize_task_log,
 )
 from src.services.llm_qos import enforce_token_quota, record_token_usage
+from src.services.pipeline_state import finalize_task_log_cas
 from src.services.provider_generation_limits import resolve_max_output_tokens
 from src.services.provider_request_flags import resolve_one_shot_request_extras
 from src.services.provider_selector import (
@@ -55,16 +56,13 @@ from src.services.summarizer import (
     attempt_already_running,
     build_evidence,
     claim_attempt,
-    claim_dispatch_guard,
     clamp_summary_payload,
-    find_subscribed_webhooks,
     generate_serial_summary_payload,
     generate_single_pass_summary_payload,
     get_daily_schedule,
     get_home_timezone,
-    has_existing_summary_or_task,
+    has_generation_attempt_or_summary,
     parse_schedule_time,
-    release_dispatch_guard,
     resolve_target_date,
     scheduled_local_datetime,
 )
@@ -90,7 +88,6 @@ class GenerationOutcome:
     cancelled: bool = False
     skipped: bool = False
     skip_reason: str | None = None
-    webhook_event_ids: list[Any] = field(default_factory=list)
 
 
 def _close_gateway_safely(client: Any) -> None:
@@ -104,13 +101,6 @@ def _close_gateway_safely(client: Any) -> None:
     if close is None:
         return
     close()
-
-
-def _get_pipeline_orchestrator() -> PipelineOrchestrator:
-    """Build a fresh :class:`PipelineOrchestrator` from the composition root."""
-    from src.application.container_holder import get_container
-
-    return PipelineOrchestrator(dispatcher=get_container().dispatcher)
 
 
 def run_dispatch_scheduled(db: Session, *, container: Any, now: datetime) -> dict[str, Any]:
@@ -145,24 +135,15 @@ def _dispatch_scheduled(
     if now < scheduled_at:
         return {"scheduled": False, "reason": "before_schedule"}
 
-    if has_existing_summary_or_task(db, target_date):
+    if has_generation_attempt_or_summary(db, target_date):
         return {
             "scheduled": False,
             "reason": "already_exists",
             "target_date": str(target_date),
         }
 
-    if not claim_dispatch_guard(db, now, target_date):
-        db.rollback()
-        return {
-            "scheduled": False,
-            "reason": "dispatch_guard_blocked",
-            "target_date": str(target_date),
-        }
-
     try:
-        orchestrator = _get_pipeline_orchestrator()
-        task_id = orchestrator.dispatch_generate_daily_summary(
+        task_id = get_container().dispatcher.dispatch_generate_daily_summary(
             db,
             GenerateDailySummaryCommand(target_date_str=str(target_date)),
         )
@@ -170,8 +151,6 @@ def _dispatch_scheduled(
         return {"scheduled": True, "target_date": str(target_date), "task_id": task_id}
     except Exception as exc:
         db.rollback()
-        release_dispatch_guard(db, target_date)
-        db.commit()
         logger.exception("Failed to dispatch scheduled daily summary for %s", now.date())
         return {
             "scheduled": False,
@@ -179,6 +158,44 @@ def _dispatch_scheduled(
             "error": str(exc),
             "target_date": str(target_date),
         }
+
+
+def _skip_duplicate_task_log(
+    db: Any,
+    task_log: TaskLog,
+    *,
+    target_date: date,
+    reason: str,
+    message: str,
+) -> None:
+    """Finalize a duplicate run's own TaskLog as SKIPPED via one CAS.
+
+    A duplicate must never masquerade as a successful generation, so
+    the terminal write is the single-CAS ``RUNNING -> SKIPPED``
+    (``lease_owner``-pinned): if recovery already terminalized the
+    row, the CAS simply does not apply and the zombie writes nothing.
+    """
+    finalized = finalize_task_log_cas(
+        db,
+        int(task_log.id),
+        TaskStatus.RUNNING,
+        TaskStatus.SKIPPED,
+        reason=reason,
+        source="generate_daily_summary_task",
+        message=message,
+        detail_json={
+            "target_date": str(target_date),
+            "skipped_duplicate": True,
+            "reason": reason,
+        },
+        lease_owner=task_log.lease_owner,
+    )
+    if not finalized.applied:
+        logger.warning(
+            "Duplicate daily-summary run task_log_id=%s already terminalized elsewhere (%s)",
+            task_log.id,
+            reason,
+        )
 
 
 def _claim_and_evidence(
@@ -201,6 +218,12 @@ def _claim_and_evidence(
     Returns ``(early_outcome, claim, evidence, provider, zone)``. When
     ``early_outcome`` is not ``None`` the caller should return it
     directly — the other values are unset.
+
+    Both duplicate shapes finalize the loser's own TaskLog as SKIPPED
+    (never SUCCESS): the pre-claim ``find_active_for_date`` check and
+    the lost ``claim`` race (``created=False``). ``mark_running`` /
+    evidence building are reserved for the winner that actually owns
+    the attempt.
     """
     if not forced:
         existing = attempt_already_running(repo, target_date)
@@ -210,12 +233,12 @@ def _claim_and_evidence(
                 target_date,
                 existing.id,
             )
-            finalize_task_log(
+            _skip_duplicate_task_log(
                 db,
                 task_log,
-                TaskStatus.SUCCESS,
-                f"Skipped duplicate summary generation for {target_date}.",
-                {"target_date": str(target_date), "skipped_duplicate": True},
+                target_date=target_date,
+                reason="already_running",
+                message=f"Skipped duplicate summary generation for {target_date}.",
             )
             return (
                 GenerationOutcome(
@@ -238,6 +261,41 @@ def _claim_and_evidence(
         triggered_by="manual" if forced else "schedule",
         task_log_id=int(task_log.id),
     )
+
+    if not claim.created:
+        # The per-date partial unique index said another run owns the
+        # active slot (a live run, or the narrow race the pre-check
+        # missed). Never drive the winner's attempt: skip this loser.
+        logger.info(
+            "Daily-summary claim lost the race for %s (attempt_id=%s, attempt_no=%s); "
+            "task_log_id=%s skipped",
+            target_date,
+            claim.attempt.id,
+            claim.attempt.attempt_no,
+            task_log.id,
+        )
+        _skip_duplicate_task_log(
+            db,
+            task_log,
+            target_date=target_date,
+            reason="attempt_race",
+            message=f"Skipped daily summary for {target_date}: another attempt owns the date.",
+        )
+        db.commit()
+        return (
+            GenerationOutcome(
+                summary_date=target_date,
+                event_count=0,
+                attempt_no=int(claim.attempt.attempt_no),
+                attempt_status=str(claim.attempt.status),
+                skipped=True,
+                skip_reason="attempt_race",
+            ),
+            None,
+            None,
+            None,
+            None,
+        )
 
     ensure_task_not_cancelled(
         db,
@@ -506,7 +564,6 @@ def _run_generation_pipeline(
     )
 
     summary_title = get_summary_title(target_date.strftime("%Y-%m-%d"), locale)
-    webhook_subscriber_ids = find_subscribed_webhooks(db)
 
     try:
         publish_outcome = publish_daily_summary(
@@ -524,12 +581,10 @@ def _run_generation_pipeline(
                     "provider_id": provider_obj.id,
                     "provider_name_snapshot": provider_obj.provider_name,
                 },
-                webhook_subscribers=list(webhook_subscriber_ids),
             ),
         )
         outcome.summary_id = int(publish_outcome.summary_id)
         outcome.attempt_status = str(publish_outcome.attempt_status.value)
-        outcome.webhook_event_ids = list(publish_outcome.webhook_event_ids)
     except AttemptNotInValidStateError as exc:
         db.rollback()
         finalize_task_log(

@@ -1,14 +1,14 @@
 from datetime import date, datetime
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from sqlalchemy.exc import OperationalError
 
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
-from src.api.deps import DB, CurrentUser, Locale
+from src.api.deps import DB, CurrentUser, Locale, Orchestrator
+from src.api.error_status import BusinessCode
 from src.application.daily_summary import to_daily_summary_response
 from src.application.pipeline.commands import GenerateDailySummaryCommand
-from src.application.pipeline.orchestrator import PipelineOrchestrator
 from src.core.i18n import t
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskType
 from src.models.daily_summary import DailySummary
@@ -19,30 +19,6 @@ from src.services.dispatch import build_dedupe_key, find_duplicate_active_task
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 
 router = APIRouter()
-
-
-def _build_orchestrator() -> PipelineOrchestrator:
-    """Build the pipeline orchestrator bound to the composition root's dispatcher."""
-
-    from src.application.bootstrap import get_production_container
-
-    return PipelineOrchestrator(dispatcher=get_production_container().dispatcher)
-
-
-# Module-level orchestrator seam. Endpoints dispatch through this object so
-# tests can substitute the dispatcher by patching
-# ``_pipeline_orchestrator.dispatch_*`` without reassigning the FastAPI
-# dependency graph.
-_pipeline_orchestrator: PipelineOrchestrator = _build_orchestrator()
-
-
-def get_orchestrator() -> PipelineOrchestrator:
-    """FastAPI dependency exposing the module-level orchestrator seam."""
-
-    return _pipeline_orchestrator
-
-
-Orchestrator = Annotated[PipelineOrchestrator, Depends(get_orchestrator)]
 
 
 def _has_active_daily_summary_task(db: DB, target_date: date) -> bool:
@@ -87,11 +63,15 @@ def generate_all_daily_summaries(
         .all()
     )
     if not session_end_times:
-        return BaseResponse(code=4004, message=t("summary.no_sessions", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("summary.no_sessions", locale)
+        )
 
     target_dates = sorted({item[0].date() for item in session_end_times if item[0] is not None})
     if not target_dates:
-        return BaseResponse(code=4004, message=t("summary.no_sessions", locale))
+        return BaseResponse(
+            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("summary.no_sessions", locale)
+        )
 
     earliest_date = target_dates[0]
     latest_date = target_dates[-1]
@@ -113,7 +93,10 @@ def generate_all_daily_summaries(
             flush_task_deliveries(db, deliveries)
         except OperationalError as exc:
             db.rollback()
-            return BaseResponse(code=5001, message=t("task.queue_unavailable", locale, error=exc))
+            return BaseResponse(
+                code=BusinessCode.UPSTREAM_ERROR,
+                message=t("task.queue_unavailable", locale, error=exc),
+            )
 
     return BaseResponse(
         data={
@@ -133,11 +116,13 @@ def get_daily_summary(db: DB, current_user: CurrentUser, locale: Locale, date_st
     try:
         target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
     except ValueError:
-        return BaseResponse(code=4000, message=t("summary.invalid_date", locale))
+        return BaseResponse(
+            code=BusinessCode.VALIDATION_ERROR, message=t("summary.invalid_date", locale)
+        )
 
     summary = db.query(DailySummary).filter(DailySummary.summary_date == target_date).first()
     if not summary:
-        return BaseResponse(code=4002, message=t("summary.not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("summary.not_found", locale))
 
     payload = to_daily_summary_response(summary, locale)
     return BaseResponse(data=payload)

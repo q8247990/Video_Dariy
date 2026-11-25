@@ -41,26 +41,21 @@ from src.models.system_config import SystemConfig
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.models.webhook_config import WebhookConfig
 from src.services.summarizer import (
     SERIAL_SPLIT_PROMPT_THRESHOLD,
-    WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED,
     build_evidence,
     claim_attempt,
-    claim_dispatch_guard,
     clamp_summary_payload,
     complete_subject_sections,
     extract_json_payload,
-    find_subscribed_webhooks,
     generate_serial_summary_payload,
     generate_single_pass_summary_payload,
-    has_existing_summary_or_task,
+    has_generation_attempt_or_summary,
     mark_cancelled,
     mark_failed,
     parse_rollup_output,
     parse_schedule_time,
     parse_subject_summary_output,
-    release_dispatch_guard,
     resolve_target_date,
     scheduled_local_datetime,
 )
@@ -229,6 +224,33 @@ def _seed_running_attempt(
     return attempt
 
 
+def _seed_terminal_attempt(
+    db: Session,
+    *,
+    task_log_id: int,
+    target: date,
+    attempt_no: int = 1,
+    status: str = DailySummaryAttemptStatus.FAILED.value,
+) -> DailySummaryGenerationAttempt:
+    now = datetime.now(tz=timezone.utc)
+    attempt = DailySummaryGenerationAttempt(
+        summary_date=target,
+        attempt_no=attempt_no,
+        status=status,
+        task_log_id=task_log_id,
+        triggered_by="unit",
+        started_at=now,
+        claimed_at=now,
+        finished_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    return attempt
+
+
 # ---------------------------------------------------------------------------
 # Normalization stage
 # ---------------------------------------------------------------------------
@@ -342,30 +364,44 @@ def test_scheduled_local_datetime_composes_correct_instant(pg_db: Session) -> No
     assert scheduled == datetime(2026, 3, 14, 0, 30, tzinfo=zone)
 
 
-def test_has_existing_summary_or_task_returns_true_on_summary(
+def test_has_generation_attempt_or_summary_returns_true_on_published_summary(
     pg_db: Session,
 ) -> None:
     target = date(2026, 3, 13)
     pg_db.add(DailySummary(summary_date=target, summary_title="t", overall_summary="o"))
     pg_db.commit()
-    assert has_existing_summary_or_task(pg_db, target) is True
+    assert has_generation_attempt_or_summary(pg_db, target) is True
 
 
-def test_has_existing_summary_or_task_returns_false_when_empty(
+def test_has_generation_attempt_or_summary_returns_false_when_empty(
     pg_db: Session,
 ) -> None:
-    assert has_existing_summary_or_task(pg_db, date(2026, 3, 13)) is False
+    assert has_generation_attempt_or_summary(pg_db, date(2026, 3, 13)) is False
 
 
-def test_claim_dispatch_guard_round_trip(pg_db: Session) -> None:
+def test_has_generation_attempt_or_summary_returns_true_on_active_attempt(
+    pg_db: Session,
+) -> None:
+    """A live claim blocks the next scheduled dispatch (no double generation)."""
     target = date(2026, 3, 13)
-    now = datetime(2026, 3, 14, 0, 31, tzinfo=ZoneInfo("UTC"))
-    assert claim_dispatch_guard(pg_db, now, target) is True
-    # Second claim fails — guard is held.
-    assert claim_dispatch_guard(pg_db, now, target) is False
-    release_dispatch_guard(pg_db, target)
-    pg_db.commit()
-    assert claim_dispatch_guard(pg_db, now, target) is True
+    task_log = _seed_task_log(pg_db)
+    _seed_running_attempt(pg_db, task_log_id=int(task_log.id), target=target)
+    assert has_generation_attempt_or_summary(pg_db, target) is True
+
+
+def test_has_generation_attempt_or_summary_returns_true_on_terminal_attempt(
+    pg_db: Session,
+) -> None:
+    """A failed attempt is still a scheduled-dispatch skip: no 60-second retry storm.
+
+    Recovery from a terminal failure is the operator's manual run —
+    which the claim path still allows because a terminal attempt frees
+    the partial unique index (see the PG suite).
+    """
+    target = date(2026, 3, 13)
+    task_log = _seed_task_log(pg_db)
+    _seed_terminal_attempt(pg_db, task_log_id=int(task_log.id), target=target)
+    assert has_generation_attempt_or_summary(pg_db, target) is True
 
 
 # ---------------------------------------------------------------------------
@@ -462,45 +498,6 @@ def test_mark_cancelled_preserves_prior_summary(pg_db: Session) -> None:
     rows = pg_db.query(DailySummary).all()
     assert len(rows) == 1
     assert rows[0].overall_summary == "prior good summary"
-
-
-# ---------------------------------------------------------------------------
-# Finalize stage
-# ---------------------------------------------------------------------------
-
-
-def test_find_subscribed_webhooks_returns_only_matching_enabled(
-    pg_db: Session,
-) -> None:
-    matching = WebhookConfig(
-        name="matching",
-        url="https://example.com/hook",
-        event_subscriptions_json=[
-            {"event": WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED, "version": ""},
-        ],
-        enabled=True,
-    )
-    pg_db.add(matching)
-    pg_db.add(
-        WebhookConfig(
-            name="non-matching",
-            url="https://example.com/other",
-            event_subscriptions_json=[{"event": "other_event", "version": ""}],
-            enabled=True,
-        )
-    )
-    pg_db.add(
-        WebhookConfig(
-            name="disabled",
-            url="https://example.com/disabled",
-            event_subscriptions_json=[
-                {"event": WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED, "version": ""},
-            ],
-            enabled=False,
-        )
-    )
-    pg_db.commit()
-    assert find_subscribed_webhooks(pg_db) == [matching.id]
 
 
 # ---------------------------------------------------------------------------

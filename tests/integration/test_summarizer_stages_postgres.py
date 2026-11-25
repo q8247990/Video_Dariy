@@ -11,8 +11,8 @@ cover the PG-specific behaviour the unit tests in
   ``claim_attempt`` for the same date returns the existing row
   (``created=False``) on PG, not just a Python-level
   ``return None``;
-* the publish use case (Todo 16) + the legacy webhook fan-out
-  combined into one transaction with the attempt ``→ succeeded``
+* the publish use case (Todo 16) combined into one transaction with
+  the attempt ``→ succeeded``
   transition — a previous successful ``daily_summary`` is
   overwritten, but a previously successful ``daily_summary`` from
   a *prior* attempt is preserved when a *new* attempt fails;
@@ -21,9 +21,12 @@ cover the PG-specific behaviour the unit tests in
   prior successful ``daily_summary`` row stays intact (this is
   the "duplicate finalize keeps previous good summary"
   assertion);
-* the dispatcher-side schedule guard (``AppRuntimeState`` per-date
-  slot) survives a real ``commit()`` boundary, so a parallel
-  session sees the lock.
+* the schedule one-shot gate (``has_generation_attempt_or_summary``):
+  only a published summary or an attempt row (active or terminal)
+  skips the scheduled dispatch — a bare TaskLog never does;
+* ``claim.created`` honoured by the pipeline: a losing run finalizes
+  its own TaskLog as SKIPPED (never SUCCESS) and never touches the
+  winner's attempt.
 
 The PG isolation contract (one ``vd_test_<uuid>`` schema per
 ``pytest`` run, ``DROP SCHEMA … CASCADE`` at the end) is provided
@@ -52,16 +55,11 @@ from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.llm_provider import LLMProvider
 from src.models.task_log import TaskLog
-from src.models.webhook_config import WebhookConfig
 from src.services.summarizer import (
-    WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED,
     claim_attempt,
-    claim_dispatch_guard,
-    find_subscribed_webhooks,
-    has_existing_summary_or_task,
+    has_generation_attempt_or_summary,
     mark_cancelled,
     mark_failed,
-    release_dispatch_guard,
 )
 
 # ---------------------------------------------------------------------------
@@ -84,8 +82,6 @@ def _truncate_summarizer_tables(postgres_migrated_engine: Engine) -> None:
             sql_text("TRUNCATE TABLE daily_summary_generation_attempt RESTART IDENTITY CASCADE")
         )
         conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE webhook_config RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE webhook_delivery_log RESTART IDENTITY CASCADE"))
 
 
 def _session_factory(engine: Engine) -> sessionmaker[Session]:
@@ -126,12 +122,13 @@ def _seed_running_attempt(
     task_log_id: int,
     target: date,
     attempt_no: int = 1,
+    status: str = DailySummaryAttemptStatus.RUNNING.value,
 ) -> DailySummaryGenerationAttempt:
     now = datetime.now(tz=timezone.utc)
     attempt = DailySummaryGenerationAttempt(
         summary_date=target,
         attempt_no=attempt_no,
-        status=DailySummaryAttemptStatus.RUNNING.value,
+        status=status,
         task_log_id=task_log_id,
         triggered_by="pg-unit",
         started_at=now,
@@ -230,7 +227,6 @@ def test_pg_publish_then_cancel_keeps_previous_good_summary(
                 attempt_id=int(attempt.id),
                 task_log_id=int(task_log.id),
                 summary_content_json=_sample_content(),
-                webhook_subscribers=[],
             ),
         )
         db.commit()
@@ -283,7 +279,6 @@ def test_pg_failed_attempt_preserves_prior_summary(
                 attempt_id=int(attempt.id),
                 task_log_id=int(task_log.id),
                 summary_content_json=_sample_content(overall="首次成功。"),
-                webhook_subscribers=[],
             ),
         )
         db.commit()
@@ -320,25 +315,35 @@ def test_pg_failed_attempt_preserves_prior_summary(
 
 
 # ---------------------------------------------------------------------------
-# Dispatch guard — concurrent claim is safe across sessions.
+# One-shot dispatch — claim race is decided by the partial unique index.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.postgres
-def test_pg_dispatch_guard_holds_across_sessions(
+def test_pg_concurrent_claims_produce_one_active_attempt(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """Two parallel dispatch attempts both call the helper; only one wins."""
+    """Two parallel ``claim_attempt`` calls for one date: exactly one ``created=True``.
+
+    This replaces the deleted ``AppRuntimeState`` dispatch-guard race
+    test: the per-date partial unique index is now the sole cross-
+    process serialization point for the scheduled one-shot.
+    """
     factory = _session_factory(postgres_migrated_engine)
     target = date(2026, 9, 2)
-    now = datetime.now(tz=timezone.utc)
 
     def _worker(_: int) -> bool:
         db = factory()
         try:
-            won = claim_dispatch_guard(db, now, target)
+            task_log = _seed_task_log(db)
+            outcome = claim_attempt(
+                DailySummaryAttemptRepository(db),
+                summary_date=target,
+                triggered_by="pg-unit",
+                task_log_id=int(task_log.id),
+            )
             db.commit()
-            return won
+            return outcome.created
         finally:
             db.close()
 
@@ -348,79 +353,81 @@ def test_pg_dispatch_guard_holds_across_sessions(
     assert results.count(True) == 1
     assert results.count(False) == 1
 
-    # Release + retry works.
     db = factory()
     try:
-        release_dispatch_guard(db, target)
-        db.commit()
-        assert claim_dispatch_guard(db, now, target) is True
-        db.commit()
+        active = (
+            db.query(DailySummaryGenerationAttempt)
+            .filter(
+                DailySummaryGenerationAttempt.summary_date == target,
+                DailySummaryGenerationAttempt.status.in_(["claimed", "queued", "running"]),
+            )
+            .all()
+        )
+        assert len(active) == 1
     finally:
         db.close()
 
 
-# ---------------------------------------------------------------------------
-# Webhook subscriber discovery.
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.postgres
-def test_pg_find_subscribed_webhooks_filters_disabled(
+def test_pg_terminal_attempt_frees_date_slot_for_the_next_claim(
     postgres_migrated_engine: Engine,
 ) -> None:
-    factory = _session_factory(postgres_migrated_engine)
-    db = factory()
-    try:
-        matching = WebhookConfig(
-            name="matching-enabled",
-            url="https://example.com/hook",
-            event_subscriptions_json=[
-                {"event": WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED, "version": ""}
-            ],
-            enabled=True,
-        )
-        db.add_all(
-            [
-                matching,
-                WebhookConfig(
-                    name="non-matching-enabled",
-                    url="https://example.com/other",
-                    event_subscriptions_json=[{"event": "other_event", "version": ""}],
-                    enabled=True,
-                ),
-                WebhookConfig(
-                    name="matching-disabled",
-                    url="https://example.com/disabled",
-                    event_subscriptions_json=[
-                        {"event": WEBHOOK_EVENT_DAILY_SUMMARY_GENERATED, "version": ""}
-                    ],
-                    enabled=False,
-                ),
-            ]
-        )
-        db.commit()
-
-        ids = find_subscribed_webhooks(db)
-        assert ids == [matching.id]
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
-# Schedule guard — has_existing_summary_or_task respects both summary
-# and task_log rows.
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.postgres
-def test_pg_has_existing_summary_or_task_sees_running_task(
-    postgres_migrated_engine: Engine,
-) -> None:
+    """A crashed generation recovers: terminal attempt → a manual claim wins again."""
     factory = _session_factory(postgres_migrated_engine)
     db = factory()
     try:
         target = date(2026, 9, 2)
-        # Insert a running task log that matches the dedupe key.
+        repo = DailySummaryAttemptRepository(db)
+        task_log = _seed_task_log(db)
+        outcome = claim_attempt(
+            repo, summary_date=target, triggered_by="manual", task_log_id=int(task_log.id)
+        )
+        db.commit()
+        assert outcome.created is True
+
+        repo.mark_running(int(outcome.attempt.id), events_count=1)
+        repo.mark_failed(
+            int(outcome.attempt.id),
+            error_type="RuntimeError",
+            last_error="worker crashed",
+            failure_reason="llm_error",
+        )
+        db.commit()
+
+        retry_task_log = _seed_task_log(db)
+        retry = claim_attempt(
+            repo,
+            summary_date=target,
+            triggered_by="manual",
+            task_log_id=int(retry_task_log.id),
+        )
+        db.commit()
+        assert retry.created is True
+        assert retry.attempt.attempt_no == 2
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Schedule one-shot — has_generation_attempt_or_summary reads ONLY the
+# summary / attempt facts (a bare TaskLog never counts).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.postgres
+def test_pg_has_generation_attempt_or_summary_ignores_bare_task_log(
+    postgres_migrated_engine: Engine,
+) -> None:
+    """A running TaskLog without an attempt no longer blocks the scheduled gate.
+
+    The TaskLog dedupe index serializes dispatches at INSERT time, so
+    counting TaskLog rows in the gate was a shadow fact — and counting
+    SUCCESS rows blocked re-dispatch forever. Both are gone.
+    """
+    factory = _session_factory(postgres_migrated_engine)
+    db = factory()
+    try:
+        target = date(2026, 9, 2)
         db.add(
             TaskLog(
                 task_type="daily_summary_generation",
@@ -432,6 +439,145 @@ def test_pg_has_existing_summary_or_task_sees_running_task(
         )
         db.commit()
 
-        assert has_existing_summary_or_task(db, target) is True
+        assert has_generation_attempt_or_summary(db, target) is False
+    finally:
+        db.close()
+
+
+@pytest.mark.postgres
+def test_pg_has_generation_attempt_or_summary_sees_any_attempt(
+    postgres_migrated_engine: Engine,
+) -> None:
+    """Both an active and a terminal attempt skip the scheduled dispatch (no retry storm)."""
+    factory = _session_factory(postgres_migrated_engine)
+    db = factory()
+    try:
+        active_target = date(2026, 9, 2)
+        terminal_target = date(2026, 9, 3)
+        task_log = _seed_task_log(db)
+        _seed_running_attempt(db, task_log_id=int(task_log.id), target=active_target)
+        attempt = _seed_running_attempt(
+            db,
+            task_log_id=int(task_log.id),
+            target=terminal_target,
+            status=DailySummaryAttemptStatus.FAILED.value,
+        )
+        db.refresh(attempt)
+
+        assert has_generation_attempt_or_summary(db, active_target) is True
+        assert has_generation_attempt_or_summary(db, terminal_target) is True
+        assert has_generation_attempt_or_summary(db, date(2026, 9, 4)) is False
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# ``claim.created`` honoured — a duplicate never masquerades as SUCCESS.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.postgres
+def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
+    postgres_migrated_engine: Engine,
+) -> None:
+    """``created=False`` loser: own TaskLog SKIPPED (attempt_race), winner attempt untouched.
+
+    The winner's attempt is seeded ``claimed`` so a loser that wrongly
+    called ``mark_attempt_running`` would flip it to ``running`` and
+    fail this test. ``container=None`` pins "the loser never reaches
+    the LLM phase".
+    """
+    from src.tasks._summarizer_orchestration import _run_generation_pipeline
+
+    factory = _session_factory(postgres_migrated_engine)
+    db = factory()
+    try:
+        target = date(2026, 9, 2)
+        winner_task_log = _seed_task_log(db)
+        winner = _seed_running_attempt(
+            db,
+            task_log_id=int(winner_task_log.id),
+            target=target,
+            status=DailySummaryAttemptStatus.CLAIMED.value,
+        )
+        loser_task_log = _seed_task_log(db)
+
+        # forced=True skips the pre-check so the loser reaches the claim
+        # itself (the deterministic stand-in for the missed pre-check race).
+        outcome = _run_generation_pipeline(
+            db=db,
+            target_date=target,
+            queue_task_id=None,
+            container=None,
+            task_log=loser_task_log,
+            forced=True,
+        )
+        db.commit()
+
+        assert outcome.skipped is True
+        assert outcome.skip_reason == "attempt_race"
+        assert outcome.attempt_no == winner.attempt_no
+        assert outcome.attempt_status == DailySummaryAttemptStatus.CLAIMED.value
+
+        db.refresh(loser_task_log)
+        assert loser_task_log.status == "skipped"
+        detail = loser_task_log.detail_json or {}
+        assert detail["skipped_duplicate"] is True
+        assert detail["reason"] == "attempt_race"
+
+        db.refresh(winner)
+        assert winner.status == DailySummaryAttemptStatus.CLAIMED.value
+
+        active = (
+            db.query(DailySummaryGenerationAttempt)
+            .filter(
+                DailySummaryGenerationAttempt.summary_date == target,
+                DailySummaryGenerationAttempt.status.in_(["claimed", "queued", "running"]),
+            )
+            .all()
+        )
+        assert len(active) == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.postgres
+def test_pg_already_running_fast_path_finalizes_skipped_not_success(
+    postgres_migrated_engine: Engine,
+) -> None:
+    """The pre-claim duplicate check finalizes SKIPPED — never a fake SUCCESS."""
+    from src.tasks._summarizer_orchestration import run_daily_summary_generation
+
+    factory = _session_factory(postgres_migrated_engine)
+    db = factory()
+    try:
+        target = date(2026, 9, 2)
+        winner_task_log = _seed_task_log(db)
+        winner = _seed_running_attempt(db, task_log_id=int(winner_task_log.id), target=target)
+        duplicate_task_log = _seed_task_log(db)
+
+        response = run_daily_summary_generation(
+            db=db,
+            target_date=target,
+            queue_task_id=None,
+            container=None,
+            task_log=duplicate_task_log,
+        )
+        db.commit()
+
+        assert response == {
+            "skipped": True,
+            "reason": "already_running",
+            "summary_date": "2026-09-02",
+        }
+
+        db.refresh(duplicate_task_log)
+        assert duplicate_task_log.status == "skipped"
+        detail = duplicate_task_log.detail_json or {}
+        assert detail["skipped_duplicate"] is True
+        assert detail["reason"] == "already_running"
+
+        db.refresh(winner)
+        assert winner.status == DailySummaryAttemptStatus.RUNNING.value
     finally:
         db.close()

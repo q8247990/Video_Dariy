@@ -352,6 +352,33 @@ class DailySummaryAttemptRepository:
         )
         return self._db.execute(stmt).scalars().first()
 
+    def find_active_for_task_log(self, task_log_id: int) -> DailySummaryGenerationAttempt | None:
+        """Return the active attempt correlated to ``task_log_id``, if any.
+
+        The recovery sweep's terminalization callback resolves a
+        ``task_log.id`` back to the attempt the crashed worker left in
+        an active state (``claimed`` / ``queued`` / ``running``). The
+        per-date partial unique index guarantees at most one *active*
+        row per date, but two dates' attempts can share nothing, so a
+        ``task_log_id`` matches at most one active row by construction
+        (one TaskLog per dispatch). ``ORDER BY attempt_no DESC`` keeps
+        the read deterministic on a database whose index was dropped
+        out of band.
+        """
+        stmt = (
+            select(DailySummaryGenerationAttempt)
+            .where(
+                DailySummaryGenerationAttempt.task_log_id == task_log_id,
+                DailySummaryGenerationAttempt.status.in_(
+                    sorted(status.value for status in ACTIVE_STATUSES)
+                ),
+            )
+            .order_by(DailySummaryGenerationAttempt.attempt_no.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return self._db.execute(stmt).scalars().first()
+
     def find_terminal_for_date(self, summary_date: date) -> list[DailySummaryGenerationAttempt]:
         """Return every finished attempt for ``summary_date``, oldest first.
 

@@ -7,15 +7,14 @@ contract-testing posture (HTTP status + JSON body + port interaction).
 
 The tests below are HTTP-driven:
 
-* The first test keeps the original integration pattern (monkeypatch on
-  the module-level ``_pipeline_orchestrator``) so existing coverage
-  stays green.
-* The remaining tests ride on
-  :func:`tests.integration.conftest.make_http_client` and replace the
-  orchestrator seam via FastAPI ``dependency_overrides`` so the endpoint
-  dispatches through a :class:`FakeTaskDispatcher` port fake. Assertions
-  are on the HTTP response and on the commands received by the fake
-  dispatcher — never on internal call history.
+* Every dispatching test rides on
+  :func:`tests.integration.conftest.make_http_client` and swaps the
+  composition-root container (via
+  :func:`src.application.container_holder.set_container_for_tests`) so the
+  shared ``Orchestrator`` dependency (``src.api.deps``) resolves the
+  endpoint's dispatcher to a :class:`FakeTaskDispatcher` port fake on
+  every request. Assertions are on the HTTP response and on the commands
+  received by the fake dispatcher — never on internal call history.
 
 SIZE_OK: the task brief explicitly mandates a single file for the
 ``daily-summaries`` endpoint family (``tests/integration/test_daily_summaries_http.py``),
@@ -34,14 +33,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from src.api import deps as api_deps
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import daily_summaries as daily_summaries_module
 from src.application import container_holder
 from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.application.pipeline.commands import GenerateDailySummaryCommand
-from src.application.pipeline.orchestrator import PipelineOrchestrator
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -53,15 +50,10 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 
 
-@pytest.fixture
-def client(pg_db: Session, make_http_client) -> Iterator[TestClient]:
-    routers = [(daily_summaries_module.router, "/api/v1/daily-summaries")]
-    with make_http_client(routers) as test_client:
-        yield test_client
-
-
 def test_generate_all_daily_summaries_route_hits_post_handler(
-    client: TestClient, pg_db: Session, monkeypatch
+    client_with_fake_dispatcher: TestClient,
+    pg_db: Session,
+    fake_dispatcher: FakeTaskDispatcher,
 ) -> None:
     source = VideoSource(
         source_name="test-source",
@@ -83,18 +75,14 @@ def test_generate_all_daily_summaries_route_hits_post_handler(
     )
     pg_db.commit()
 
-    monkeypatch.setattr(
-        "src.api.v1.endpoints.daily_summaries._pipeline_orchestrator.dispatch_generate_daily_summary",
-        lambda _db, command: f"task-{command.target_date_str}",
-    )
-
-    response = client.post("/api/v1/daily-summaries/generate-all")
+    response = client_with_fake_dispatcher.post("/api/v1/daily-summaries/generate-all")
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["code"] == 0
     assert payload["data"]["queued_count"] == 1
     assert payload["data"]["target_dates"] == ["2026-03-10"]
+    assert [c.target_date_str for c in fake_dispatcher.dispatched_daily_summary] == ["2026-03-10"]
 
 
 # ---------------------------------------------------------------------------
@@ -109,11 +97,10 @@ def test_generate_all_daily_summaries_route_hits_post_handler(
 def fake_dispatcher() -> Iterator[FakeTaskDispatcher]:
     """Bind a FakeTaskDispatcher to the API composition root.
 
-    The endpoint module (``daily_summaries.py``) holds a module-level
-    singleton built at import time from the production container, so
-    swapping ``container_holder._container`` alone is not enough — the test
-    client must also override the endpoint's ``get_orchestrator``
-    dependency (see the ``client_with_fake_dispatcher`` fixture below).
+    The ``Orchestrator`` dependency (``src.api.deps``) resolves
+    ``container_holder.get_container().dispatcher`` on every request, so
+    swapping the module-level container is enough to route every
+    endpoint dispatch through the fake.
 
     Teardown restores the original container so subsequent tests are
     not contaminated by our fake.
@@ -121,25 +108,21 @@ def fake_dispatcher() -> Iterator[FakeTaskDispatcher]:
 
     original = container_holder._container
     fake = FakeTaskDispatcher()
-    api_deps.set_container_for_tests(bootstrap_for_tests(dispatcher=fake))
+    container_holder.set_container_for_tests(bootstrap_for_tests(dispatcher=fake))
     try:
         yield fake
     finally:
-        api_deps.set_container_for_tests(original)
+        container_holder.set_container_for_tests(original)
 
 
 @pytest.fixture
 def client_with_fake_dispatcher(
     pg_db: Session, make_http_client, fake_dispatcher: FakeTaskDispatcher
 ) -> Iterator[TestClient]:
+    del fake_dispatcher  # rely on fixture side-effect to swap the container
     with make_http_client(
         [(daily_summaries_module.router, "/api/v1/daily-summaries")],
         middleware=[ResponseStatusMiddleware],
-        extra_overrides={
-            daily_summaries_module.get_orchestrator: lambda: PipelineOrchestrator(
-                dispatcher=fake_dispatcher,
-            ),
-        },
     ) as test_client:
         yield test_client
 
