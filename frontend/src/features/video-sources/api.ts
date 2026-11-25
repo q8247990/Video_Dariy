@@ -15,16 +15,13 @@ export type VideoSourceQuery = {
 export async function getVideoSources(
   query: VideoSourceQuery,
 ): Promise<PaginatedData<VideoSource>> {
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.pageSize),
+  const response = await apiClient.get('/video-sources', {
+    params: {
+      page: query.page,
+      page_size: query.pageSize,
+      keyword: query.keyword.trim() || undefined,
+    },
   })
-
-  if (query.keyword.trim()) {
-    params.set('keyword', query.keyword.trim())
-  }
-
-  const response = await apiClient.get(`/video-sources?${params.toString()}`)
   return unwrapApi<PaginatedData<VideoSource>>(response)
 }
 

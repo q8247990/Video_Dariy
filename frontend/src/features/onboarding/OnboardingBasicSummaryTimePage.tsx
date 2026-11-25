@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../../components/common/PageHeader'
 import { DEFAULT_DAILY_SUMMARY_SCHEDULE } from '../../lib/systemConfigDefaults'
-import { saveDailySummarySchedule } from './api'
+import { updateSystemConfig } from '../system-config/api'
 import { useOnboardingDraftStore } from './state'
 
 export function OnboardingBasicSummaryTimePage() {
@@ -20,7 +20,7 @@ export function OnboardingBasicSummaryTimePage() {
   }, [hydrate])
 
   const mutation = useMutation({
-    mutationFn: saveDailySummarySchedule,
+    mutationFn: (value: string) => updateSystemConfig({ daily_summary_schedule: value }),
     onSuccess: () => {
       setMessage(t('onboarding.summary_time_saved', '日报时间已保存'))
       navigate('/onboarding/basic/done')

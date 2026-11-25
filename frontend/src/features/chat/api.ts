@@ -12,10 +12,8 @@ export async function getChatHistory(
   page = 1,
   pageSize = 20,
 ): Promise<PaginatedData<ChatHistoryItem>> {
-  const params = new URLSearchParams({
-    page: String(page),
-    page_size: String(pageSize),
+  const response = await apiClient.get('/chat/history', {
+    params: { page, page_size: pageSize },
   })
-  const response = await apiClient.get(`/chat/history?${params.toString()}`)
   return unwrapApi<PaginatedData<ChatHistoryItem>>(response)
 }

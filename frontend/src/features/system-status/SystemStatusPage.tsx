@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -9,6 +9,7 @@ import { PageHeader } from '../../components/common/PageHeader'
 import { StatusTag } from '../../components/common/StatusTag'
 import { formatDateTime } from '../../lib/datetime'
 import { onboardingRouteByAction } from '../onboarding/routes'
+import { taskTypeLabel } from '../tasks/labels'
 import { fetchSystemStatusOverview } from './api'
 
 function mapOverallStatusLabel(status: string, t: TFunction): string {
@@ -39,25 +40,13 @@ function mapTaskStatus(status: string | undefined): string {
   return status
 }
 
-function mapTaskTypeLabel(taskType: string, t: TFunction): string {
-  if (taskType === 'session_build') {
-    return t('tasks.task_session_build')
-  }
-  if (taskType === 'session_analysis') {
-    return t('tasks.task_session_analysis')
-  }
-  if (taskType === 'daily_summary_generation') {
-    return t('tasks.task_daily_summary_generation')
-  }
-  return t('tasks.task_other')
-}
-
 export function SystemStatusPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['system-status-overview'],
-    queryFn: fetchSystemStatusOverview,
+    queryFn: () => fetchSystemStatusOverview(queryClient),
   })
 
   const latestStatus = useMemo(() => {
@@ -349,7 +338,7 @@ export function SystemStatusPage() {
             {latestStatus.recentFailedTasks.map((item) => (
               <article key={item.id}>
                 <p>
-                  <strong>{mapTaskTypeLabel(item.task_type, t)}</strong> ·{' '}
+                  <strong>{taskTypeLabel(item.task_type, t)}</strong> ·{' '}
                   {formatDateTime(item.created_at)}
                 </p>
                 <p>{item.message || t('system_status.no_error_msg')}</p>

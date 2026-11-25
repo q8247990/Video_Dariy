@@ -9,33 +9,14 @@ import { LoadingBlock } from '../../components/common/LoadingBlock'
 import { ApiErrorAlert } from '../../components/common/ApiErrorAlert'
 import { StatusTag } from '../../components/common/StatusTag'
 import { deleteTaskLog, getTaskLogs, retryTaskLog, stopTaskLog } from './api'
+import { taskTypeLabel } from './labels'
 
 const TASK_TYPE_VALUES = [
   '',
   'session_build',
   'session_analysis',
   'daily_summary_generation',
-  'webhook_push',
 ] as const
-
-function taskTypeLabel(value: string, t: (key: string) => string): string {
-  if (value === '') {
-    return t('tasks.status_all')
-  }
-  if (value === 'session_build') {
-    return t('tasks.task_session_build')
-  }
-  if (value === 'session_analysis') {
-    return t('tasks.task_session_analysis')
-  }
-  if (value === 'daily_summary_generation') {
-    return t('tasks.task_daily_summary_generation')
-  }
-  if (value === 'webhook_push') {
-    return t('tasks.task_webhook_push')
-  }
-  return t('tasks.task_other')
-}
 
 function formatSessionAnalysisDetail(
   detailJson: Record<string, unknown> | null,

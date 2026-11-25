@@ -6,15 +6,9 @@ import { ApiErrorAlert } from '../../components/common/ApiErrorAlert'
 import { LoadingBlock } from '../../components/common/LoadingBlock'
 import { PageHeader } from '../../components/common/PageHeader'
 import { familyTagLabel } from '../home-profile/labels'
+import { toggleValue } from '../home-profile/utils'
 import { getHomeOptions, getHomeProfile, saveHomeProfile } from './api'
 import { useOnboardingDraftStore } from './state'
-
-function toggleValue(values: string[], value: string): string[] {
-  if (values.includes(value)) {
-    return values.filter((item) => item !== value)
-  }
-  return [...values, value]
-}
 
 export function OnboardingPersonalizeProfilePage() {
   const { t } = useTranslation()
@@ -29,11 +23,11 @@ export function OnboardingPersonalizeProfilePage() {
   }, [hydrate])
 
   const profileQuery = useQuery({
-    queryKey: ['onboarding-home-profile'],
+    queryKey: ['home-profile'],
     queryFn: getHomeProfile,
   })
   const optionsQuery = useQuery({
-    queryKey: ['onboarding-home-options'],
+    queryKey: ['home-profile-options'],
     queryFn: getHomeOptions,
   })
 

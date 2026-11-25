@@ -9,18 +9,14 @@ export type TaskLogQuery = {
 }
 
 export async function getTaskLogs(query: TaskLogQuery): Promise<PaginatedData<TaskLogItem>> {
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.pageSize),
+  const response = await apiClient.get('/tasks/logs', {
+    params: {
+      page: query.page,
+      page_size: query.pageSize,
+      task_type: query.taskType.trim() || undefined,
+      status: query.status.trim() || undefined,
+    },
   })
-  if (query.taskType.trim()) {
-    params.set('task_type', query.taskType.trim())
-  }
-  if (query.status.trim()) {
-    params.set('status', query.status.trim())
-  }
-
-  const response = await apiClient.get(`/tasks/logs?${params.toString()}`)
   return unwrapApi<PaginatedData<TaskLogItem>>(response)
 }
 

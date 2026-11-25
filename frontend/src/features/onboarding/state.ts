@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 import { DEFAULT_DAILY_SUMMARY_SCHEDULE } from '../../lib/systemConfigDefaults'
-import type { FocusPointItem } from '../../types/api'
+import type { HomeProfilePayload } from '../../types/api'
 
 const STORAGE_KEY = 'onboarding_draft_v1'
 
@@ -27,15 +27,7 @@ export type SummaryDraft = {
   daily_summary_schedule: string
 }
 
-export type HomeProfileDraft = {
-  home_name: string
-  family_tags: string[]
-  focus_points: FocusPointItem[]
-  home_note: string
-  system_style: string
-  assistant_name: string
-  style_preference_text: string
-}
+export type HomeProfileDraft = HomeProfilePayload
 
 export type OnboardingDraftState = {
   video: VideoDraft

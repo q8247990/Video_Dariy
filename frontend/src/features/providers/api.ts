@@ -15,14 +15,13 @@ export type ProviderQuery = {
 }
 
 export async function getProviders(query: ProviderQuery): Promise<PaginatedData<Provider>> {
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.pageSize),
+  const response = await apiClient.get('/providers', {
+    params: {
+      page: query.page,
+      page_size: query.pageSize,
+      provider_type: query.providerType || undefined,
+    },
   })
-  if (query.providerType) {
-    params.set('provider_type', query.providerType)
-  }
-  const response = await apiClient.get(`/providers?${params.toString()}`)
   return unwrapApi<PaginatedData<Provider>>(response)
 }
 

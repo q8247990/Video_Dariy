@@ -11,24 +11,16 @@ export type SessionQuery = {
 }
 
 export async function getSessions(query: SessionQuery): Promise<PaginatedData<VideoSession>> {
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.pageSize),
+  const response = await apiClient.get('/sessions', {
+    params: {
+      page: query.page,
+      page_size: query.pageSize,
+      source_id: query.sourceId.trim() || undefined,
+      analysis_status: query.analysisStatus.trim() || undefined,
+      start_time: query.startTime?.trim() || undefined,
+      end_time: query.endTime?.trim() || undefined,
+    },
   })
-  if (query.sourceId.trim()) {
-    params.set('source_id', query.sourceId.trim())
-  }
-  if (query.analysisStatus.trim()) {
-    params.set('analysis_status', query.analysisStatus.trim())
-  }
-  if (query.startTime?.trim()) {
-    params.set('start_time', query.startTime.trim())
-  }
-  if (query.endTime?.trim()) {
-    params.set('end_time', query.endTime.trim())
-  }
-
-  const response = await apiClient.get(`/sessions?${params.toString()}`)
   return unwrapApi<PaginatedData<VideoSession>>(response)
 }
 

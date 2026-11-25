@@ -22,15 +22,12 @@ export async function listHomeEntities(
   entityType?: 'member' | 'pet',
   includeDisabled = false,
 ): Promise<HomeEntity[]> {
-  const params = new URLSearchParams()
-  if (entityType) {
-    params.set('entity_type', entityType)
-  }
-  if (includeDisabled) {
-    params.set('include_disabled', 'true')
-  }
-  const query = params.toString()
-  const response = await apiClient.get(`/home-profile/entities${query ? `?${query}` : ''}`)
+  const response = await apiClient.get('/home-profile/entities', {
+    params: {
+      entity_type: entityType || undefined,
+      include_disabled: includeDisabled ? 'true' : undefined,
+    },
+  })
   return unwrapApi<HomeEntity[]>(response)
 }
 

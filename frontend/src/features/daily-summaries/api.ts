@@ -1,30 +1,25 @@
 import { apiClient, unwrapApi } from '../../lib/axios'
-import type { DailySummary, DailySummaryDetail, PaginatedData } from '../../types/api'
+import type { DailySummary, PaginatedData } from '../../types/api'
 
 export async function getDailySummaries(
   page = 1,
   pageSize = 20,
 ): Promise<PaginatedData<DailySummary>> {
-  const params = new URLSearchParams({
-    page: String(page),
-    page_size: String(pageSize),
+  const response = await apiClient.get('/daily-summaries', {
+    params: { page, page_size: pageSize },
   })
-  const response = await apiClient.get(`/daily-summaries?${params.toString()}`)
   return unwrapApi<PaginatedData<DailySummary>>(response)
 }
 
-export async function getDailySummary(dateStr: string): Promise<DailySummaryDetail> {
+export async function getDailySummary(dateStr: string): Promise<DailySummary> {
   const response = await apiClient.get(`/daily-summaries/${dateStr}`)
-  return unwrapApi<DailySummaryDetail>(response)
+  return unwrapApi<DailySummary>(response)
 }
 
 export async function triggerDailySummary(dateStr?: string): Promise<{ task_id: string }> {
-  const params = new URLSearchParams()
-  if (dateStr) {
-    params.set('target_date', dateStr)
-  }
-  const suffix = params.toString() ? `?${params.toString()}` : ''
-  const response = await apiClient.post(`/tasks/summarize${suffix}`)
+  const response = await apiClient.post('/tasks/summarize', undefined, {
+    params: { target_date: dateStr || undefined },
+  })
   return unwrapApi<{ task_id: string }>(response)
 }
 

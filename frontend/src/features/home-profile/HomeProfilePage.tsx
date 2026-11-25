@@ -4,19 +4,12 @@ import { useTranslation } from 'react-i18next'
 import { ApiErrorAlert } from '../../components/common/ApiErrorAlert'
 import { LoadingBlock } from '../../components/common/LoadingBlock'
 import { PageHeader } from '../../components/common/PageHeader'
-import type { FocusPointItem, HomeProfile } from '../../types/api'
+import type { FocusPointItem, HomeProfile, HomeProfilePayload } from '../../types/api'
 import { getHomeOptions, getHomeProfile, saveHomeProfile } from './api'
 import { familyTagLabel, systemStyleLabel } from './labels'
+import { toggleValue } from './utils'
 
-type FormState = {
-  home_name: string
-  family_tags: string[]
-  focus_points: FocusPointItem[]
-  system_style: string
-  style_preference_text: string
-  assistant_name: string
-  home_note: string
-}
+type FormState = HomeProfilePayload
 
 function toFormState(data: HomeProfile): FormState {
   return {
@@ -32,13 +25,6 @@ function toFormState(data: HomeProfile): FormState {
 
 function isChecked(values: string[], value: string): boolean {
   return values.includes(value)
-}
-
-function toggleValue(values: string[], value: string): string[] {
-  if (values.includes(value)) {
-    return values.filter((item) => item !== value)
-  }
-  return [...values, value]
 }
 
 function nextFocusKey(items: FocusPointItem[]): string {

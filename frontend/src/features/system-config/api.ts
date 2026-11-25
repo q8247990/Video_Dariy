@@ -6,7 +6,7 @@ export async function getSystemConfig(): Promise<SystemConfig> {
   return unwrapApi<SystemConfig>(response)
 }
 
-export async function updateSystemConfig(payload: SystemConfig): Promise<SystemConfig> {
+export async function updateSystemConfig(payload: Partial<SystemConfig>): Promise<SystemConfig> {
   const response = await apiClient.put('/system-config', payload)
   return unwrapApi<SystemConfig>(response)
 }

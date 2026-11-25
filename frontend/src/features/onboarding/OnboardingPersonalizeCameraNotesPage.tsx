@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiErrorAlert } from '../../components/common/ApiErrorAlert'
 import { LoadingBlock } from '../../components/common/LoadingBlock'
 import { PageHeader } from '../../components/common/PageHeader'
-import { getVideoSourcesForOnboarding, updateVideoSourceDescription } from './api'
+import { getVideoSources, updateVideoSource } from '../video-sources/api'
 import { useOnboardingDraftStore } from './state'
 
 export function OnboardingPersonalizeCameraNotesPage() {
@@ -22,7 +22,8 @@ export function OnboardingPersonalizeCameraNotesPage() {
 
   const query = useQuery({
     queryKey: ['onboarding-video-sources'],
-    queryFn: getVideoSourcesForOnboarding,
+    queryFn: () =>
+      getVideoSources({ page: 1, pageSize: 100, keyword: '' }).then((data) => data.list),
   })
 
   const mutation = useMutation({
@@ -30,7 +31,7 @@ export function OnboardingPersonalizeCameraNotesPage() {
       const rows = query.data ?? []
       const updates = rows.map((row) => {
         const text = cameraNotes[row.id] ?? row.description ?? ''
-        return updateVideoSourceDescription(row.id, text.trim())
+        return updateVideoSource(row.id, { description: text.trim() })
       })
       await Promise.all(updates)
     },

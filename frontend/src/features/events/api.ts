@@ -20,7 +20,6 @@ export async function getSessionEvents(
   sessionId: number,
   order: 'asc' | 'desc' = 'asc',
 ): Promise<EventRecord[]> {
-  const params = new URLSearchParams({ order })
-  const response = await apiClient.get(`/sessions/${sessionId}/events?${params.toString()}`)
+  const response = await apiClient.get(`/sessions/${sessionId}/events`, { params: { order } })
   return unwrapApi<EventRecord[]>(response).map(normalizeEvent)
 }

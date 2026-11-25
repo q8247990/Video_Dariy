@@ -354,38 +354,6 @@ export type ChatHistoryItem = {
   created_at: string
 }
 
-export type WebhookConfig = {
-  id: number
-  name: string
-  url: string
-  headers_json: Record<string, string> | null
-  event_subscriptions_json: WebhookSubscriptionRule[] | null
-  enabled: boolean
-  created_at: string
-  updated_at: string
-}
-
-export type WebhookSubscriptionRule = {
-  event: string
-  version: string
-}
-
-export type WebhookCreate = {
-  name: string
-  url: string
-  headers_json: Record<string, string>
-  event_subscriptions_json: WebhookSubscriptionRule[]
-  enabled: boolean
-}
-
-export type WebhookUpdate = {
-  name?: string
-  url?: string
-  headers_json?: Record<string, string>
-  event_subscriptions_json?: WebhookSubscriptionRule[]
-  enabled?: boolean
-}
-
 export type AnalysisStatus = 'open' | 'sealed' | 'analyzing' | 'partial' | 'success' | 'failed'
 export type TaskStatus =
   'pending' | 'running' | 'success' | 'skipped' | 'failed' | 'timeout' | 'cancelled'
@@ -456,8 +424,6 @@ export type DailySummaryAttentionItem = {
   summary: string
   level: 'low' | 'medium' | 'high' | string
 }
-
-export type DailySummaryDetail = DailySummary
 
 export type SystemConfig = {
   home_timezone?: string
@@ -573,10 +539,6 @@ export type HomeOptions = {
   member_roles: string[]
   pet_roles: string[]
   age_groups: string[]
-}
-
-export type VideoPathValidateRequest = {
-  path: string
 }
 
 export type VideoPathValidateResponse = {

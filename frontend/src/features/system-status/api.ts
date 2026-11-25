@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query'
 import { getHomeProfile } from '../home-profile/api'
 import { getOnboardingStatus } from '../onboarding/api'
 import { getProviders } from '../providers/api'
@@ -33,20 +34,35 @@ export type SystemStatusOverview = {
   alertSources: AlertSource[]
 }
 
-export async function fetchSystemStatusOverview(): Promise<SystemStatusOverview> {
+export async function fetchSystemStatusOverview(
+  queryClient: QueryClient,
+): Promise<SystemStatusOverview> {
   const [onboarding, videoSourceData, providerData, homeProfile, systemConfig, taskLogData] =
     await Promise.all([
-      getOnboardingStatus(),
+      queryClient.fetchQuery({
+        queryKey: ['onboarding-status'],
+        queryFn: getOnboardingStatus,
+      }),
       getVideoSources({ page: 1, pageSize: 100, keyword: '' }),
       getProviders({ page: 1, pageSize: 100, providerType: '' }),
-      getHomeProfile(),
-      getSystemConfig(),
+      queryClient.fetchQuery({
+        queryKey: ['home-profile'],
+        queryFn: getHomeProfile,
+      }),
+      queryClient.fetchQuery({
+        queryKey: ['system-config'],
+        queryFn: getSystemConfig,
+      }),
       getTaskLogs({ page: 1, pageSize: 50, taskType: '', status: '' }),
     ])
 
   const enabledVideoSources = videoSourceData.list.filter((item) => item.enabled)
   const sourceIds = enabledVideoSources.map((item) => item.id)
-  const statusList: VideoSourceStatus[] = await getVideoSourceStatusesBatch(sourceIds)
+  // queryKey 形态与 VideoSourcesPage 保持一致，二者共享同一缓存项
+  const statusList: VideoSourceStatus[] = await queryClient.fetchQuery({
+    queryKey: ['video-source-status-batch', sourceIds.join(',')],
+    queryFn: () => getVideoSourceStatusesBatch(sourceIds),
+  })
 
   const coverageValues = statusList
     .map((item) => item.analyzed_coverage_percent)

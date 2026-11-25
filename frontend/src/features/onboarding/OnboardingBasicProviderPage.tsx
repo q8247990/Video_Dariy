@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '../../components/common/PageHeader'
 import type { ProviderCreate } from '../../types/api'
-import { createOnboardingProvider, testOnboardingProvider } from './api'
+import { createProvider, testProvider } from '../providers/api'
 import { useOnboardingDraftStore } from './state'
 
 export function OnboardingBasicProviderPage() {
@@ -20,7 +20,7 @@ export function OnboardingBasicProviderPage() {
   }, [hydrate])
 
   const createMutation = useMutation({
-    mutationFn: createOnboardingProvider,
+    mutationFn: createProvider,
     onSuccess: (data) => {
       setProvider({ provider_id: data.id, skipped: false })
       setMessage(t('onboarding.step_basic_provider_save_success'))
@@ -29,7 +29,7 @@ export function OnboardingBasicProviderPage() {
   })
 
   const testMutation = useMutation({
-    mutationFn: testOnboardingProvider,
+    mutationFn: testProvider,
     onSuccess: (data) => {
       setProvider({ tested: data.success, skipped: false })
       setMessage(data.message)

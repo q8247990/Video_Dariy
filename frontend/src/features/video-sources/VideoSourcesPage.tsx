@@ -92,6 +92,7 @@ export function VideoSourcesPage() {
       setMessage(t('video_sources.delete_success'))
       queryClient.invalidateQueries({ queryKey: ['video-sources'] })
       queryClient.invalidateQueries({ queryKey: ['video-source-status'] })
+      queryClient.invalidateQueries({ queryKey: ['video-source-status-batch'] })
     },
     onError: (error) => setMessage(formatDeleteErrorMessage(error as Error, t)),
   })
@@ -117,6 +118,7 @@ export function VideoSourcesPage() {
       setMessage(t('video_sources.pause_success'))
       queryClient.invalidateQueries({ queryKey: ['video-sources'] })
       queryClient.invalidateQueries({ queryKey: ['video-source-status', statusSource?.id] })
+      queryClient.invalidateQueries({ queryKey: ['video-source-status-batch'] })
     },
     onError: (error) => setMessage((error as Error).message),
   })
@@ -127,6 +129,7 @@ export function VideoSourcesPage() {
       setMessage(t('video_sources.resume_success'))
       queryClient.invalidateQueries({ queryKey: ['video-sources'] })
       queryClient.invalidateQueries({ queryKey: ['video-source-status', statusSource?.id] })
+      queryClient.invalidateQueries({ queryKey: ['video-source-status-batch'] })
     },
     onError: (error) => setMessage((error as Error).message),
   })
