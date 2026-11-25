@@ -44,8 +44,6 @@
 
 ### Auth
 
-- `POST /api/v1/auth/init`
-  - 初始化管理员，仅首次有效
 - `POST /api/v1/auth/login`
   - 登录，返回 JWT Token 与当前用户信息
 - `POST /api/v1/auth/change-password`
@@ -140,9 +138,6 @@
 
 前缀：`/api/v1/events`
 
-- `GET /`
-  - 分页查询事件
-  - 支持 `source_id`、`object_type`、`action_type`、`analysis_status`
 - `GET /{id}`
   - 获取事件详情，附带来源、会话和标签信息
 
@@ -179,9 +174,6 @@
   - 获取家庭画像
 - `PUT /`
   - 更新家庭画像
-- `GET /context`
-  - 获取家庭上下文（`home_profile` + `members` + `pets`，含签名头像 URL），
-    与 Prompt 组装使用的一致形状
 - `GET /entities`
   - 获取家庭成员/宠物实体列表
 - `POST /entities/member`
@@ -213,7 +205,7 @@
   - 更新系统配置
   - 包含日报时间、MCP Token 等
 
-## 10. 模型与 Webhook API
+## 10. 模型 API
 
 ### LLM Providers
 
@@ -235,21 +227,6 @@
   - 设为默认问答模型
 - `POST /{id}/test`
   - 执行连通性、视觉和工具调用能力探测，并回写可用能力
-
-### Webhooks
-
-前缀：`/api/v1/webhooks`
-
-- `GET /`
-  - 分页查询 Webhook 配置
-- `POST /`
-  - 创建 Webhook
-- `PUT /{id}`
-  - 更新 Webhook
-- `DELETE /{id}`
-  - 删除 Webhook
-- `POST /{id}/test`
-  - 发送测试推送
 
 ## 11. 媒体播放 API
 
@@ -306,7 +283,6 @@
 - `src/api/v1/endpoints/home_profile.py` -> 家庭画像
 - `src/api/v1/endpoints/system_config.py` -> 系统配置
 - `src/api/v1/endpoints/llm_providers.py` -> 模型提供方
-- `src/api/v1/endpoints/webhooks.py` -> Webhook
 - `src/api/v1/endpoints/onboarding.py` -> 引导流程
 - `src/api/v1/endpoints/media.py` -> 媒体播放
 - `src/mcp/server.py` -> MCP 服务
@@ -318,4 +294,3 @@
 - 媒体接口用于前端播放，和普通业务接口分开
 - 大部分异步动作不直接执行，而是创建 `TaskLog` 和事务性 `OutboxEvent`，并返回 outbox `event_id` 形式的 Celery `task_id`
 - `/health` 由前端 Nginx 反代；`/livez`、`/readyz`、`/metrics` 和 `/health/bootstrap` 是后端直连运维端点，若需从前端入口暴露，必须额外配置反代
-- Webhook 写入只接受规范化的 `event_subscriptions_json`；`event_types_json` 已从应用模型移除。迁移 `20260904_0022` 为不可逆操作，生产执行前须完成线上盘点和已验证备份

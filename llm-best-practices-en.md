@@ -50,7 +50,7 @@ provides the **final configuration**, **why that value**, **alternatives tried a
 
 ```
 Video directory → VideoSource → VideoFile → VideoSession → EventRecord → DailySummary
-                                                    → Chat / MCP / Webhook
+                                                    → Chat / MCP
 ```
 
 The stages that interact with the LLM directly:

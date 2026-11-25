@@ -43,8 +43,8 @@
                      |
              +-------------------+
              | Celery Worker     |
-             | build/analyze/    |
-             | summary/webhook   |
+              | build/analyze/    |
+              | summary           |
              +-------------------+
                      ^
                      |
@@ -81,7 +81,6 @@
 - `src/api/v1/endpoints/dashboard.py`
 - `src/api/v1/endpoints/chat.py`
 - `src/api/v1/endpoints/llm_providers.py`
-- `src/api/v1/endpoints/webhooks.py`
 - `src/api/v1/endpoints/media.py`
 - `src/api/v1/endpoints/home_profile.py`
 - `src/api/v1/endpoints/system_config.py`
@@ -101,11 +100,12 @@
 
 - `application/pipeline/`
   - 定义命令对象和编排器
-  - `PipelineOrchestrator` 用于派发构建、分析、日报、Webhook 等任务
+  - `PipelineOrchestrator` 用于派发构建、分析、日报等任务
 - `application/qa/`
   - 问答用例、检索策略、证据压缩、输出 DTO
-- `application/mcp/`
-  - MCP 调用的服务封装
+- `application/query/`
+  - 共享查询服务 `HomeQueryService` 与 MCP/QA 共用的工具核心 `tool_service.py`
+    （唯一执行分发 `dispatch_tool` 与唯一 schema 表 `build_tool_specs`）
 - `application/prompt/`
   - Prompt 编译与上下文合同对象
 
@@ -132,7 +132,6 @@
 - `dashboard/`：仪表盘统计（`queries` / `presenter` 分离）
 - `provider_selector.py`：视觉模型 / QA 模型选择
 - `video_source_validator.py`：视频目录校验
-- `webhook_payload.py` / `webhook_subscription.py`：Webhook 事件载荷与订阅判断
 
 这是当前项目中最重要的一层，承载了大量真实业务规则。
 
@@ -148,8 +147,6 @@
   - Session 视觉分析
 - `summarizer.py`
   - 家庭日报生成与定时派发
-- `webhook.py`
-  - Webhook 异步发送
 - `task_maintenance.py`
   - 心跳、超时恢复、日志清理
 
@@ -174,7 +171,6 @@
 - `DailySummary`：日报
 - `LLMProvider`：模型服务配置与能力标记
 - `TaskLog`：异步任务日志与状态
-- `WebhookConfig`：Webhook 配置
 - `HomeProfile` / `HomeEntityProfile`：家庭画像
 - `SystemConfig`：系统级配置
 - `AppRuntimeState`：运行时保护状态，如日报派发 guard
@@ -183,7 +179,6 @@
 - `LLMUsageLog`：LLM Token 用量记录
 - `TagDefinition`：标签定义
 - `EventTagRel`：事件与标签多对多关联
-- `VideoSourceRuntimeState`：视频源运行时状态（延迟告警等）
 
 ### 4.7 `src/db/`
 
@@ -244,7 +239,6 @@
 - 日报列表
 - 任务中心
 - LLM Provider 配置
-- Webhook 配置
 - 家庭画像
 - 系统配置
 - Chat 问答
@@ -366,7 +360,6 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 6. 如果 prompt 规模过大，走 `split_serial`：先按对象生成摘要，再生成总述
 7. 将结果裁剪到更适合展示的长度区间
 8. 以 `summary_date` 为唯一键发布日报，并以 `DailySummaryGenerationAttempt` 保留每次尝试
-9. 对每个匹配订阅者写入一个定向 webhook 投递意图（`task_delivery`），事件类型为 `daily_summary_generated`
 
 保护机制：
 
@@ -397,30 +390,13 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 - 可返回引用的事件与 Session
 - QA Provider 在创建/编辑时校验必须支持 tool calling
 
-### 5.5 Webhook 推送
-
-核心代码：
-
-- `src/api/v1/endpoints/webhooks.py`
-- `src/tasks/webhook.py`
-- `src/services/webhook_payload.py`
-- `src/services/webhook_subscription.py`
-
-流程：
-
-1. 用户在后台配置 Webhook 地址、启用状态、订阅事件
-2. 系统在事件触发点构造标准载荷
-3. Celery 任务异步发送 HTTP POST
-4. 订阅匹配逻辑支持标准化的 `event_subscriptions_json`
-5. 已实现事件类型：`daily_summary_generated`（日报生成）、`session_analyzed`（分析完成）
-
-### 5.6 MCP 能力
+### 5.5 MCP 能力
 
 核心代码：
 
 - `src/mcp/server.py`
 - `src/mcp/tools.py`
-- `src/application/mcp/service.py`
+- `src/application/query/tool_service.py`
 
 特点：
 
@@ -484,7 +460,7 @@ DailySummary 1 --- 1 summary_date
 - `backend`
   - 通过 supervisord（见 `supervisord.conf`）托管 5 个进程：
     - `api`：FastAPI + Uvicorn
-    - `worker`：消费 `celery` 队列（扫描、日报、Webhook、维护），concurrency=2
+    - `worker`：消费 `celery` 队列（扫描、日报、维护），concurrency=2
     - `vision-worker`：以 `concurrency=1` 消费 `analysis_hot` / `analysis_full` 队列
     - `beat`：定时派发心跳与日报任务（单实例）
 - `frontend`
@@ -544,7 +520,6 @@ DailySummary 1 --- 1 summary_date
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
 - `ENTITY_IMAGE_ROOT`
 - `SESSION_PLAYBACK_MODE`
-- `WEBHOOK_PRIVATE_NETWORK_ALLOWLIST`（Webhook SSRF 防护的内网放行列表）
 > Session 分析已无切片相关环境变量：`ANALYZER_SEGMENT_SECONDS` /
 > `ANALYZER_LLM_CHUNK_SECONDS` / `ANALYZER_VIDEO_KEYFRAME_*` 均已删除。
 > 分析单位为视频文件（一文件一次 LLM 调用），文件真实时长在入库时由
@@ -570,7 +545,6 @@ DailySummary 1 --- 1 summary_date
 - 日报管理 -> `daily-summaries`
 - 任务中心 -> `tasks/logs`
 - LLM Provider -> `providers`
-- Webhook -> `webhooks`
 - 家庭画像 -> `home-profile`
 - 系统配置 -> `system-config`
 - 问答 -> `chat/ask`
@@ -604,7 +578,6 @@ Session 分析状态（`analysis_status`）主要包括：
 媒体模型遵循以下外键删除策略（迁移 `20260826_0017`）：
 
 - `video_file.source_id` -> `video_source`：`CASCADE`
-- `video_source_runtime_state.source_id` -> `video_source`：`CASCADE`
 - `video_session.source_id` -> `video_source`：`RESTRICT`
 - `event_record.source_id` -> `video_source`：`RESTRICT`（保留事件历史；删除视频源在存在
   残留历史时以业务码 4004 拒绝）
@@ -687,7 +660,7 @@ Session 分析状态（`analysis_status`）主要包括：
 python3 -m pytest tests/unit -q         # 单元测试（数据库用例统一依赖真实 PostgreSQL）
 python3 -m pytest -m postgres           # 集成测试，同样需真实 PostgreSQL（DATABASE_URL）
 python3 -m alembic upgrade head
-python3 -m alembic heads                # 期望 20261028_0028
+python3 -m alembic heads                # 期望 20261125_0030
 ruff check .
 ruff format --check src tests
 ```
@@ -698,7 +671,7 @@ ruff format --check src tests
 - MCP 工具与 MCP HTTP 接口
 - Onboarding HTTP
 - Daily Summary 任务与输出解析
-- 视频源校验、Webhook 订阅、任务派发绑定等
+- 视频源校验、任务派发绑定等
 
 ## 11. 当前架构特点与建议
 

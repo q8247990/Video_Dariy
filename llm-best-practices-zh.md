@@ -42,7 +42,7 @@ video_dairy 是一个离线家庭监控视频分析系统：NAS 里的摄像头�
 
 ```
 视频目录 → VideoSource → VideoFile → VideoSession → EventRecord → DailySummary
-                                                    → Chat / MCP / Webhook
+                                                    → Chat / MCP
 ```
 
 与 LLM 直接相关的链路：

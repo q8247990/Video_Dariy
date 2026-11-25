@@ -18,7 +18,7 @@
 - **AI-powered event recognition** — Leverages local or cloud multimodal LLMs to identify scenes like "cat jumped on the table", "delivery person arrived", or "kid came home from school".
 - **Daily family digest** — Automatically generates a daily report summarizing all events, highlighting key subjects and items of concern.
 - **Natural language Q&A** — Ask questions like "Did anyone linger at the front door for more than 5 minutes last night?" and get answers backed by event data.
-- **Webhook / MCP integration** — Connect to WeChat bots, Home Assistant, Claude Desktop, and other external systems.
+- **MCP integration** — Connect to Claude Desktop and other external systems with structured querying and Q&A.
 - **Web admin console** — Manage video sources, event playback, daily reports, family profiles, and model configuration — all through a visual interface.
 
 ## Quick Start
@@ -181,13 +181,6 @@ by the system config keys `media_manifest_ttl_seconds` / `media_segment_ttl_seco
 `media_entity_image_ttl_seconds` (default 1800 seconds each); after expiry the URL is invalid
 and must be re-acquired. Cross-session access is rejected by the scope guard.
 
-### Webhook Outbound Security (SSRF Protection)
-
-Outbound webhook URLs reject localhost / private ranges / `169.254.169.254` / URLs carrying
-credentials, and are re-resolved at delivery time to guard against DNS rebinding; redirects
-are not followed. Use `WEBHOOK_PRIVATE_NETWORK_ALLOWLIST` to explicitly allowlist specific
-intranet addresses. Every delivery outcome is recorded in `WebhookDeliveryLog`.
-
 ### Home Timezone and Migration Backup
 
 The `home_timezone` system-config key uses an IANA timezone (default `Asia/Shanghai`,
@@ -259,8 +252,8 @@ retained for provenance. Playback reports per-file `available` / `unavailable_re
 manifests include only available segments and merged video skips missing segments.
 
 Deleting a video source applies this history-retention policy (FK rules from migration
-`20260826_0017`): `video_file` CASCADE, `video_source_runtime_state` CASCADE,
-`video_session` RESTRICT, and `event_record.source_id` RESTRICT (retained event history
+`20260826_0017`): `video_file` CASCADE, `video_session` RESTRICT, and
+`event_record.source_id` RESTRICT (retained event history
 blocks deletion with business code 4004); `event_record.session_id`,
 `video_session_file_rel`, `event_tag_rel.event_id`, and `session_analysis_checkpoint.session_id`
 CASCADE.
@@ -293,7 +286,7 @@ redirecting to the login page.
 
 ```text
 Video Directory → VideoSource → VideoFile → VideoSession → EventRecord → DailySummary
-                                                         → Chat / MCP / Webhook
+                                                         → Chat / MCP
 ```
 
 1. `heartbeat` dispatches a hot scan for each active video source every 60 seconds
@@ -301,7 +294,7 @@ Video Directory → VideoSource → VideoFile → VideoSession → EventRecord �
 3. Consecutive clips are merged into `video_session` based on time gap
 4. Sealed sessions are dispatched for AI analysis, producing `event_record`
 5. `daily_summary` is generated on schedule or manually
-6. Frontend, Q&A, MCP, and Webhook capabilities are built on top of the structured results
+6. Frontend, Q&A, and MCP capabilities are built on top of the structured results
 
 ### Directory Structure
 
@@ -356,7 +349,6 @@ Python version: 3.10
 | POST | `/api/v1/tasks/summarize` | Manual daily report generation |
 | POST | `/api/v1/chat/ask` | Natural language Q&A |
 | GET | `/api/v1/daily-summaries` | Daily report list |
-| GET | `/api/v1/events` | Event list |
 | POST | `/mcp` | MCP JSON-RPC endpoint |
 
 ### Common Commands
@@ -371,7 +363,7 @@ python3 -m pytest -m postgres
 
 # Migration checks
 python3 -m alembic upgrade head
-python3 -m alembic heads   # expect 20260928_0027
+python3 -m alembic heads   # expect 20261125_0030
 
 # Code checks
 ruff check .

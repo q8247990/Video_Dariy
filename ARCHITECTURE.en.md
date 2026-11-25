@@ -43,8 +43,8 @@ The project is not a real-time stream processing system. It is an offline pipeli
                      |
              +-------------------+
              | Celery Worker     |
-             | build/analyze/    |
-             | summary/webhook   |
+              | build/analyze/    |
+              | summary           |
              +-------------------+
                      ^
                      |
@@ -80,7 +80,6 @@ Key files:
 - `src/api/v1/endpoints/daily_summaries.py`
 - `src/api/v1/endpoints/chat.py`
 - `src/api/v1/endpoints/llm_providers.py`
-- `src/api/v1/endpoints/webhooks.py`
 - `src/api/v1/endpoints/media.py`
 - `src/api/v1/endpoints/home_profile.py`
 - `src/api/v1/endpoints/system_config.py`
@@ -100,11 +99,12 @@ Sub-modules:
 
 - `application/pipeline/`
   - Defines command objects and orchestrators
-  - `PipelineOrchestrator` dispatches build, analysis, daily report, and webhook tasks
+  - `PipelineOrchestrator` dispatches build, analysis, and daily report tasks
 - `application/qa/`
   - Q&A use cases, retrieval strategies, evidence compression, output DTOs
-- `application/mcp/`
-  - Service wrappers for MCP tool invocations
+- `application/query/`
+  - Shared `HomeQueryService` plus the MCP/QA shared tool core `tool_service.py`
+    (single dispatch `dispatch_tool`, single schema table `build_tool_specs`)
 - `application/prompt/`
   - Prompt compilation and context contract objects
 
@@ -129,7 +129,6 @@ Key services:
 - `dashboard/`: Dashboard statistics (`queries` / `presenter` split)
 - `provider_selector.py`: Vision model / QA model selection
 - `video_source_validator.py`: Video directory validation
-- `webhook_payload.py` / `webhook_subscription.py`: Webhook event payloads and subscription matching
 
 This is the most important layer in the current project, housing the majority of real business rules.
 
@@ -145,8 +144,6 @@ Key tasks:
   - Session visual analysis
 - `summarizer.py`
   - Daily family report generation and scheduled dispatch
-- `webhook.py`
-  - Async webhook delivery
 - `task_maintenance.py`
   - Heartbeat, timeout recovery, log cleanup
 
@@ -171,7 +168,6 @@ Core entities:
 - `DailySummary`: Daily report
 - `LLMProvider`: Model service configuration and capability flags
 - `TaskLog`: Async task log and status
-- `WebhookConfig`: Webhook configuration
 - `HomeProfile` / `HomeEntityProfile`: Family profile
 - `SystemConfig`: System-level configuration
 - `AppRuntimeState`: Runtime protection state, e.g., daily report dispatch guard
@@ -239,7 +235,6 @@ Main pages:
 - Daily report list
 - Task center
 - LLM Provider configuration
-- Webhook configuration
 - Family profile
 - System configuration
 - Chat Q&A
@@ -334,7 +329,6 @@ Workflow:
 6. If the prompt size is large, `split_serial` mode is used: summaries are first generated per subject, then an overall summary is produced
 7. Results are trimmed to a display-friendly length range
 8. The report is published by `summary_date`, while `DailySummaryGenerationAttempt` retains every attempt
-9. One targeted webhook outbox event is created per matching subscriber for `daily_summary_generated`
 
 Protection mechanisms:
 
@@ -365,30 +359,13 @@ Characteristics:
 - Can return referenced events and sessions
 - QA Providers are validated to support tool calling on create/edit
 
-### 5.5 Webhook Push
-
-Core code:
-
-- `src/api/v1/endpoints/webhooks.py`
-- `src/tasks/webhook.py`
-- `src/services/webhook_payload.py`
-- `src/services/webhook_subscription.py`
-
-Workflow:
-
-1. Users configure webhook URLs, enable status, and subscribed events in the admin console
-2. The system constructs standardized payloads at event trigger points
-3. Celery tasks deliver HTTP POST requests asynchronously
-4. Subscription matching logic supports standardized `event_subscriptions_json`
-5. Implemented event types: `daily_summary_generated` (daily summary), `session_analyzed` (analysis complete)
-
-### 5.6 MCP Capabilities
+### 5.5 MCP Capabilities
 
 Core code:
 
 - `src/mcp/server.py`
 - `src/mcp/tools.py`
-- `src/application/mcp/service.py`
+- `src/application/query/tool_service.py`
 
 Characteristics:
 
@@ -447,21 +424,32 @@ Model descriptions:
 
 ### 7.1 Docker Compose Services
 
-`docker-compose.yml` defines the following services (4-container topology):
+`docker-compose.yml` defines the following services (5-container topology; `sampler` lives under
+compose profile `sampler`):
 
 - `postgres`
   - PostgreSQL 17
 - `redis`
   - Redis, serving as Celery broker and result backend
 - `backend`
-  - Hosts five processes via supervisord (see `supervisord.conf`):
+  - Hosts four processes via supervisord (see `supervisord.conf`):
     - `api`: FastAPI + Uvicorn
-    - `worker`: consumes the `celery` queue (scan, daily report, webhook, maintenance), concurrency=2
+    - `worker`: consumes the `celery` queue (scan, daily report, maintenance), concurrency=2
     - `vision-worker`: consumes `analysis_hot` / `analysis_full` with `concurrency=1`
     - `beat`: scheduled dispatch of heartbeat and daily report tasks (single instance)
-    - `outbox-publisher`: transactional outbox publisher
 - `frontend`
   - Nginx hosting frontend static assets and proxying backend APIs
+- `sampler` (compose profile `sampler`, enabled for image-input mode)
+  - Process-external frame-sampling service: standalone FastAPI container that only decodes
+    with ffmpeg and encodes JPEG; no ONNX / cv2 / numpy inference
+  - `GET /healthz` returns `{status, version}` (always 200); `POST /sample` samples frames from
+    whitelisted videos and the response carries only base64 JPEG frames (`frames`) plus `elapsed_ms`
+  - The video root is mounted read-only and `SAMPLER_ALLOWED_ROOTS` restricts readable paths;
+    no Postgres / Redis connections
+  - Candidate windows come from ffmpeg scene detection and only drive the internal `event`
+    selection mode; they never enter the HTTP response. The ONNX person detector has been
+    removed (no consumers)
+  - Shipped in `docker-compose.yml`; enable with `docker compose --profile sampler up -d`
 
 ### 7.2 Container Startup Notes
 
@@ -511,7 +499,6 @@ Key environment variables:
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
 - `ENTITY_IMAGE_ROOT`
 - `SESSION_PLAYBACK_MODE`
-- `WEBHOOK_PRIVATE_NETWORK_ALLOWLIST` (Webhook SSRF-protection intranet allowlist)
 
 > Session analysis has no chunk/slice env vars anymore: `ANALYZER_SEGMENT_SECONDS` /
 > `ANALYZER_LLM_CHUNK_SECONDS` / `ANALYZER_VIDEO_KEYFRAME_*` were removed. The unit is the
@@ -539,7 +526,6 @@ Development and deployment toolchain conventions:
 - Daily report management → `daily-summaries`
 - Task center → `tasks/logs`
 - LLM Provider → `providers`
-- Webhook → `webhooks`
 - Family profile → `home-profile`
 - System configuration → `system-config`
 - Q&A → `chat/ask`
@@ -576,7 +562,6 @@ normalised to `open` by migration `20260928_0027`). The same migration adds DB C
 The media models follow these FK deletion rules (migration `20260826_0017`):
 
 - `video_file.source_id` -> `video_source`: `CASCADE`
-- `video_source_runtime_state.source_id` -> `video_source`: `CASCADE`
 - `video_session.source_id` -> `video_source`: `RESTRICT`
 - `event_record.source_id` -> `video_source`: `RESTRICT` (event history is retained; deleting
   a video source while retained history exists is rejected with business code 4004)
@@ -654,7 +639,7 @@ Common commands:
 python3 -m pytest tests/unit -q         # unit tests (DB cases use real PostgreSQL)
 python3 -m pytest -m postgres           # integration tests; also require real PostgreSQL (DATABASE_URL)
 python3 -m alembic upgrade head
-python3 -m alembic heads                # expect 20260928_0027
+python3 -m alembic heads                # expect 20261125_0030
 ruff check .
 ruff format --check src tests
 ```
@@ -665,7 +650,7 @@ Existing test coverage includes:
 - MCP tools and MCP HTTP interface
 - Onboarding HTTP
 - Daily summary tasks and output parsing
-- Video source validation, webhook subscription, task dispatch binding, etc.
+- Video source validation, task dispatch binding, etc.
 
 ## 11. Current Architecture Characteristics and Recommendations
 

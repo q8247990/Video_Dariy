@@ -18,7 +18,7 @@
 - **AI 识别关键事件** — 调用本地或云端多模态大模型，识别"猫跳上桌子"、"快递员来访"、"孩子放学回家"等场景
 - **每日家庭日报** — 每天自动生成一份日报，汇总当天所有事件，提炼重点对象和关注事项
 - **自然语言问答** — 直接问"昨天晚上门口有没有人停留超过 5 分钟？"，系统检索事件并回答
-- **Webhook / MCP 对外能力** — 接入微信 Bot、Home Assistant、Claude Desktop 等外部系统
+- **MCP 对外能力** — 接入 Claude Desktop 等外部系统，提供结构化查询与问答
 - **Web 管理后台** — 视频源、事件回放、日报、家庭画像、模型配置，全部可视化管理
 
 ## 快速开始
@@ -260,12 +260,6 @@ python3 -c "from cryptography.fernet import Fernet; print('v1:' + Fernet.generat
 `media_manifest_ttl_seconds` / `media_segment_ttl_seconds` / `media_entity_image_ttl_seconds`
 控制（默认均 1800 秒），到期后 URL 失效，必须重新获取签名地址。跨 Session 的资源会被作用域守卫拒绝。
 
-### Webhook 出站安全（SSRF 防护）
-
-出站 Webhook URL 会拒绝 localhost / 私有网段 / `169.254.169.254` / 携带凭据的目标，并在
-投递前重新解析以抵御 DNS 重绑定；默认不跟随重定向。可用 `WEBHOOK_PRIVATE_NETWORK_ALLOWLIST`
-显式放行特定内网地址。每次投递结果都会写入 `WebhookDeliveryLog`。
-
 ### 家庭时区与迁移备份
 
 `home_timezone` 系统配置项使用 IANA 时区（默认 `Asia/Shanghai`，经 ZoneInfo 校验）。所有
@@ -329,9 +323,8 @@ session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
 按文件返回 `available` / `unavailable_reason` / `missing_at` 及 Session 级
 `availability`（available / partial / unavailable），HLS 清单只包含可用分片，合并视频会跳过缺失分片。
 
-删除视频源时，历史保留策略如下（迁移 `20260826_0017` 的外键规则）：`video_file` 级联删除、
-`video_source_runtime_state` 级联删除、`video_session` 与 `event_record.source_id` 为
-`RESTRICT`（保留事件历史，存在残留历史时删除被阻塞并以业务码 4004 拒绝）；`event_record.session_id`、
+删除视频源时，历史保留策略如下（迁移 `20260826_0017` 的外键规则）：`video_file` 级联删除、`video_session` 与
+`event_record.source_id` 为 `RESTRICT`（保留事件历史，存在残留历史时删除被阻塞并以业务码 4004 拒绝）；`event_record.session_id`、
 `video_session_file_rel`、`event_tag_rel.event_id`、`session_analysis_checkpoint.session_id`
 级联删除。
 
@@ -362,7 +355,7 @@ session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
 
 ```text
 视频目录 → VideoSource → VideoFile → VideoSession → EventRecord → DailySummary
-                                                  → Chat / MCP / Webhook
+                                                  → Chat / MCP
 ```
 
 1. `heartbeat` 每 60 秒为启用中的视频源派发热扫描
@@ -370,7 +363,7 @@ session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
 3. 连续片段按时间间隔合并为 `video_session`
 4. 封口后的 Session 派发 AI 分析，生成 `event_record`
 5. 定时或手动生成 `daily_summary`
-6. 前端、问答、MCP、Webhook 基于结构化结果提供能力
+6. 前端、问答、MCP 基于结构化结果提供能力
 
 ### 目录结构
 
@@ -418,12 +411,10 @@ Python 版本：3.10
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/v1/auth/login` | 登录 |
-| POST | `/api/v1/auth/init` | 初始化管理员 |
 | GET | `/api/v1/dashboard/overview` | 仪表盘统计 |
 | GET | `/api/v1/video-sources` | 视频源列表 |
 | POST | `/api/v1/video-sources` | 创建视频源 |
 | GET | `/api/v1/sessions` | Session 列表 |
-| GET | `/api/v1/events` | 事件列表 |
 | GET | `/api/v1/events/{id}` | 事件详情 |
 | GET | `/api/v1/daily-summaries` | 日报列表 |
 | GET | `/api/v1/daily-summaries/{date}` | 指定日期日报 |
@@ -436,7 +427,6 @@ Python 版本：3.10
 | POST | `/api/v1/tasks/summarize` | 手动生成日报 |
 | GET | `/api/v1/tasks/logs` | 任务日志列表 |
 | GET | `/api/v1/home-profile` | 家庭画像 |
-| GET | `/api/v1/webhooks` | Webhook 配置列表 |
 | GET | `/api/v1/system-config` | 系统配置 |
 | GET | `/api/v1/onboarding/status` | 引导流程状态 |
 | GET | `/api/v1/media/sessions/{session_id}/playback` | Session 视频回放 (HLS) |
@@ -454,7 +444,7 @@ python3 -m pytest -m postgres
 
 # 迁移检查
 python3 -m alembic upgrade head
-python3 -m alembic heads   # 期望 20261028_0028
+python3 -m alembic heads   # 期望 20261125_0030
 
 # 代码检查
 ruff check .
