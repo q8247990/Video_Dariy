@@ -238,3 +238,135 @@ def test_event_detail_returns_4002_when_missing(client: TestClient, pg_db: Sessi
     payload = client.get("/api/v1/events/999999").json()
     assert payload["code"] == 4002
     assert payload["data"] is None
+
+
+def test_event_detail_payload_field_set(client: TestClient, pg_db: Session) -> None:
+    source = _seed_source(pg_db, "src-fieldset")
+    session = _seed_session(pg_db, source, start=datetime(2026, 3, 10, 8, 0, 0))
+    _seed_event(pg_db, source, session, start=datetime(2026, 3, 10, 8, 2, 0))
+    pg_db.commit()
+
+    events_list = client.get(f"/api/v1/sessions/{session.id}/events").json()["data"]
+    assert len(events_list) == 1
+    event_id = events_list[0]["id"]
+
+    response = client.get(f"/api/v1/events/{event_id}")
+    assert response.status_code == 200
+    detail = response.json()["data"]
+
+    assert set(detail.keys()) == {
+        # EventRecord columns
+        "id",
+        "source_id",
+        "session_id",
+        "event_start_time",
+        "event_end_time",
+        "object_type",
+        "action_type",
+        "description",
+        "confidence_score",
+        "event_type",
+        "title",
+        "summary",
+        "detail",
+        "offset_start_sec",
+        "offset_end_sec",
+        "related_entities_json",
+        "observed_actions_json",
+        "interpreted_state_json",
+        "focus_matches_json",
+        "raw_result",
+        "created_at",
+        "updated_at",
+        # session projection
+        "session_start_time",
+        "session_total_duration_seconds",
+        "session_analysis_status",
+        # source projection
+        "source_name",
+        "camera_name",
+        "location_name",
+        # tags
+        "tags",
+    }
+    assert detail["source_name"] == "src-fieldset"
+    assert detail["session_analysis_status"] == SessionAnalysisStatus.SUCCESS
+
+
+def test_event_detail_tags_payload_field_set_and_id_ordering(
+    client: TestClient, pg_db: Session
+) -> None:
+    source = _seed_source(pg_db, "src-tags")
+    session = _seed_session(pg_db, source, start=datetime(2026, 3, 10, 8, 0, 0))
+    event = _seed_event(pg_db, source, session, start=datetime(2026, 3, 10, 8, 2, 0))
+    first_tag = TagDefinition(
+        tag_name="门口停留", tag_type="custom", description="人员停留", enabled=True
+    )
+    second_tag = TagDefinition(tag_name="白天", tag_type="builtin", enabled=True)
+    pg_db.add_all([first_tag, second_tag])
+    pg_db.flush()
+    pg_db.add_all(
+        [
+            EventTagRel(event_id=event.id, tag_id=first_tag.id),
+            EventTagRel(event_id=event.id, tag_id=second_tag.id),
+        ]
+    )
+    pg_db.commit()
+
+    response = client.get(f"/api/v1/events/{event.id}")
+
+    assert response.status_code == 200
+    tags = response.json()["data"]["tags"]
+    assert [t["id"] for t in tags] == [first_tag.id, second_tag.id]
+    for tag in tags:
+        assert set(tag.keys()) == {"id", "tag_name", "tag_type", "description", "enabled"}
+    assert tags[0] == {
+        "id": first_tag.id,
+        "tag_name": "门口停留",
+        "tag_type": "custom",
+        "description": "人员停留",
+        "enabled": True,
+    }
+    assert tags[1]["tag_type"] == "builtin"
+    assert tags[1]["description"] is None
+
+
+def test_session_events_list_item_field_set(client: TestClient, pg_db: Session) -> None:
+    source = _seed_source(pg_db, "src-list-fields")
+    session = _seed_session(pg_db, source, start=datetime(2026, 3, 10, 8, 0, 0))
+    _seed_event(pg_db, source, session, start=datetime(2026, 3, 10, 8, 1, 0))
+    pg_db.commit()
+
+    response = client.get(f"/api/v1/sessions/{session.id}/events")
+
+    assert response.status_code == 200
+    items = response.json()["data"]
+    assert len(items) == 1
+    assert set(items[0].keys()) == {
+        "id",
+        "source_id",
+        "session_id",
+        "event_start_time",
+        "event_end_time",
+        "object_type",
+        "action_type",
+        "description",
+        "confidence_score",
+        "event_type",
+        "title",
+        "summary",
+        "detail",
+        "offset_start_sec",
+        "offset_end_sec",
+        "related_entities_json",
+        "observed_actions_json",
+        "interpreted_state_json",
+        "focus_matches_json",
+        "raw_result",
+        "created_at",
+        "updated_at",
+        "session_start_time",
+        "session_total_duration_seconds",
+        "session_analysis_status",
+        "tags",
+    }

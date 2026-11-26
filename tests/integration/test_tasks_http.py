@@ -31,7 +31,7 @@ dispatcher recorded command shape) rather than the fake's private state.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterator
 
 import pytest
@@ -48,6 +48,7 @@ from src.application.bootstrap import bootstrap_for_tests
 from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.application.pipeline.commands import (
     AnalyzeSessionCommand,
+    GenerateDailySummaryCommand,
     SessionBuildCommand,
 )
 from src.application.ports.task_control import TaskControlPort
@@ -176,6 +177,7 @@ def _make_task_log(
     status: TaskStatus,
     queue_task_id: str | None = None,
     detail_json: dict | None = None,
+    created_at: datetime | None = None,
 ) -> TaskLog:
     log = TaskLog(
         task_type=task_type,
@@ -184,6 +186,8 @@ def _make_task_log(
         queue_task_id=queue_task_id,
         detail_json=detail_json,
     )
+    if created_at is not None:
+        log.created_at = created_at
     pg_db.add(log)
     pg_db.commit()
     pg_db.refresh(log)
@@ -754,3 +758,212 @@ def test_task_logs_rejects_out_of_range_pagination(client: TestClient) -> None:
 
     assert oversized.status_code == 422
     assert underflow.status_code == 422
+
+
+# ===========================================================================
+# GET /api/v1/tasks/logs — list / pagination shape
+# ===========================================================================
+
+#: The shared PG database may hold task_log rows from other tests, so the
+#: list tests below isolate their rows via a task_type sentinel instead of
+#: relying on empty-table or autoincrement-id assumptions.
+SENTINEL_TASK_TYPE = "sentinel_tasks_http_list"
+SENTINEL_ALT_TASK_TYPE = "sentinel_tasks_http_alt"
+
+
+def test_list_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
+    response = anonymous_client.get("/api/v1/tasks/logs")
+
+    assert response.status_code == 401
+
+
+def test_list_returns_paginated_envelope_newest_first(client: TestClient, pg_db: Session) -> None:
+    """Envelope shape: code/data.list/data.pagination, items newest-first."""
+    oldest = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_TASK_TYPE,
+        target_id=1,
+        status=TaskStatus.SUCCESS,
+        created_at=datetime(2026, 3, 16, 10, 0, tzinfo=timezone.utc),
+    )
+    middle = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_TASK_TYPE,
+        target_id=2,
+        status=TaskStatus.FAILED,
+        queue_task_id="queue-mid",
+        created_at=datetime(2026, 3, 16, 11, 0, tzinfo=timezone.utc),
+    )
+    newest = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_TASK_TYPE,
+        target_id=None,
+        status=TaskStatus.RUNNING,
+        created_at=datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc),
+    )
+
+    response = client.get("/api/v1/tasks/logs", params={"task_type": SENTINEL_TASK_TYPE})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert body["data"]["pagination"] == {"page": 1, "page_size": 20, "total": 3}
+    items = body["data"]["list"]
+    assert [item["id"] for item in items] == [newest.id, middle.id, oldest.id]
+    first = items[0]
+    assert first["task_type"] == SENTINEL_TASK_TYPE
+    assert first["status"] == TaskStatus.RUNNING.value
+    assert first["task_target_id"] is None
+    assert first["queue_task_id"] is None
+    assert first["cancel_requested"] is False
+    assert first["retry_count"] == 0
+    assert "created_at" in first and "updated_at" in first
+
+
+def test_list_filters_by_task_type_and_status(client: TestClient, pg_db: Session) -> None:
+    type_success = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_TASK_TYPE,
+        target_id=1,
+        status=TaskStatus.SUCCESS,
+        created_at=datetime(2026, 3, 16, 10, 0, tzinfo=timezone.utc),
+    )
+    type_failed = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_TASK_TYPE,
+        target_id=2,
+        status=TaskStatus.FAILED,
+        created_at=datetime(2026, 3, 16, 11, 0, tzinfo=timezone.utc),
+    )
+    alt_failed = _make_task_log(
+        pg_db,
+        task_type=SENTINEL_ALT_TASK_TYPE,
+        target_id=3,
+        status=TaskStatus.FAILED,
+        created_at=datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc),
+    )
+
+    by_type = client.get("/api/v1/tasks/logs", params={"task_type": SENTINEL_TASK_TYPE})
+    by_type_and_status = client.get(
+        "/api/v1/tasks/logs",
+        params={"task_type": SENTINEL_TASK_TYPE, "status": "failed"},
+    )
+    by_status = client.get("/api/v1/tasks/logs", params={"status": "failed"})
+
+    assert by_type.status_code == 200
+    assert [item["id"] for item in by_type.json()["data"]["list"]] == [
+        type_failed.id,
+        type_success.id,
+    ]
+    assert by_type_and_status.status_code == 200
+    assert [item["id"] for item in by_type_and_status.json()["data"]["list"]] == [type_failed.id]
+    # A status-only filter cannot be exact-matched against the shared DB
+    # (other rows may also be failed), so assert the guarantee the port
+    # actually offers: only failed rows come back, including both sentinels.
+    assert by_status.status_code == 200
+    status_items = by_status.json()["data"]["list"]
+    returned_ids = {item["id"] for item in status_items}
+    assert {type_failed.id, alt_failed.id} <= returned_ids
+    assert all(item["status"] == "failed" for item in status_items)
+
+
+def test_list_paginates_beyond_first_page(client: TestClient, pg_db: Session) -> None:
+    for i in range(3):
+        _make_task_log(
+            pg_db,
+            task_type=SENTINEL_TASK_TYPE,
+            target_id=i,
+            status=TaskStatus.SUCCESS,
+            created_at=datetime(2026, 3, 16, 10, i, tzinfo=timezone.utc),
+        )
+
+    response = client.get(
+        "/api/v1/tasks/logs",
+        params={"page": 2, "page_size": 2, "task_type": SENTINEL_TASK_TYPE},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"]["pagination"] == {"page": 2, "page_size": 2, "total": 3}
+    assert len(body["data"]["list"]) == 1
+
+
+# ===========================================================================
+# POST /api/v1/tasks/summarize
+# ===========================================================================
+
+
+def test_summarize_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
+    response = anonymous_client.post("/api/v1/tasks/summarize")
+
+    assert response.status_code == 401
+
+
+def test_summarize_dispatches_command_with_target_date(
+    client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
+) -> None:
+    del pg_db
+    response = client.post("/api/v1/tasks/summarize", params={"target_date": "2026-03-15"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert body["data"]["task_id"] == "fake-task-1"
+    assert fake_dispatcher.dispatched_daily_summary == [
+        GenerateDailySummaryCommand(target_date_str="2026-03-15")
+    ]
+
+
+def test_summarize_defaults_to_none_target_date(
+    client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
+) -> None:
+    del pg_db
+    response = client.post("/api/v1/tasks/summarize")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert body["data"]["task_id"] == "fake-task-1"
+    assert fake_dispatcher.dispatched_daily_summary == [
+        GenerateDailySummaryCommand(target_date_str=None)
+    ]
+
+
+# ===========================================================================
+# DELETE /api/v1/tasks/logs/{id} — PENDING guard
+# ===========================================================================
+
+
+def test_delete_pending_task_returns_409(client: TestClient, pg_db: Session) -> None:
+    """PENDING is as protected as RUNNING: refuse with 4004, keep the row."""
+    log = _make_task_log(
+        pg_db,
+        task_type=TaskType.SESSION_BUILD,
+        target_id=1,
+        status=TaskStatus.PENDING,
+    )
+
+    response = client.delete(f"/api/v1/tasks/logs/{log.id}")
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == 4004
+    assert pg_db.query(TaskLog).filter(TaskLog.id == log.id).one_or_none() is not None
+
+
+def test_retry_success_task_returns_409(client: TestClient, pg_db: Session) -> None:
+    """SUCCESS is a terminal, non-retryable status: 4004, nothing dispatched."""
+    log = _make_task_log(
+        pg_db,
+        task_type=TaskType.SESSION_BUILD,
+        target_id=1,
+        status=TaskStatus.SUCCESS,
+        detail_json={"scan_mode": "hot"},
+    )
+
+    response = client.post(f"/api/v1/tasks/logs/{log.id}/retry")
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == 4004
+    assert "failed/timeout/cancelled" in body["message"]

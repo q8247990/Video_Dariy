@@ -289,3 +289,135 @@ def test_session_hls_manifest_requires_signed_token(
     good_token = playback.json()["data"]["hls_url"].split("token=", 1)[1]
     tampered = client.get(f"/api/v1/media/sessions/{session_id}/hls/index.m3u8?token={good_token}x")
     assert tampered.status_code == 403
+
+
+def test_unknown_playback_mode_falls_back_to_merged_stream(
+    client: TestClient,
+    pg_db: Session,
+    media_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (media_workspace / "0800.mp4").touch()
+    (media_workspace / "0801.mp4").touch()
+    session_id, _, _ = _seed_two_segment_session(pg_db, media_workspace)
+    monkeypatch.setattr(settings, "SESSION_PLAYBACK_MODE", "unknown-mode")
+
+    response = client.get(f"/api/v1/media/sessions/{session_id}/playback")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["playback_mode"] == "merged_stream"
+    assert data["playback_url"].startswith(f"/media/sessions/{session_id}/stream?token=")
+    assert data["hls_url"].startswith(f"/media/sessions/{session_id}/hls/index.m3u8?token=")
+
+
+def test_hls_index_only_mode_returns_hls_url_as_playback_url(
+    client: TestClient,
+    pg_db: Session,
+    media_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (media_workspace / "0800.mp4").touch()
+    (media_workspace / "0801.mp4").touch()
+    session_id, file_a_id, file_b_id = _seed_two_segment_session(pg_db, media_workspace)
+    monkeypatch.setattr(settings, "SESSION_PLAYBACK_MODE", "hls_index_only")
+
+    response = client.get(f"/api/v1/media/sessions/{session_id}/playback")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    hls_url = data["hls_url"]
+    assert data["playback_mode"] == "hls_index_only"
+    assert hls_url.startswith(f"/media/sessions/{session_id}/hls/index.m3u8?token=")
+    assert data["playback_url"] == hls_url
+
+    manifest = client.get(f"/api/v1{hls_url}")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"] == "application/vnd.apple.mpegurl"
+    assert manifest.headers["cache-control"] == "no-store"
+    assert manifest.text.startswith("#EXTM3U\n")
+    assert manifest.text.endswith("#EXT-X-ENDLIST\n")
+    assert "#EXT-X-TARGETDURATION:60" in manifest.text
+    assert manifest.text.count("#EXTINF:60.0,") == 2
+    assert f"/api/v1/media/files/{file_a_id}/stream?token=" in manifest.text
+    assert f"/api/v1/media/files/{file_b_id}/stream?token=" in manifest.text
+
+
+def test_session_merged_stream_serves_range_and_full_body(
+    client: TestClient,
+    pg_db: Session,
+    media_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = b"0123456789"
+    (media_workspace / "0800.mp4").write_bytes(payload)
+    session_id, _, _ = _seed_two_segment_session(pg_db, media_workspace)
+    monkeypatch.setattr(settings, "SESSION_PLAYBACK_MODE", "merged_stream")
+
+    def _unexpected_ffmpeg(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("single available file must not invoke ffmpeg")
+
+    monkeypatch.setattr("src.services.session_video.run_ffmpeg_concat_to_file", _unexpected_ffmpeg)
+    playback = client.get(f"/api/v1/media/sessions/{session_id}/playback")
+    assert playback.status_code == 200
+    stream_url = playback.json()["data"]["playback_url"]
+
+    ranged = client.get(f"/api/v1{stream_url}", headers={"Range": "bytes=2-5"})
+    unsatisfiable = client.get(f"/api/v1{stream_url}", headers={"Range": "bytes=10-11"})
+    full = client.get(f"/api/v1{stream_url}")
+
+    assert ranged.status_code == 206
+    assert ranged.content == b"2345"
+    assert ranged.headers["content-range"] == "bytes 2-5/10"
+    assert ranged.headers["accept-ranges"] == "bytes"
+    assert ranged.headers["content-length"] == "4"
+    assert ranged.headers["content-type"] == "video/mp4"
+    assert ranged.headers["cache-control"] == "no-store"
+    assert unsatisfiable.status_code == 416
+    assert unsatisfiable.headers["content-range"] == "bytes */10"
+    assert full.status_code == 200
+    assert full.content == payload
+    assert full.headers["content-type"] == "video/mp4"
+    assert full.headers["cache-control"] == "no-store"
+
+
+def test_session_playback_reports_unavailable_when_all_segments_missing(
+    client: TestClient,
+    pg_db: Session,
+    media_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_id, file_a_id, file_b_id = _seed_two_segment_session(pg_db, media_workspace)
+    monkeypatch.setattr(settings, "SESSION_PLAYBACK_MODE", "merged_stream")
+
+    response = client.get(f"/api/v1/media/sessions/{session_id}/playback")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["availability"] == "unavailable"
+    assert data["playback_mode"] == "merged_stream"
+    assert data["playback_url"].startswith(f"/media/sessions/{session_id}/stream?token=")
+    assert data["hls_url"].startswith(f"/media/sessions/{session_id}/hls/index.m3u8?token=")
+    assert len(data["files"]) == 2
+    for file_data in data["files"]:
+        assert file_data["available"] is False
+        assert file_data["stream_url"] is None
+        assert file_data["unavailable_reason"] == "physical_file_unavailable"
+        assert file_data["missing_at"]
+    for file_id in (file_a_id, file_b_id):
+        video_file = pg_db.get(VideoFile, file_id)
+        assert video_file is not None
+        assert video_file.file_missing is True
+        assert video_file.missing_at is not None
+
+    monkeypatch.setattr(settings, "SESSION_PLAYBACK_MODE", "direct_file")
+    direct = client.get(f"/api/v1/media/sessions/{session_id}/playback")
+    assert direct.status_code == 200
+    assert direct.json()["data"]["playback_mode"] == "direct_file"
+    assert direct.json()["data"]["playback_url"] is None
+
+    manifest = client.get(f"/api/v1{data['hls_url']}")
+    merged = client.get(f"/api/v1{data['playback_url']}")
+    assert manifest.status_code == 400
+    assert "no available video files" in manifest.json()["detail"]
+    assert merged.status_code == 404

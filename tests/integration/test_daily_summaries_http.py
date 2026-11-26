@@ -27,7 +27,7 @@ explicit per-endpoint-file layout.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -48,6 +48,7 @@ from src.models.daily_summary import DailySummary
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.services.dispatch.claim import create_pending_task_log
 
 
 def test_generate_all_daily_summaries_route_hits_post_handler(
@@ -321,3 +322,141 @@ def test_generate_all_daily_summaries_returns_401_when_unauthenticated(
     response = anonymous_client.post("/api/v1/daily-summaries/generate-all")
 
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/daily-summaries (list)
+# ---------------------------------------------------------------------------
+
+
+def _seed_summary(pg_db: Session, *, day: datetime, title: str) -> DailySummary:
+    summary = DailySummary(
+        summary_date=day.date(),
+        summary_title=title,
+        overall_summary=f"{title} 正文。",
+        event_count=1,
+        generated_at=day,
+    )
+    pg_db.add(summary)
+    pg_db.commit()
+    return summary
+
+
+def test_daily_summaries_list_returns_desc_order_and_pagination_envelope(
+    client_with_fake_dispatcher: TestClient, pg_db: Session
+) -> None:
+    older = _seed_summary(pg_db, day=datetime(2026, 3, 10), title="3-10 日报")
+    newer = _seed_summary(pg_db, day=datetime(2026, 3, 12), title="3-12 日报")
+    newest = _seed_summary(pg_db, day=datetime(2026, 3, 14), title="3-14 日报")
+
+    response = client_with_fake_dispatcher.get("/api/v1/daily-summaries?page=1&page_size=2")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["code"] == 0
+    data = payload["data"]
+    assert [item["summary_date"] for item in data["list"]] == [
+        newest.summary_date.isoformat(),
+        newer.summary_date.isoformat(),
+    ]
+    assert data["pagination"] == {"page": 1, "page_size": 2, "total": 3}
+
+    page2 = client_with_fake_dispatcher.get("/api/v1/daily-summaries?page=2&page_size=2").json()
+    assert [item["summary_date"] for item in page2["data"]["list"]] == [
+        older.summary_date.isoformat()
+    ]
+    assert page2["data"]["pagination"]["total"] == 3
+
+
+def test_daily_summaries_list_item_field_set(
+    client_with_fake_dispatcher: TestClient, pg_db: Session
+) -> None:
+    _seed_summary(pg_db, day=datetime(2026, 3, 10), title="3-10 日报")
+
+    response = client_with_fake_dispatcher.get("/api/v1/daily-summaries")
+
+    assert response.status_code == 200
+    item = response.json()["data"]["list"][0]
+    assert set(item.keys()) == {
+        "id",
+        "summary_date",
+        "summary_title",
+        "overall_summary",
+        "subject_sections_json",
+        "attention_items_json",
+        "event_count",
+        "provider_id",
+        "generated_at",
+        "detail_text",
+    }
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/daily-summaries/generate-all — dedupe on duplicate calls
+# ---------------------------------------------------------------------------
+
+
+class PersistingDailySummaryDispatcher(FakeTaskDispatcher):
+    """Fake dispatcher that also persists the TaskLog the real adapter would.
+
+    The production ``CeleryTaskDispatcher`` writes a PENDING ``TaskLog``
+    (via ``create_pending_task_log``) before enqueuing. Persisting that
+    row here lets the endpoint's active-task dedupe check observe real
+    database state on a second call, without touching the broker.
+    """
+
+    def dispatch_generate_daily_summary(self, db: Any, command: Any) -> str | None:
+        create_pending_task_log(
+            db,
+            task_type=TaskType.DAILY_SUMMARY_GENERATION,
+            task_target_id=None,
+            detail_json={"target_date": command.target_date_str},
+        )
+        db.flush()
+        return super().dispatch_generate_daily_summary(db, command)
+
+
+def test_generate_all_daily_summaries_dedupe_keeps_single_attempt_row(
+    pg_db: Session, make_http_client
+) -> None:
+    original = container_holder._container
+    fake = PersistingDailySummaryDispatcher()
+    container_holder.set_container_for_tests(bootstrap_for_tests(dispatcher=fake))
+    try:
+        with make_http_client(
+            [(daily_summaries_module.router, "/api/v1/daily-summaries")],
+            middleware=[ResponseStatusMiddleware],
+        ) as test_client:
+            _seed_success_session(
+                pg_db, session_end=datetime(2026, 3, 10, 8, 30, 0), source_name="src-dedupe-a"
+            )
+            _seed_success_session(
+                pg_db, session_end=datetime(2026, 3, 10, 20, 30, 0), source_name="src-dedupe-b"
+            )
+
+            first = test_client.post("/api/v1/daily-summaries/generate-all")
+            assert first.status_code == 200
+            first_payload = first.json()
+            assert first_payload["code"] == 0
+            # two sessions on the same calendar day derive a single target date
+            assert first_payload["data"]["target_dates"] == ["2026-03-10"]
+            assert first_payload["data"]["queued_count"] == 1
+
+            second = test_client.post("/api/v1/daily-summaries/generate-all")
+            assert second.status_code == 200
+            second_payload = second.json()
+            assert second_payload["code"] == 0
+            assert second_payload["data"]["queued_count"] == 0
+            assert second_payload["data"]["skipped_count"] == 1
+            assert second_payload["data"]["skipped_dates"] == ["2026-03-10"]
+
+            task_rows = (
+                pg_db.query(TaskLog)
+                .filter(TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION)
+                .all()
+            )
+            assert len(task_rows) == 1
+            assert task_rows[0].status == TaskStatus.PENDING
+            assert task_rows[0].dedupe_key == "daily_summary_generation|2026-03-10"
+    finally:
+        container_holder.set_container_for_tests(original)

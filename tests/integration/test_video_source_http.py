@@ -25,14 +25,17 @@ mirrors only the four cases from the original unit test.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Iterator
 
 import pytest
+from _pytest.monkeypatch import MonkeyPatch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import video_sources
+from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.event_record import EventRecord
 from src.models.task_log import TaskLog
@@ -343,3 +346,280 @@ def test_video_source_status_batch_returns_401_when_unauthenticated(
     )
 
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/video-sources (create) + GET "" (list with filters)
+# ---------------------------------------------------------------------------
+
+
+def test_create_video_source_persists_row_and_returns_projection(
+    client: TestClient, pg_db: Session
+) -> None:
+    response = client.post(
+        "/api/v1/video-sources",
+        json={
+            "source_name": "新摄像头",
+            "camera_name": "cam-new",
+            "location_name": "阳台",
+            "source_type": "local_directory",
+            "config_json": {"root_path": "/tmp/new"},
+            "enabled": True,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    data = body["data"]
+    assert data["id"] > 0
+    assert data["source_name"] == "新摄像头"
+    assert data["source_type"] == "local_directory"
+    assert data["config_json"] == {"root_path": "/tmp/new"}
+    assert data["source_paused"] is False
+
+    persisted = pg_db.get(VideoSource, data["id"])
+    assert persisted is not None
+    assert persisted.source_name == "新摄像头"
+    assert persisted.config_json == {"root_path": "/tmp/new"}
+
+
+def test_list_video_sources_filters_by_enabled_type_and_keyword(
+    client: TestClient, pg_db: Session
+) -> None:
+    enabled_local = _build_source(name="客厅", camera="front-door", location="客厅")
+    disabled_local = _build_source(name="车库", camera="garage", location="车库", enabled=False)
+    unsupported = _build_source(name="客厅备用", camera="cam-spare", location="客厅")
+    unsupported.source_type = "rtsp_stream"
+    pg_db.add_all([enabled_local, disabled_local, unsupported])
+    pg_db.commit()
+
+    all_rows = client.get("/api/v1/video-sources").json()
+    assert all_rows["code"] == 0
+    assert all_rows["data"]["pagination"]["total"] == 3
+
+    by_enabled = client.get("/api/v1/video-sources?enabled=true").json()
+    assert by_enabled["data"]["pagination"]["total"] == 2
+    assert {item["id"] for item in by_enabled["data"]["list"]} == {
+        enabled_local.id,
+        unsupported.id,
+    }
+
+    by_type = client.get("/api/v1/video-sources?source_type=rtsp_stream").json()
+    assert by_type["data"]["pagination"]["total"] == 1
+    assert by_type["data"]["list"][0]["id"] == unsupported.id
+
+    by_keyword_on_source_name = client.get(
+        "/api/v1/video-sources", params={"keyword": "客厅"}
+    ).json()
+    assert {item["id"] for item in by_keyword_on_source_name["data"]["list"]} == {
+        enabled_local.id,
+        unsupported.id,
+    }
+
+    by_keyword_on_camera = client.get("/api/v1/video-sources", params={"keyword": "garage"}).json()
+    assert [item["id"] for item in by_keyword_on_camera["data"]["list"]] == [disabled_local.id]
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/video-sources/{id}/pause + /{id}/resume
+# ---------------------------------------------------------------------------
+
+
+def test_pause_and_resume_video_source_toggle_persisted_state(
+    client: TestClient, pg_db: Session
+) -> None:
+    source = _build_source(name="门口", camera="cam2", location="门口")
+    pg_db.add(source)
+    pg_db.commit()
+
+    paused = client.post(f"/api/v1/video-sources/{source.id}/pause")
+    assert paused.status_code == 200
+    assert paused.json()["data"] == {"source_id": source.id, "source_paused": True}
+
+    persisted = pg_db.get(VideoSource, source.id)
+    assert persisted is not None
+    assert persisted.source_paused is True
+    assert persisted.paused_at is not None
+
+    resumed = client.post(f"/api/v1/video-sources/{source.id}/resume")
+    assert resumed.status_code == 200
+    assert resumed.json()["data"] == {"source_id": source.id, "source_paused": False}
+
+    pg_db.expire_all()
+    persisted = pg_db.get(VideoSource, source.id)
+    assert persisted is not None
+    assert persisted.source_paused is False
+    assert persisted.paused_at is None
+
+
+def test_pause_and_resume_video_source_return_404_when_not_found(
+    client: TestClient,
+) -> None:
+    assert client.post("/api/v1/video-sources/9999/pause").status_code == 404
+    assert client.post("/api/v1/video-sources/9999/resume").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/video-sources/{id}/test (connection test)
+# ---------------------------------------------------------------------------
+
+
+def _make_parseable_video_root(root: Path) -> Path:
+    """Create a Xiaomi-style hour folder with one parseable mp4 filename."""
+
+    hour_dir = root / "2026022615"
+    hour_dir.mkdir(parents=True, exist_ok=True)
+    (hour_dir / "31M32S_1772091092.mp4").touch()
+    return root
+
+
+def test_video_source_test_connection_success_persists_validation_snapshot(
+    client: TestClient, pg_db: Session, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    video_root = _make_parseable_video_root(tmp_path / "videos")
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(video_root))
+
+    source = _build_source(
+        name="门口", camera="cam2", location="门口", config_json={"root_path": str(video_root)}
+    )
+    pg_db.add(source)
+    pg_db.commit()
+
+    response = client.post(f"/api/v1/video-sources/{source.id}/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    data = body["data"]
+    assert data["success"] is True
+    assert data["file_count"] == 1
+    assert data["last_validate_status"] == "success"
+    assert data["last_validate_at"] is not None
+
+    persisted = pg_db.get(VideoSource, source.id)
+    assert persisted is not None
+    assert persisted.last_validate_status == "success"
+    assert persisted.last_validate_at is not None
+
+
+def test_video_source_test_connection_invalid_path_persists_failed_status(
+    client: TestClient, pg_db: Session, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path / "allowed"))
+
+    source = _build_source(
+        name="门口", camera="cam2", location="门口", config_json={"root_path": "/etc"}
+    )
+    pg_db.add(source)
+    pg_db.commit()
+
+    response = client.post(f"/api/v1/video-sources/{source.id}/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    data = body["data"]
+    assert data["success"] is False
+    assert data["last_validate_status"] == "failed"
+    assert data["message"] == "path is outside VIDEO_ROOT_PATH"
+
+    persisted = pg_db.get(VideoSource, source.id)
+    assert persisted is not None
+    assert persisted.last_validate_status == "failed"
+    assert persisted.last_validate_message == "path is outside VIDEO_ROOT_PATH"
+
+
+def test_video_source_test_connection_unsupported_source_type_fails(
+    client: TestClient, pg_db: Session, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    video_root = _make_parseable_video_root(tmp_path / "videos")
+    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(video_root))
+
+    source = _build_source(
+        name="流媒体",
+        camera="cam-rtsp",
+        location="后院",
+        config_json={"root_path": str(video_root)},
+    )
+    source.source_type = "rtsp_stream"
+    pg_db.add(source)
+    pg_db.commit()
+
+    response = client.post(f"/api/v1/video-sources/{source.id}/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    data = body["data"]
+    assert data["success"] is False
+    assert data["last_validate_status"] == "failed"
+    assert data["last_validate_message"] == "unsupported source type: rtsp_stream"
+
+    persisted = pg_db.get(VideoSource, source.id)
+    assert persisted is not None
+    assert persisted.last_validate_status == "failed"
+    assert persisted.last_validate_message == "unsupported source type: rtsp_stream"
+
+
+def test_video_source_test_connection_returns_404_when_not_found(
+    client: TestClient,
+) -> None:
+    response = client.post("/api/v1/video-sources/9999/test")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 4002
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/video-sources/status/batch — invalid CSV input rejection
+# ---------------------------------------------------------------------------
+
+
+def test_video_source_status_batch_rejects_non_numeric_csv_ids(
+    client: TestClient, pg_db: Session
+) -> None:
+    source = _build_source(name="A", camera="camA", location="A")
+    pg_db.add(source)
+    pg_db.commit()
+
+    response = client.get(
+        "/api/v1/video-sources/status/batch",
+        params={"source_ids": f"{source.id},abc"},
+    )
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == 4001
+    assert body["data"] is None
+
+
+def test_video_source_status_batch_tolerates_empty_csv_segments(
+    client: TestClient, pg_db: Session
+) -> None:
+    source = _build_source(name="A", camera="camA", location="A")
+    pg_db.add(source)
+    pg_db.commit()
+
+    response = client.get(
+        "/api/v1/video-sources/status/batch",
+        params={"source_ids": f" {source.id} ,, "},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert [item["source_id"] for item in body["data"]] == [source.id]
+
+
+def test_video_source_status_batch_returns_empty_list_for_blank_input(
+    client: TestClient,
+) -> None:
+    response = client.get(
+        "/api/v1/video-sources/status/batch",
+        params={"source_ids": " , "},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert body["data"] == []

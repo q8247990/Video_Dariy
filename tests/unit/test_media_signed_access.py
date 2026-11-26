@@ -239,3 +239,37 @@ def test_media_ttl_system_config_controls_signed_url_expiry(
         line for line in manifest.text.splitlines() if line and not line.startswith("#")
     )
     assert 100 <= _token_expiry(first_segment, "file", file_id, session_id) - now <= 125
+
+
+def test_file_stream_without_token_returns_401(
+    client: TestClient, db_session: Session, media_workspace: Path
+) -> None:
+    video_path = media_workspace / "clip.mp4"
+    video_path.write_bytes(b"abcdefghij")
+    _, file_id = _seed_playable_session(db_session, video_path)
+
+    response = client.get(f"/api/v1/media/files/{file_id}/stream")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Missing media capability"
+
+
+def test_expired_media_capability_token_returns_403(
+    client: TestClient, db_session: Session, media_workspace: Path
+) -> None:
+    video_path = media_workspace / "clip.mp4"
+    video_path.write_bytes(b"abcdefghij")
+    session_id, file_id = _seed_playable_session(db_session, video_path)
+    expired_capability = MediaCapability(
+        resource_kind="file",
+        resource_id=file_id,
+        method="GET",
+        expires_at=int(time.time()) - 1,
+        session_parent_id=session_id,
+    )
+    token = MediaSigningService.from_settings().issue(expired_capability)
+
+    response = client.get(f"/api/v1/media/files/{file_id}/stream?token={token}")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Invalid media capability"

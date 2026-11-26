@@ -34,10 +34,17 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.orm import Session
 
+import src.api.deps as api_deps
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import home_profile
+from src.application.bootstrap import bootstrap_for_tests
+from src.application.bootstrap_fakes import (
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.core.config import settings
 from src.models.home_entity_profile import HomeEntityProfile
+from src.models.llm_provider import LLMProvider
 
 # ---------------------------------------------------------------------------
 # 共享夹具
@@ -646,3 +653,228 @@ def test_entity_image_ttl_follows_system_config(
     capability = MediaSigningService.from_settings().verify(token, expected)
 
     assert 80 <= capability.expires_at - int(time.time()) <= 95
+
+
+# ---------------------------------------------------------------------------
+# 端点契约：图片上传边界（超限文件）与 image_url 形状
+# ---------------------------------------------------------------------------
+
+
+def test_upload_image_oversized_returns_4000(
+    client: TestClient,
+    entity_image_root: str,
+) -> None:
+    """超过 10MB 上限的文件应返回业务码 4000 → HTTP 400，且不落盘。"""
+
+    member = _create_member(client, name="小米")
+    oversized = b"x" * (10 * 1024 * 1024 + 1)
+
+    response = client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/image",
+        files={"file": ("avatar.jpg", oversized, "image/jpeg")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 4000
+    assert not os.path.exists(f"{entity_image_root}/entity_{member['id']}.jpg")
+
+
+def test_entity_image_url_shape(
+    client: TestClient,
+    pg_db: Session,
+    entity_image_root: str,
+) -> None:
+    """已上传图片的实体返回带 token 的签名 URL；未上传的实体 ``image_url`` 为 ``None``。"""
+
+    with_image = _create_member(client, name="小米")
+    without_image = _create_member(client, name="小王", sort_order=2)
+
+    upload = client.post(
+        f"/api/v1/home-profile/entities/{with_image['id']}/image",
+        files={"file": ("avatar.jpg", _make_jpeg_bytes(), "image/jpeg")},
+    )
+    assert upload.status_code == 200
+
+    listing = client.get("/api/v1/home-profile/entities", params={"entity_type": "member"})
+    assert listing.status_code == 200
+    items = {item["id"]: item for item in listing.json()["data"]}
+
+    image_url = items[with_image["id"]]["image_url"]
+    assert image_url is not None
+    parsed = urlparse(image_url)
+    assert parsed.path == f"/api/v1/home-profile/entities/{with_image['id']}/image"
+    assert "token" in parse_qs(parsed.query)
+
+    assert items[without_image["id"]]["image_url"] is None
+
+
+# ---------------------------------------------------------------------------
+# 端点契约：POST /api/v1/home-profile/entities/{entity_id}/generate-appearance
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def vision_factory() -> ScriptedVisionGatewayFactory:
+    """共享的脚本化视觉网关工厂，测试按需 ``install_gateway``。"""
+
+    return ScriptedVisionGatewayFactory()
+
+
+@pytest.fixture
+def appearance_client(
+    pg_db: Session,
+    make_http_client,
+    vision_factory: ScriptedVisionGatewayFactory,
+) -> Generator[TestClient, None, None]:
+    """挂载 home_profile 路由，并把 ``ContainerDep`` 替换为测试容器。
+
+    测试容器通过 :func:`bootstrap_for_tests` 构造，``llm_factory`` 绑定
+    :class:`ScriptedVisionGatewayFactory`，保证 appearance 生成路径不会
+    触碰真实 LLM。
+    """
+
+    container = bootstrap_for_tests(llm_factory=vision_factory)
+    with make_http_client(
+        [(home_profile.router, "/api/v1/home-profile")],
+        middleware=[ResponseStatusMiddleware],
+        extra_overrides={api_deps.get_container_dep: lambda: container},
+    ) as test_client:
+        yield test_client
+
+
+def _seed_vision_provider(db: Session) -> LLMProvider:
+    """写入一个启用的默认 vision provider（api_key 为空，匹配本地 vLLM 形态）。"""
+
+    provider = LLMProvider(
+        provider_name="local-vision",
+        provider_type="vision_provider",
+        api_base_url="http://localhost:8000/v1",
+        api_key="",
+        model_name="fake-vision",
+        timeout_seconds=30,
+        enabled=True,
+        supports_vision=True,
+        is_default_vision=True,
+    )
+    db.add(provider)
+    db.flush()
+    return provider
+
+
+def test_generate_appearance_happy_path_updates_description(
+    appearance_client: TestClient,
+    pg_db: Session,
+    vision_factory: ScriptedVisionGatewayFactory,
+    entity_image_root: str,
+) -> None:
+    """成功路径：LLM 回复写入 ``appearance_desc``，HTTP 200 + code 0。"""
+
+    member = _create_member(appearance_client, name="布丁")
+    upload = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/image",
+        files={"file": ("avatar.jpg", _make_jpeg_bytes(), "image/jpeg")},
+    )
+    assert upload.status_code == 200
+    _seed_vision_provider(pg_db)
+
+    gateway = ScriptedVisionGateway(responses=["布丁是一只橘色短毛猫，体型圆润"])
+    vision_factory.install_gateway(gateway)
+
+    response = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/generate-appearance"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 0
+    assert "橘色短毛猫" in body["data"]["appearance_desc"]
+
+    persisted = pg_db.query(HomeEntityProfile).filter(HomeEntityProfile.id == member["id"]).one()
+    assert persisted.appearance_desc == "布丁是一只橘色短毛猫，体型圆润"
+
+    # 网关恰好被调用一次，payload 携带 base64 图片数据 URL。
+    assert len(gateway.calls) == 1
+    content = gateway.calls[0]["messages"][0]["content"]
+    image_parts = [part for part in content if part["type"] == "image_url"]
+    assert len(image_parts) == 1
+    assert image_parts[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_generate_appearance_entity_not_found_returns_404(
+    appearance_client: TestClient,
+) -> None:
+    """不存在的 ``entity_id`` 应返回业务码 4002 → HTTP 404。"""
+
+    response = appearance_client.post("/api/v1/home-profile/entities/99999/generate-appearance")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 4002
+
+
+def test_generate_appearance_without_image_returns_4000(
+    appearance_client: TestClient,
+    pg_db: Session,
+    entity_image_root: str,
+) -> None:
+    """实体存在但未上传图片时应返回业务码 4000 → HTTP 400。"""
+
+    member = _create_member(appearance_client, name="小米")
+    _seed_vision_provider(pg_db)
+
+    response = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/generate-appearance"
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 4000
+
+
+def test_generate_appearance_without_vision_provider_returns_5000(
+    appearance_client: TestClient,
+    entity_image_root: str,
+) -> None:
+    """无可用 vision provider 时应返回业务码 5000 → HTTP 500。"""
+
+    member = _create_member(appearance_client, name="小米")
+    upload = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/image",
+        files={"file": ("avatar.jpg", _make_jpeg_bytes(), "image/jpeg")},
+    )
+    assert upload.status_code == 200
+
+    response = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/generate-appearance"
+    )
+
+    assert response.status_code == 500
+    assert response.json()["code"] == 5000
+
+
+def test_generate_appearance_llm_failure_returns_5002(
+    appearance_client: TestClient,
+    pg_db: Session,
+    vision_factory: ScriptedVisionGatewayFactory,
+    entity_image_root: str,
+) -> None:
+    """LLM 调用抛错时应返回业务码 5002 → HTTP 503，且不改动描述。"""
+
+    member = _create_member(appearance_client, name="布丁")
+    upload = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/image",
+        files={"file": ("avatar.jpg", _make_jpeg_bytes(), "image/jpeg")},
+    )
+    assert upload.status_code == 200
+    _seed_vision_provider(pg_db)
+
+    gateway = ScriptedVisionGateway(responses=["raise"], raise_message="provider failed")
+    vision_factory.install_gateway(gateway)
+
+    response = appearance_client.post(
+        f"/api/v1/home-profile/entities/{member['id']}/generate-appearance"
+    )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == 5002
+
+    persisted = pg_db.query(HomeEntityProfile).filter(HomeEntityProfile.id == member["id"]).one()
+    assert persisted.appearance_desc == "短发"
