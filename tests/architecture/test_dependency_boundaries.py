@@ -29,12 +29,20 @@ false positives, and walks every ``Import``/``ImportFrom`` node in the file —
 including lazy imports inside functions and conditional branches — so a
 ``from src.infrastructure.foo import bar`` hidden behind ``if settings.FOO:``
 cannot hide.
+
+The target-matrix rules for ``orchestration`` / ``ports`` / ``contracts`` /
+``domain`` are declared before those packages exist. A missing source root is
+skipped deliberately; creating the root in its documented wave activates the
+rule without a test-file change. The API ORM detector is likewise AST-only.
+It guards changed files against new Session calls immediately, while the
+fail-closed whole-tree gate waits for the Wave 4 endpoint migration.
 """
 
 from __future__ import annotations
 
 import ast
 import subprocess
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -266,6 +274,112 @@ RULES: tuple[BoundaryRule, ...] = (
             "i18n DB lookups belong in an application/system-config provider."
         ),
     ),
+    # Wave 1 / todo 9 creates src/orchestration from src/application.
+    BoundaryRule(
+        name="orchestration_no_api_import",
+        source_root="src/orchestration",
+        source_module_prefix="src.orchestration",
+        target_module_prefix="src.api",
+        owner_todo="Todo 8",
+        description=(
+            "Orchestration is below every transport; it must not import REST "
+            "or MCP modules (including src.api.mcp)."
+        ),
+    ),
+    BoundaryRule(
+        name="orchestration_no_tasks_import",
+        source_root="src/orchestration",
+        source_module_prefix="src.orchestration",
+        target_module_prefix="src.tasks",
+        owner_todo="Todo 8",
+        description="Use cases must not depend on the Celery entry-point layer.",
+    ),
+    BoundaryRule(
+        name="orchestration_no_infrastructure_import",
+        source_root="src/orchestration",
+        source_module_prefix="src.orchestration",
+        target_module_prefix="src.infrastructure",
+        excluded_source_subpaths=("src/orchestration/bootstrap.py",),
+        owner_todo="Todo 8",
+        description=(
+            "Only the orchestration composition root may bind infrastructure "
+            "adapters; all other use cases receive ports from their caller."
+        ),
+    ),
+    # Wave 1 / todo 10 creates src/ports from src/application/ports.
+    # ``target=src`` plus exclusions is a deny-by-default allowlist: a new
+    # internal dependency is forbidden unless ADR 0018 explicitly permits it.
+    BoundaryRule(
+        name="ports_only_contracts_domain_imports",
+        source_root="src/ports",
+        source_module_prefix="src.ports",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.ports", "src.contracts", "src.domain"),
+        owner_todo="Todo 8",
+        description=(
+            "Ports are pure Protocol seams: only port-local types, frozen "
+            "contracts, and domain values are importable."
+        ),
+    ),
+    # Wave 1 / todo 10 creates src/contracts from application/pipeline/commands.
+    BoundaryRule(
+        name="contracts_only_domain_imports",
+        source_root="src/contracts",
+        source_module_prefix="src.contracts",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.contracts", "src.domain"),
+        owner_todo="Todo 8",
+        description=(
+            "Contracts are frozen DTOs and may depend only on contract-local "
+            "types and domain values."
+        ),
+    ),
+    # Wave 2 / todo 27 creates src/domain; unlike the Wave 1 roots above, this
+    # rule intentionally stays dormant through the application/ports rename.
+    BoundaryRule(
+        name="domain_no_src_imports",
+        source_root="src/domain",
+        source_module_prefix="src.domain",
+        target_module_prefix="src",
+        owner_todo="Todo 8",
+        description=(
+            "Domain enums/constants/errors are leaf values and must not import "
+            "any other src module, including core or sibling domain modules."
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class OrmWriteRule:
+    """Declared Session-call target for the AST ORM-write detector."""
+
+    name: str
+    source_root: str
+    source_module_prefix: str
+    session_method_names: tuple[str, ...]
+    session_receiver_names: tuple[str, ...] = ("db", "session")
+    session_type_names: tuple[str, ...] = ("Session", "AsyncSession")
+    excluded_source_subpaths: tuple[str, ...] = ()
+    owner_todo: str = ""
+    description: str = ""
+
+
+ORM_WRITE_RULES: tuple[OrmWriteRule, ...] = (
+    OrmWriteRule(
+        name="api_no_orm_writes",
+        source_root="src/api",
+        source_module_prefix="src.api",
+        session_method_names=("query", "add", "commit", "delete"),
+        # Reserved for the operational probe extraction in todo 53. The path
+        # does not exist yet and must not be created by this gate definition.
+        excluded_source_subpaths=("src/api/ops/",),
+        owner_todo="Todo 52",
+        description=(
+            "REST/MCP transports delegate persistence to orchestration/services; "
+            "Session query/add/commit/delete calls are forbidden in src/api."
+        ),
+    ),
 )
 
 
@@ -364,6 +478,158 @@ def _is_excluded(imported: str, rule: BoundaryRule) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class OrmWriteViolation:
+    source_path: str
+    method_name: str
+    lineno: int
+    rule_name: str
+    receiver: str
+    scope: str
+
+    def fingerprint(self) -> tuple[str, str, str]:
+        return self.scope, self.method_name, self.receiver
+
+
+def _session_type_annotation(node: ast.AST | None, rule: OrmWriteRule) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in rule.session_type_names
+    if isinstance(node, ast.Attribute):
+        return node.attr in rule.session_type_names
+    return False
+
+
+def _declared_session_names(tree: ast.AST, rule: OrmWriteRule) -> set[str]:
+    names = set(rule.session_receiver_names)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            )
+            for argument in arguments:
+                if _session_type_annotation(argument.annotation, rule):
+                    names.add(argument.arg)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if _session_type_annotation(node.annotation, rule):
+                names.add(node.target.id)
+    return names
+
+
+def _is_session_receiver(
+    node: ast.AST,
+    *,
+    rule: OrmWriteRule,
+    session_names: set[str],
+) -> bool:
+    name: str | None = None
+    if isinstance(node, ast.Name):
+        name = node.id
+    elif isinstance(node, ast.Attribute):
+        name = node.attr
+    elif isinstance(node, ast.Call):
+        return _is_session_receiver(node.func, rule=rule, session_names=session_names)
+
+    if name is not None:
+        normalized = name.lstrip("_").lower()
+        conventional_names = {candidate.lower() for candidate in session_names}
+        if normalized in conventional_names or normalized.endswith(("_db", "_session")):
+            return True
+        if name in rule.session_type_names:
+            return True
+
+    if isinstance(node, ast.Attribute):
+        return _is_session_receiver(node.value, rule=rule, session_names=session_names)
+    return False
+
+
+class _OrmWriteVisitor(ast.NodeVisitor):
+    def __init__(self, *, source_path: str, rule: OrmWriteRule, tree: ast.AST) -> None:
+        self.source_path = source_path
+        self.rule = rule
+        self.session_names = _declared_session_names(tree, rule)
+        self.scopes = ["<module>"]
+        self.violations: list[OrmWriteViolation] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.scopes.append(node.name)
+        self.generic_visit(node)
+        self.scopes.pop()
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.scopes.append(node.name)
+        self.generic_visit(node)
+        self.scopes.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        function = node.func
+        if (
+            isinstance(function, ast.Attribute)
+            and function.attr in self.rule.session_method_names
+            and _is_session_receiver(
+                function.value,
+                rule=self.rule,
+                session_names=self.session_names,
+            )
+        ):
+            self.violations.append(
+                OrmWriteViolation(
+                    source_path=self.source_path,
+                    method_name=function.attr,
+                    lineno=node.lineno,
+                    rule_name=self.rule.name,
+                    receiver=ast.unparse(function.value),
+                    scope=".".join(self.scopes),
+                )
+            )
+        self.generic_visit(node)
+
+
+def _detect_orm_writes_in_source(
+    source: str,
+    *,
+    source_path: str,
+    rule: OrmWriteRule,
+) -> list[OrmWriteViolation]:
+    """Return Session-like query/add/commit/delete calls in one source string."""
+
+    try:
+        tree = ast.parse(source, filename=source_path)
+    except SyntaxError as exc:
+        raise RuntimeError(
+            f"failed to parse {source_path} at line {exc.lineno}: {exc.msg}"
+        ) from exc
+    visitor = _OrmWriteVisitor(source_path=source_path, rule=rule, tree=tree)
+    visitor.visit(tree)
+    return visitor.violations
+
+
+def _detect_orm_writes() -> list[OrmWriteViolation]:
+    out: list[OrmWriteViolation] = []
+    for rule in ORM_WRITE_RULES:
+        root = PROJECT_ROOT / rule.source_root
+        if not root.exists():
+            continue
+        for path in _iter_python_files(root):
+            module = _path_to_module(path, root=PROJECT_ROOT)
+            rel_path = str(path.relative_to(PROJECT_ROOT))
+            if any(
+                rel_path == excluded or rel_path.startswith(excluded)
+                for excluded in rule.excluded_source_subpaths
+            ):
+                continue
+            if not module.startswith(rule.source_module_prefix):
+                continue
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise RuntimeError(f"failed to read {path}: {exc}") from exc
+            out.extend(_detect_orm_writes_in_source(source, source_path=rel_path, rule=rule))
+    out.sort(key=lambda item: (item.source_path, item.lineno, item.method_name))
+    return out
+
+
 def _detect_violations() -> list[tuple[str, str, int, str]]:
     """Return all (source_path, target_module, lineno, owner_todo) tuples.
 
@@ -375,6 +641,8 @@ def _detect_violations() -> list[tuple[str, str, int, str]]:
     for rule in RULES:
         root = PROJECT_ROOT / rule.source_root
         if not root.exists():
+            # Future-package declarations become active as soon as their
+            # documented Wave 1/2 source root appears.
             continue
         for path in _iter_python_files(root):
             module = _path_to_module(path, root=PROJECT_ROOT)
@@ -407,6 +675,40 @@ def _detect_violations() -> list[tuple[str, str, int, str]]:
 
 def _declared_pairs() -> set[tuple[str, str]]:
     return {(path, module) for path, module, _, _ in KNOWN_VIOLATIONS}
+
+
+def test_orm_write_detector_fires_on_synthetic_session() -> None:
+    rule = ORM_WRITE_RULES[0]
+    source = """\
+from sqlalchemy.orm import Session
+
+
+def write_row(db: Session, row: object, seen: set[object]) -> None:
+    db.add(row)
+    db.commit()
+    db.query(object)
+    db.delete(row)
+    seen.add(row)
+"""
+    source_path = "<synthetic:src/api/v1/endpoints/_orm_probe.py>"
+
+    hits = _detect_orm_writes_in_source(source, source_path=source_path, rule=rule)
+
+    assert [(hit.method_name, hit.lineno) for hit in hits] == [
+        ("add", 5),
+        ("commit", 6),
+        ("query", 7),
+        ("delete", 8),
+    ]
+    commit = hits[1]
+    assert commit.receiver == "db"
+    assert commit.scope == "<module>.write_row"
+    assert commit.source_path == source_path
+    assert rule.excluded_source_subpaths == ("src/api/ops/",)
+    print(
+        "Synthetic ORM detector hits: "
+        + ", ".join(f"{hit.receiver}.{hit.method_name}()@{hit.lineno}" for hit in hits)
+    )
 
 
 def test_known_violations_have_valid_owner_todo() -> None:
@@ -521,12 +823,58 @@ def test_rules_cover_all_target_layers() -> None:
         ("src/models", "src.services", "Todo 5"),
         ("src/schemas", "src.services", "Todo 5"),
         ("src/application", "src.infrastructure", "Todo 5"),
+        ("src/orchestration", "src.api", "Todo 8"),
+        ("src/orchestration", "src.tasks", "Todo 8"),
+        ("src/orchestration", "src.infrastructure", "Todo 8"),
+        ("src/ports", "src", "Todo 8"),
+        ("src/contracts", "src", "Todo 8"),
+        ("src/domain", "src", "Todo 8"),
     }
     actual_layers = {(r.source_root, r.target_module_prefix, r.owner_todo) for r in RULES}
     missing = expected_layers - actual_layers
     assert not missing, "Boundary rules missing from RULES:\n  - " + "\n  - ".join(
         f"{a}->{b} ({c})" for a, b, c in sorted(missing)
     )
+
+
+def test_target_matrix_rule_names_and_allowlists() -> None:
+    expected = {
+        "orchestration_no_api_import": ("src/orchestration", "src.api", ()),
+        "orchestration_no_tasks_import": ("src/orchestration", "src.tasks", ()),
+        "orchestration_no_infrastructure_import": (
+            "src/orchestration",
+            "src.infrastructure",
+            (),
+        ),
+        "ports_only_contracts_domain_imports": (
+            "src/ports",
+            "src",
+            ("src.ports", "src.contracts", "src.domain"),
+        ),
+        "contracts_only_domain_imports": (
+            "src/contracts",
+            "src",
+            ("src.contracts", "src.domain"),
+        ),
+        "domain_no_src_imports": ("src/domain", "src", ()),
+    }
+    rules_by_name = {rule.name: rule for rule in RULES}
+    actual = {
+        name: (
+            rules_by_name[name].source_root,
+            rules_by_name[name].target_module_prefix,
+            rules_by_name[name].excluded_target_subprefixes,
+        )
+        for name in expected
+        if name in rules_by_name
+    }
+    assert actual == expected
+
+
+def test_rule_names_are_unique() -> None:
+    names = [rule.name for rule in (*RULES, *ORM_WRITE_RULES)]
+    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
+    assert not duplicates, f"Duplicate architecture rule names: {duplicates}"
 
 
 def test_no_remaining_violations() -> None:
@@ -667,12 +1015,7 @@ def _module_imports_in_file(path: Path) -> set[str]:
     return {m for m, _ln in _iter_import_modules(path)}
 
 
-def _module_imports_at_ref(path: Path, ref: str) -> set[str] | None:
-    """Return the set of imported module names in ``path`` at git ``ref``.
-
-    Returns ``None`` if the file did not exist at that ref.
-    """
-
+def _python_source_at_ref(path: Path, ref: str) -> str | None:
     rel = str(path.relative_to(PROJECT_ROOT))
     blob = subprocess.run(
         ("git", "show", f"{ref}:{rel}"),
@@ -683,8 +1026,20 @@ def _module_imports_at_ref(path: Path, ref: str) -> set[str] | None:
     )
     if blob.returncode != 0:
         return None
+    return blob.stdout
+
+
+def _module_imports_at_ref(path: Path, ref: str) -> set[str] | None:
+    """Return the set of imported module names in ``path`` at git ``ref``.
+
+    Returns ``None`` if the file did not exist at that ref.
+    """
+
+    source = _python_source_at_ref(path, ref)
+    if source is None:
+        return None
     try:
-        tree = ast.parse(blob.stdout, filename=rel)
+        tree = ast.parse(source, filename=str(path.relative_to(PROJECT_ROOT)))
     except SyntaxError:
         return set()
     imports: set[str] = set()
@@ -727,29 +1082,84 @@ def test_no_new_violations_introduced() -> None:
         new_imports = after - before
         if not new_imports:
             continue
-        rule = _rule_for_source_path(path)
-        if rule is None:
-            continue
-        for module in sorted(new_imports):
-            if not module.startswith(rule.target_module_prefix):
-                continue
-            if _is_excluded(module, rule):
-                # Imports that fall under the rule's carve-out (e.g.
-                # ``src.application.ports.*`` Protocols) are not
-                # violations.
-                continue
-            if (str(path.relative_to(PROJECT_ROOT)), module) in declared:
-                # New violation in a tracked file, but already declared as
-                # an exception. That is acceptable: it just means the
-                # table was updated first. Anything else is a real
-                # regression.
-                continue
-            new_offenders.append((str(path.relative_to(PROJECT_ROOT)), module, rule.name))
+        rules = _rules_for_source_path(path)
+        for rule in rules:
+            for module in sorted(new_imports):
+                if not module.startswith(rule.target_module_prefix):
+                    continue
+                if _is_excluded(module, rule):
+                    # Imports that fall under the rule's carve-out (e.g.
+                    # ``src.application.ports.*`` Protocols) are not
+                    # violations.
+                    continue
+                if (str(path.relative_to(PROJECT_ROOT)), module) in declared:
+                    # New violation in a tracked file, but already declared as
+                    # an exception. That is acceptable: it just means the
+                    # table was updated first. Anything else is a real
+                    # regression.
+                    continue
+                new_offenders.append((str(path.relative_to(PROJECT_ROOT)), module, rule.name))
 
     assert not new_offenders, (
         "Working-tree changes introduced new architecture-boundary violations "
         "that are not registered in KNOWN_VIOLATIONS:\n  - "
         + "\n  - ".join(f"{p}: {m} (rule={r})" for p, m, r in new_offenders)
+    )
+
+
+def _orm_rules_for_source_path(path: Path) -> list[OrmWriteRule]:
+    rel = str(path.relative_to(PROJECT_ROOT))
+    rules: list[OrmWriteRule] = []
+    for rule in ORM_WRITE_RULES:
+        try:
+            path.relative_to(PROJECT_ROOT / rule.source_root)
+        except ValueError:
+            continue
+        if any(
+            rel == excluded or rel.startswith(excluded)
+            for excluded in rule.excluded_source_subpaths
+        ):
+            continue
+        rules.append(rule)
+    return rules
+
+
+def _orm_fingerprints(
+    source: str,
+    *,
+    path: Path,
+    rule: OrmWriteRule,
+) -> Counter[tuple[str, str, str]]:
+    rel = str(path.relative_to(PROJECT_ROOT))
+    return Counter(
+        violation.fingerprint()
+        for violation in _detect_orm_writes_in_source(source, source_path=rel, rule=rule)
+    )
+
+
+def test_no_new_orm_writes_introduced() -> None:
+    """Block new API Session calls while the Wave 4 whole-tree gate is pending."""
+
+    offenders: list[str] = []
+    for path in _modified_python_paths("HEAD"):
+        for rule in _orm_rules_for_source_path(path):
+            before_source = _python_source_at_ref(path, "HEAD") or ""
+            try:
+                after_source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise RuntimeError(f"failed to read {path}: {exc}") from exc
+            before = _orm_fingerprints(before_source, path=path, rule=rule)
+            after = _orm_fingerprints(after_source, path=path, rule=rule)
+            for (scope, method, receiver), count in sorted((after - before).items()):
+                offenders.append(
+                    f"{path.relative_to(PROJECT_ROOT)}: {scope}: "
+                    f"{receiver}.{method}() x{count} (rule={rule.name})"
+                )
+
+    assert not offenders, (
+        "Working-tree changes introduced new API ORM calls. Move persistence "
+        "to orchestration/services; do not register these calls in "
+        "KNOWN_VIOLATIONS:\n  - " + "\n  - ".join(offenders)
     )
 
 
@@ -761,16 +1171,22 @@ def _is_under(path: Path, root: Path) -> bool:
     return True
 
 
-def _rule_for_source_path(path: Path) -> BoundaryRule | None:
+def _rules_for_source_path(path: Path) -> list[BoundaryRule]:
     rel = path.relative_to(PROJECT_ROOT)
+    rules: list[BoundaryRule] = []
     for rule in RULES:
         rule_root = PROJECT_ROOT / rule.source_root
         try:
             rel.relative_to(rule_root)
         except ValueError:
             continue
-        return rule
-    return None
+        if any(
+            str(rel) == excluded or str(rel).startswith(f"{excluded}/")
+            for excluded in rule.excluded_source_subpaths
+        ):
+            continue
+        rules.append(rule)
+    return rules
 
 
 # ---------------------------------------------------------------------------
@@ -791,10 +1207,14 @@ def test_report_current_violations() -> None:
     """
 
     actual = _detect_violations()
+    orm_writes = _detect_orm_writes()
     print("\nArchitecture dependency boundary — current state")
-    print(f"  rules: {len(RULES)}")
+    print(f"  import rules: {len(RULES)}")
+    print(f"  ORM write rules: {len(ORM_WRITE_RULES)}")
+    print(f"  total rule declarations: {len(RULES) + len(ORM_WRITE_RULES)}")
     print(f"  declared exceptions: {len(KNOWN_VIOLATIONS)}")
-    print(f"  detected violations: {len(actual)}")
+    print(f"  detected import violations: {len(actual)}")
+    print(f"  existing API ORM calls (diff-gated until Wave 4): {len(orm_writes)}")
     grouped: dict[str, list[tuple[str, str, int]]] = {}
     for path, module, lineno, owner in actual:
         grouped.setdefault(owner, []).append((path, module, lineno))
