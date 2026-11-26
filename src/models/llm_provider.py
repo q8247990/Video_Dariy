@@ -5,7 +5,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from src.core.provider_key_crypto import encrypt_provider_api_key, is_encrypted_provider_api_key
-from src.db.base_class import Base
+from src.models.base import Base
 
 
 class LLMProvider(Base):

@@ -285,7 +285,7 @@
 - `src/api/v1/endpoints/llm_providers.py` -> 模型提供方
 - `src/api/v1/endpoints/onboarding.py` -> 引导流程
 - `src/api/v1/endpoints/media.py` -> 媒体播放
-- `src/mcp/server.py` -> MCP 服务
+- `src/api/mcp/server.py` -> MCP 服务
 
 ## 14. 当前接口特点
 

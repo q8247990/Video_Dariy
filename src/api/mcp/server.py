@@ -5,15 +5,15 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from src.core.i18n import normalize_locale
-from src.db.session import get_db
-from src.mcp.auth import authorize
-from src.mcp.tools import (
+from src.api.mcp.auth import authorize
+from src.api.mcp.tools import (
     SUPPORTED_PROTOCOL_VERSIONS,
     call_tool,
     list_tools,
     negotiate_protocol_version,
 )
+from src.core.i18n import normalize_locale
+from src.db.session import get_db
 
 router = APIRouter()
 

@@ -94,7 +94,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 #: Literal predicate of the partial unique index
 #: ``uq_outbox_event_pending_task_log``. Used verbatim as the
@@ -175,7 +175,7 @@ class OutboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # -- ``created_at`` / ``updated_at`` are inherited from Base ------
-    # See ``src.db.base_class``. The migration declares them explicitly
+    # See ``src.models.base``. The migration declares them explicitly
     # because Alembic does not pick up the ``default`` lambda unless
     # the column shows up in the model metadata.
 

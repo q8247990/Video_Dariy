@@ -14,7 +14,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 if TYPE_CHECKING:
     from src.models.event_record import EventRecord

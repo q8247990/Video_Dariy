@@ -3,8 +3,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.api.mcp.auth import log_mcp_call
 from src.core.config import settings
-from src.mcp.auth import log_mcp_call
 from src.orchestration.container_holder import get_container
 from src.orchestration.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
 from src.orchestration.query.tool_service import (

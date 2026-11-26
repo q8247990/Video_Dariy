@@ -372,11 +372,11 @@ session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
 ├── src/
 │   ├── adapters/             # 厂商目录解析适配（如 xiaomi_parser）
 │   ├── api/                  # FastAPI 路由与依赖
+│   │   └── mcp/              # MCP 服务与工具实现
 │   ├── orchestration/          # 应用编排、QA、MCP、Prompt 组装
 │   ├── core/                 # 配置、安全、Celery
 │   ├── db/                   # Session / Alembic 初始化
 │   ├── infrastructure/       # 任务派发、LLM 网关适配
-│   ├── mcp/                  # MCP 服务与工具实现
 │   ├── models/               # SQLAlchemy 模型
 │   ├── providers/            # OpenAI 兼容客户端
 │   ├── schemas/              # Pydantic 请求 / 响应模型

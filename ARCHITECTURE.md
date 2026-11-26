@@ -203,7 +203,7 @@
 - `infrastructure/llm/openai_gateway.py`：LLM Gateway 工厂与适配
 - `infrastructure/tasks/celery_dispatcher.py`：任务派发器实现
 
-### 4.9 `src/mcp/`
+### 4.9 `src/api/mcp/`
 
 职责：MCP Server 与工具能力。
 
@@ -394,8 +394,8 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 核心代码：
 
-- `src/mcp/server.py`
-- `src/mcp/tools.py`
+- `src/api/mcp/server.py`
+- `src/api/mcp/tools.py`
 - `src/orchestration/query/tool_service.py`
 
 特点：

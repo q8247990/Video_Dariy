@@ -5,7 +5,6 @@ from fastapi import APIRouter
 from src.api.deps import DB, CurrentUser
 from src.api.error_status import BusinessCode
 from src.core.i18n import DEFAULT_LOCALE, reload_catalogs
-from src.mcp.auth import get_mcp_token
 from src.schemas.response import BaseResponse
 from src.schemas.system_config import SystemConfigUpdate
 from src.services.system_config_registry import (
@@ -16,6 +15,7 @@ from src.services.system_config_registry import (
     REGISTRY,
     SystemConfigValidationError,
     get_configs,
+    get_mcp_token,
     set_config,
     validate_updates,
 )

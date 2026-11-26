@@ -199,7 +199,7 @@ Responsibility: External system adapters.
 - `infrastructure/llm/openai_gateway.py`: LLM Gateway factory and adapter
 - `infrastructure/tasks/celery_dispatcher.py`: Task dispatcher implementation
 
-### 4.9 `src/mcp/`
+### 4.9 `src/api/mcp/`
 
 Responsibility: MCP Server and tool capabilities.
 
@@ -363,8 +363,8 @@ Characteristics:
 
 Core code:
 
-- `src/mcp/server.py`
-- `src/mcp/tools.py`
+- `src/api/mcp/server.py`
+- `src/api/mcp/tools.py`
 - `src/orchestration/query/tool_service.py`
 
 Characteristics:

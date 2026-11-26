@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import JSON, Boolean, Date, DateTime, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 if TYPE_CHECKING:
     from src.models.video_file import VideoFile

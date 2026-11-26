@@ -30,8 +30,8 @@ Design constraints (ADR / MUST-NOT compliance)
 - **stdlib only** — no new third-party dependency. Everything is
   ``json`` + ``logging`` + ``contextvars`` + ``re``.
 - **pytest / caplog-safe** — :func:`configure_logging` is idempotent
-  and installs a handler on the root logger *without mutating existing
-  handlers or forcing a level*. ``pytest``'s ``caplog`` attaches its
+  and installs handlers on the root logger *without mutating foreign
+  handlers or lowering an existing level*. ``pytest``'s ``caplog`` attaches its
   own handler and its own message-only formatter, so existing tests
   that assert on ``caplog.text`` (e.g.
   ``test_analyze_session_failure_logs_prompt_and_raw_response``)
@@ -48,7 +48,10 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import os
 import re
+import sys
+from logging.handlers import WatchedFileHandler
 
 from src.core.config import settings
 
@@ -178,18 +181,26 @@ class RedactingJsonFormatter(logging.Formatter):
     message. Structured extra fields (``*args`` keyword ``extra=`` dict)
     are NOT spread into the JSON — we deliberately keep the output flat
     and predictable for machine parsing and log-scanner friendliness.
+    The conventional ``task_id`` extra is the one current exception;
+    subclasses can extend :meth:`_extra_fields` for future schemas.
     """
+
+    def _extra_fields(self, record: logging.LogRecord) -> dict[str, object]:
+        """Return optional structured fields included in the JSON payload."""
+        task_id = getattr(record, "task_id", None)
+        return {"task_id": task_id} if task_id is not None else {}
 
     def format(self, record: logging.LogRecord) -> str:
         message = super().format(record)
         message = redact(message)
-        payload = {
+        payload: dict[str, object] = {
             "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
             "level": record.levelname,
             "logger": record.name,
             "correlation_id": getattr(record, "correlation_id", None),
             "message": message,
         }
+        payload.update(self._extra_fields(record))
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
@@ -197,35 +208,89 @@ class RedactingJsonFormatter(logging.Formatter):
 # Configuration
 # ---------------------------------------------------------------------------
 
+_SUPPORTED_PROCESS_NAMES = ("api", "worker", "vision-worker", "beat")
+_HANDLER_MARKER = "_home_monitor_managed_json_handler"
 _CONFIGURED = False
+_CONFIGURED_PROCESS_NAME: str | None = None
+_CONFIGURED_LOG_DIR: str | None = None
 
 
-def configure_logging(level: int = logging.INFO) -> None:
-    """Install a single JSON root handler. Idempotent, caplog-safe.
+class LoggingConfigurationError(RuntimeError):
+    """Raised when the configured per-process log file cannot be initialized."""
 
-    Attaches one :class:`logging.StreamHandler` to the root logger that
-    emits redacted JSON via :class:`RedactingJsonFormatter`, filtered by
-    :class:`CorrelationFilter`. Existing handlers are left intact (so
-    ``caplog``'s own handler survives), and the root logger level is
-    only raised, never lowered below ``level``. Safe to call at import
-    time from :mod:`src.main` and :mod:`src.core.celery_app`.
-    """
-    global _CONFIGURED
-    if _CONFIGURED:
-        return
-    handler = logging.StreamHandler()
+
+def _managed_handlers(root: logging.Logger) -> list[logging.Handler]:
+    return [handler for handler in root.handlers if getattr(handler, _HANDLER_MARKER, False)]
+
+
+def _new_json_handler(handler: logging.Handler) -> logging.Handler:
     handler.setFormatter(RedactingJsonFormatter())
     handler.addFilter(CorrelationFilter())
+    setattr(handler, _HANDLER_MARKER, True)
+    return handler
+
+
+def configure_logging(level: int = logging.INFO, *, process_name: str = "api") -> None:
+    """Install per-process JSON file and stdout handlers, exactly once.
+
+    ``process_name`` must be ``api``, ``worker``, ``vision-worker`` or
+    ``beat``; the file is ``<LOG_DIR>/<process_name>.log``. The directory is
+    created eagerly so deployment errors fail at process startup. Both
+    handlers use :class:`RedactingJsonFormatter` and
+    :class:`CorrelationFilter`; :class:`WatchedFileHandler` reopens a file
+    replaced by external log rotation.
+
+    Repeating the same configuration is a no-op. A changed process or
+    ``LOG_DIR`` replaces only handlers owned by this module, leaving foreign
+    handlers (including pytest's ``caplog``) intact. The root logger level is
+    only raised, never lowered below ``level``.
+    """
+    global _CONFIGURED, _CONFIGURED_LOG_DIR, _CONFIGURED_PROCESS_NAME
+
+    if process_name not in _SUPPORTED_PROCESS_NAMES:
+        supported = ", ".join(_SUPPORTED_PROCESS_NAMES)
+        raise ValueError(f"Unknown logging process {process_name!r}; expected one of: {supported}")
+
     root = logging.getLogger()
-    root.addHandler(handler)
+    log_dir = settings.LOG_DIR
+    managed_handlers = _managed_handlers(root)
+    if (
+        _CONFIGURED
+        and _CONFIGURED_PROCESS_NAME == process_name
+        and _CONFIGURED_LOG_DIR == log_dir
+        and len(managed_handlers) == 2
+    ):
+        return
+
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        file_handler = WatchedFileHandler(
+            os.path.join(log_dir, f"{process_name}.log"), encoding="utf-8"
+        )
+    except OSError as exc:
+        raise LoggingConfigurationError(
+            f"Unable to initialize file logging for process {process_name!r} "
+            f"in LOG_DIR {log_dir!r}: {exc}"
+        ) from exc
+
+    stdout_handler = logging.StreamHandler(stream=sys.stdout)
+    new_handlers = (_new_json_handler(file_handler), _new_json_handler(stdout_handler))
+    for old_handler in managed_handlers:
+        root.removeHandler(old_handler)
+        old_handler.close()
+    for handler in new_handlers:
+        root.addHandler(handler)
     if root.level == logging.NOTSET or root.level > level:
         root.setLevel(level)
     _CONFIGURED = True
+    _CONFIGURED_PROCESS_NAME = process_name
+    _CONFIGURED_LOG_DIR = log_dir
 
 
 __all__ = [
     "CORRELATION_CONTEXT",
     "CorrelationFilter",
+    "LoggingConfigurationError",
     "RedactingJsonFormatter",
     "configure_logging",
     "get_correlation_id",

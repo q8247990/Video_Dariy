@@ -112,7 +112,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 #: The two legal ``aggregate_type`` literals, rendered as a SQL tuple
 #: for the CHECK constraint. Kept next to the model so the CHECK text,

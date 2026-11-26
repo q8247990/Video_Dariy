@@ -1,7 +1,7 @@
 from sqlalchemy import Boolean, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 
 class HomeEntityProfile(Base):

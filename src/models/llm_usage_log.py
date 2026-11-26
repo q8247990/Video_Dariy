@@ -3,7 +3,7 @@ from datetime import date
 from sqlalchemy import Date, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 
 class LLMUsageLog(Base):

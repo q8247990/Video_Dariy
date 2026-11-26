@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
+from src.core.config import settings
 from src.models.system_config import SystemConfig
 
 DAILY_SUMMARY_SCHEDULE: Final = "daily_summary_schedule"
@@ -128,6 +129,14 @@ def validate_updates(updates: dict[str, Any]) -> dict[str, str | int | float | b
 def get_config(db: Session, key: str) -> str | int | float | bool:
     """Read a registered setting with legacy database values parsed at this boundary."""
     return get_configs(db, (key,))[key]
+
+
+def get_mcp_token(db: Session) -> str:
+    """Resolve the configured MCP token, falling back to the environment value."""
+    token = str(get_config(db, MCP_TOKEN)).strip()
+    if not token:
+        return settings.MCP_TOKEN
+    return token
 
 
 def get_configs(db: Session, keys: Iterable[str]) -> dict[str, str | int | float | bool]:

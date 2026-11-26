@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy.orm import Session
 
-import src.db.base  # noqa: F401  (registers PipelineTransitionLog on Base.metadata)
+import src.models  # noqa: F401  (registers PipelineTransitionLog on Base.metadata)
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_log import TaskLog

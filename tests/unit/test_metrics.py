@@ -38,7 +38,7 @@ def engine(postgres_real_engine):
 def _truncate_schema(engine) -> None:
     from sqlalchemy import text
 
-    from src.db.base_class import Base
+    from src.models import Base
 
     table_names = ", ".join(f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables))
     if table_names:

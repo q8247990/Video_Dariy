@@ -15,7 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base_class import Base
+from src.models.base import Base
 
 #: Literal predicate of the partial unique index
 #: ``ux_task_log_active_dedupe_key``. Used verbatim as the

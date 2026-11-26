@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from src.mcp.auth import log_mcp_call
+from src.api.mcp.auth import log_mcp_call
 from src.models.chat_query_log import ChatQueryLog
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog

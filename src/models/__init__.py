@@ -1,3 +1,7 @@
+from src.models.base import Base
+
+# isort: split
+
 from src.models.admin_user import AdminUser
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.chat_query_log import ChatQueryLog
@@ -23,6 +27,7 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 
 __all__ = [
+    "Base",
     "AdminUser",
     "AppRuntimeState",
     "ChatQueryLog",

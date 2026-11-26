@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from src.api.error_status import ResponseStatusMiddleware
+from src.api.mcp.server import router as mcp_router
 from src.api.v1.api import api_router
 from src.core.celery_app import celery_app  # noqa: F401
 from src.core.config import settings
@@ -23,7 +24,6 @@ from src.db.init_db import get_current_alembic_revision, get_registered_table_na
 from src.db.metrics import metrics_snapshot
 from src.db.readiness import readiness_checks
 from src.db.session import engine
-from src.mcp.server import router as mcp_router
 
 if "pytest" not in sys.modules:
     configure_logging()

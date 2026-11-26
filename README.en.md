@@ -303,11 +303,11 @@ Video Directory → VideoSource → VideoFile → VideoSession → EventRecord �
 ├── src/
 │   ├── adapters/             # Vendor directory parsers (e.g. xiaomi_parser)
 │   ├── api/                  # FastAPI routes and dependencies
+│   │   └── mcp/              # MCP server and tool implementations
 │   ├── orchestration/          # Orchestration, QA, MCP, prompt assembly
 │   ├── core/                 # Configuration, security, Celery
 │   ├── db/                   # Session / Alembic initialization
 │   ├── infrastructure/       # Task dispatch, LLM gateway adapters
-│   ├── mcp/                  # MCP server and tool implementations
 │   ├── models/               # SQLAlchemy models
 │   ├── providers/            # OpenAI-compatible client
 │   ├── schemas/              # Pydantic request / response models

@@ -5,22 +5,14 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.core.config import settings
 from src.models.mcp_call_log import McpCallLog
-from src.services.system_config_registry import MCP_ENABLED, MCP_TOKEN, get_config
+from src.services.system_config_registry import MCP_ENABLED, get_config, get_mcp_token
 
 logger = logging.getLogger(__name__)
 
 
 def is_mcp_enabled(db: Session) -> bool:
     return bool(get_config(db, MCP_ENABLED))
-
-
-def get_mcp_token(db: Session) -> str:
-    token = str(get_config(db, MCP_TOKEN)).strip()
-    if not token:
-        return settings.MCP_TOKEN
-    return token
 
 
 def is_token_valid(db: Session, token: str | None) -> bool:

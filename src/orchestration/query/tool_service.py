@@ -2,7 +2,7 @@
 # the single execution core and the single tool spec table (a MOVE, no new module).
 """Shared tool core for the MCP and QA protocol wrappers.
 
-MCP (``src/mcp/tools.py``) and QA (``src/orchestration/qa/tools.py``) are
+MCP (``src/api/mcp/tools.py``) and QA (``src/orchestration/qa/tools.py``) are
 protocol adapters over the SAME functionality the web pages expose. This
 module is the single implementation of:
 

@@ -38,7 +38,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-import src.db.base  # noqa: F401 — registers every model on Base.metadata
+import src.models  # noqa: F401 — registers every model on Base.metadata
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog

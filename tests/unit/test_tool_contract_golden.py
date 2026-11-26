@@ -30,7 +30,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.mcp.tools import list_tools
+from src.api.mcp.tools import list_tools
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider

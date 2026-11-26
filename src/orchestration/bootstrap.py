@@ -9,7 +9,7 @@ two factories exposed here:
 
 * :func:`bootstrap_production` — wires the real adapters behind the
   composition ``Container``. Use it from ``src.main`` /
-  ``src.tasks`` / ``src.mcp`` boot paths.
+  ``src.tasks`` / ``src.api.mcp`` boot paths.
 * :func:`bootstrap_for_tests` — wires in-memory fakes by default and
   accepts optional keyword overrides. Use it from ``tests/`` and
   from any use case that wants a hermetic container.
@@ -18,7 +18,7 @@ Why a dedicated module:
 
 * Use cases (``src/orchestration/...``) depend only on ports, never on
   adapters or Celery objects directly.
-* ``src/api``, ``src/mcp`` and ``src/tasks`` switch from hard-coded
+* ``src/api``, ``src/api/mcp`` and ``src/tasks`` switch from hard-coded
   ``CeleryTaskDispatcher()`` / ``OpenAICompatGatewayFactory()`` to a
   single ``Container`` injection point.
 * Tests build ``Container`` instances without monkeypatching
@@ -153,7 +153,7 @@ _production_container: Container | None = None
 def get_production_container() -> Container:
     """Return the process-wide production container, built once on first use.
 
-    Every entry point (``src.api.deps``, ``src.mcp.tools``,
+    Every entry point (``src.api.deps``, ``src.api.mcp.tools``,
     ``src.orchestration.container_holder``) resolves through this single instance, so the
     process holds exactly one dispatcher / LLM gateway factory / Celery
     control binding rather than one per module.

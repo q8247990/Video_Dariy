@@ -12,7 +12,7 @@ Layer rules enforced here:
 Source layer                Forbidden target module    Owner (per plan)
 ==========================  ========================  =================================
 ``src/api/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
-``src/mcp/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
+``src/api/mcp/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
 ``src/tasks/**``            ``src.infrastructure.*``   Todo 7 (Celery task DI)
 ``src/services/**``         ``src.orchestration.*``      Todo 5 (composition root)
 ``src/services/**``         ``src.infrastructure.*``   Todo 5 (composition root)
@@ -104,13 +104,13 @@ RULES: tuple[BoundaryRule, ...] = (
     ),
     BoundaryRule(
         name="mcp_no_infrastructure_import",
-        source_root="src/mcp",
-        source_module_prefix="src.mcp",
+        source_root="src/api/mcp",
+        source_module_prefix="src.api.mcp",
         target_module_prefix="src.infrastructure",
         owner_todo="Todo 6",
         description=(
             "MCP server and tools must call application services; "
-            "binding Celery or LLM adapters directly from src/mcp is forbidden."
+            "binding Celery or LLM adapters directly from src/api/mcp is forbidden."
         ),
     ),
     BoundaryRule(
@@ -220,13 +220,15 @@ RULES: tuple[BoundaryRule, ...] = (
     ),
     BoundaryRule(
         name="mcp_no_api_import",
-        source_root="src/mcp",
-        source_module_prefix="src.mcp",
+        source_root="src/api/mcp",
+        source_module_prefix="src.api.mcp",
         target_module_prefix="src.api",
+        excluded_target_subprefixes=("src.api.mcp",),
         owner_todo="Todo 6",
         description=(
-            "MCP is a sibling transport, not an API consumer; shared "
-            "dependencies belong in src.db / src.core."
+            "MCP may import its own modules, but not REST dependencies, "
+            "versioned routers, or pagination; shared configuration belongs "
+            "in src.services."
         ),
     ),
     BoundaryRule(
@@ -811,8 +813,8 @@ def test_rules_cover_all_target_layers() -> None:
 
     expected_layers = {
         ("src/api", "src.infrastructure", "Todo 6"),
-        ("src/mcp", "src.infrastructure", "Todo 6"),
-        ("src/mcp", "src.api", "Todo 6"),
+        ("src/api/mcp", "src.infrastructure", "Todo 6"),
+        ("src/api/mcp", "src.api", "Todo 6"),
         ("src/tasks", "src.infrastructure", "Todo 7"),
         ("src/services", "src.orchestration", "Todo 5"),
         ("src/services", "src.infrastructure", "Todo 5"),
@@ -839,6 +841,7 @@ def test_rules_cover_all_target_layers() -> None:
 
 def test_target_matrix_rule_names_and_allowlists() -> None:
     expected = {
+        "mcp_no_api_import": ("src/api/mcp", "src.api", ("src.api.mcp",)),
         "orchestration_no_api_import": ("src/orchestration", "src.api", ()),
         "orchestration_no_tasks_import": ("src/orchestration", "src.tasks", ()),
         "orchestration_no_infrastructure_import": (
@@ -907,6 +910,30 @@ def test_no_remaining_violations() -> None:
         "the listed path re-introduced the import:\n  - "
         + "\n  - ".join(f"{p}: {m}" for p, m in sorted(declared))
     )
+
+
+def test_exactly_one_declarative_base_subclass() -> None:
+    declarative_base_classes: list[tuple[str, str]] = []
+    for root_name in ("src", "tests", "alembic", "scripts", "sampler"):
+        root = PROJECT_ROOT / root_name
+        if not root.exists():
+            continue
+        for path in _iter_python_files(root):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                is_declarative_base = any(
+                    (isinstance(base, ast.Name) and base.id == "DeclarativeBase")
+                    or (isinstance(base, ast.Attribute) and base.attr == "DeclarativeBase")
+                    for base in node.bases
+                )
+                if is_declarative_base:
+                    declarative_base_classes.append(
+                        (str(path.relative_to(PROJECT_ROOT)), node.name)
+                    )
+
+    assert declarative_base_classes == [("src/models/base.py", "Base")]
 
 
 # ---------------------------------------------------------------------------

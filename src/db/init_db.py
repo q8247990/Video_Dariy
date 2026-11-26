@@ -55,7 +55,7 @@ def get_current_alembic_revision() -> str | None:
 
 
 def get_registered_table_names() -> list[str]:
-    from src.db.base import Base
+    from src.models import Base
 
     return sorted(Base.metadata.tables.keys())
 

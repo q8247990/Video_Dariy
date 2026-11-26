@@ -305,7 +305,7 @@ def pg_db_factory(postgres_real_engine: Engine):
 def _truncate_schema(engine: Engine) -> None:
     """清空 schema 内所有业务表，清理真提交测试留下的残留数据。"""
 
-    from src.db.base_class import Base  # local import 避免收集顺序问题
+    from src.models import Base  # local import 避免收集顺序问题
 
     table_names = ", ".join(f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables))
     if not table_names:
