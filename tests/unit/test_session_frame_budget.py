@@ -2,7 +2,7 @@
 
 Drives :func:`src.tasks.analyzer.analyze_session_task` end-to-end against
 real PostgreSQL (``pg_db_factory``, per the repo unit-test convention) with
-a scripted :class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway`
+a scripted :class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway`
 and a fake ``frame_set`` port, mirroring
 ``test_analyzer_frame_plan.py``. The registry read is exercised directly:
 each test seeds the ``frame_sampling_session_frame_limit`` SystemConfig
@@ -55,12 +55,6 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.budget import frame_timestamps
 from src.services.frame_sampling.types import FrameSample, FrameSet
@@ -71,6 +65,12 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

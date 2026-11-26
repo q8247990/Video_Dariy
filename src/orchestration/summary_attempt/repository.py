@@ -67,7 +67,6 @@ from src.models.daily_summary_attempt import (
     ACTIVE_STATUS_PREDICATE,
     DailySummaryGenerationAttempt,
 )
-from src.orchestration.ports.attempt_repository import ClaimedAttempt
 from src.orchestration.summary_attempt.errors import DailySummaryAttemptError
 from src.orchestration.summary_attempt.state_machine import (
     ACTIVE_STATUSES,
@@ -75,6 +74,7 @@ from src.orchestration.summary_attempt.state_machine import (
     DailySummaryAttemptStatus,
     allowed_sources_for,
 )
+from src.ports.attempt_repository import ClaimedAttempt
 
 #: How many times :meth:`DailySummaryAttemptRepository.claim` retries
 #: the insert / lookup pair before giving up. A retry is needed only in

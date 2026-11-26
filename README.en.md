@@ -169,6 +169,7 @@ are stored as ciphertext only; responses return a mask. Keyless local vLLM provi
 | `DATABASE_URL` | PostgreSQL connection string | Keep default for Docker |
 | `REDIS_URL` | Redis connection string | Keep default for Docker |
 | `PLAYBACK_CACHE_ROOT` | HLS playback cache directory | Keep default for Docker |
+| `LOG_DIR` | Per-process JSON file log directory; stdout remains enabled | Default `/data/logs`; keep aligned with the log volume mount |
 | `MCP_TOKEN` | MCP API authentication token | Configure when using MCP |
 
 ### Media Signed URLs and Expiry
@@ -217,6 +218,16 @@ python3 -m scripts.backup_restore_db restore --database-url "<temp-db-url>" --du
   redacts at the log boundary. `redact()` scrubs known secret values, `DATABASE_URL` /
   `REDIS_URL` connection strings, `api_key` / `token` / `password` JSON values, and file
   paths rooted at `VIDEO_ROOT_PATH` / `PLAYBACK_CACHE_ROOT`.
+- **Per-process files and rotation**: supervisord assigns `LOGGING_PROCESS` to `api`,
+  `worker`, `vision-worker`, and `beat`. Each process writes JSON to both stdout and
+  `${LOG_DIR}/<process>.log` (default `/data/logs`; the dev compose bind-mounts `./logs`,
+  while release uses the `log_data` named volume). Uvicorn access/error logs inherit the
+  same root JSON handlers. `deploy/logrotate/video-dairy.conf` is a 30-day,
+  `maxsize 100M` sample using `create`: `WatchedFileHandler` reopens a replaced file,
+  so `copytruncate` and its loss window are unnecessary. Replace the first line with the
+  actual host log directory before installing it as `/etc/logrotate.d/video-dairy`; run
+  logrotate hourly for timely size-based rotation. For a release volume, locate the host
+  path with `docker volume inspect <project>_log_data`.
 - **Correlation**: the outbox `event_id` is the correlation key. The FastAPI middleware
   assigns an `X-Request-ID`; scheduling logs, the outbox publish log, and the Celery worker
   log (`task_id == event_id`) carry the same `correlation_id`, so a single id retrieves the

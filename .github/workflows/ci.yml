@@ -290,7 +290,7 @@ jobs:
           npm run test:unit
 
   # ---------------------------------------------------------------------------
-  # Docker Compose smoke: builds backend + frontend images to validate
+  # Docker Compose smoke: builds backend + frontend + sampler images to validate
   # that the compose pipeline still produces runnable artifacts. Full
   # `docker compose up` lives behind release.yml/runtime smoke (Todo 23).
   # ---------------------------------------------------------------------------
@@ -317,6 +317,12 @@ jobs:
           set -euo pipefail
           docker build --build-arg USE_CN_MIRROR=false \
             -t hm_frontend_smoke -f frontend/Dockerfile ./frontend
+
+      - name: Build sampler image
+        run: |
+          set -euo pipefail
+          docker build --build-arg USE_CN_MIRROR=false \
+            -t hm_sampler_smoke -f sampler/Dockerfile ./sampler
 
   # ---------------------------------------------------------------------------
   # Playwright E2E: gated behind `workflow_dispatch` so it stays out of

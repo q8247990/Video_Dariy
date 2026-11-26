@@ -14,7 +14,7 @@ Covers:
   input path ignored);
 - constructing an :class:`AnalysisPorts` bundle from the fake's own
   methods yields a frozen bundle whose ``frame_set`` is callable;
-- importing ``src.orchestration.bootstrap_fakes`` in a fresh interpreter
+- importing ``tests.fakes.bootstrap_fakes`` in a fresh interpreter
   does not load any ``src.infrastructure`` module (the fake must stay
   hermetic; the check result is printed from the subprocess).
 """
@@ -30,10 +30,10 @@ from typing import Any
 import pytest
 
 from src.infrastructure.frame_sampler.client import SamplerUnavailable
-from src.orchestration.bootstrap_fakes import FakeAnalysisPorts
 from src.services.analysis import AnalysisPorts
 from src.services.frame_sampling.budget import FramePlan
 from src.services.frame_sampling.types import FrameSet
+from tests.fakes.bootstrap_fakes import FakeAnalysisPorts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -174,7 +174,7 @@ def test_bootstrap_fakes_import_does_not_load_infrastructure() -> None:
 
     code = (
         "import sys\n"
-        "import src.orchestration.bootstrap_fakes\n"
+        "import tests.fakes.bootstrap_fakes\n"
         "loaded = [m for m in sys.modules if m.startswith('src.infrastructure')]\n"
         "print(','.join(sorted(loaded)) or 'NOT_LOADED')\n"
     )

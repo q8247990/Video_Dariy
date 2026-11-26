@@ -1,7 +1,10 @@
+import os
+
 from celery import Celery
+from celery.signals import setup_logging
 
 from src.core.config import settings
-from src.core.logging_config import set_correlation_id
+from src.core.logging_config import configure_logging, set_correlation_id
 
 TASK_MODULES = [
     "src.tasks.session_build",
@@ -16,6 +19,15 @@ celery_app = Celery(
     backend=settings.REDIS_URL,
     include=TASK_MODULES,
 )
+
+
+def _on_setup_logging(**kwargs: object) -> None:
+    """Route worker and beat logs through the shared JSON root handlers."""
+    del kwargs
+    configure_logging(process_name=os.getenv("LOGGING_PROCESS", "worker"))
+
+
+setup_logging.connect(_on_setup_logging, weak=False)
 
 
 def _on_task_prerun(sender: object = None, task_id: str = "", **kwargs: object) -> None:
@@ -59,6 +71,9 @@ _wire_correlation_signals()
 
 
 celery_app.conf.update(
+    # Keep configure_logging()'s handlers intact. The setup_logging receiver
+    # also suppresses Celery's own plain-text task handlers.
+    worker_hijack_root_logger=False,
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",

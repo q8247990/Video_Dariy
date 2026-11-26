@@ -2,7 +2,7 @@
 
 Drives :func:`src.tasks.analyzer.analyze_session_task` end-to-end against
 real PostgreSQL (``pg_db_factory``) with a scripted
-:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` and a fake
+:class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway` and a fake
 ``frame_set`` port (the :class:`AnalysisPorts` seam). The real
 :func:`src.services.analysis.plan.build_analysis_plan` is used as the
 ``plan_analysis`` binding so the seeded ``VideoFile.duration_seconds``
@@ -51,12 +51,6 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.orchestration.prompt.compiler import compile_video_recognition_prompt
 from src.orchestration.prompt.contracts import (
     SessionPromptContext,
@@ -82,6 +76,12 @@ from src.services.video_analysis.schemas import (
     SessionSummaryDTO,
 )
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

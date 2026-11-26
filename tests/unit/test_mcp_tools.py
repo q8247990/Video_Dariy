@@ -1,8 +1,18 @@
+import json
+import logging
 from datetime import date, datetime
 
+import pytest
 from sqlalchemy.orm import Session
 
+from src.api.mcp.auth import (
+    MCP_LOG_FIELD_MAX_CHARS,
+    MCP_LOG_TRUNCATION_MARKER,
+    log_mcp_call,
+)
 from src.api.mcp.tools import call_tool, list_tools
+from src.core.config import settings
+from src.core.logging_config import RedactingJsonFormatter
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
@@ -13,6 +23,17 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
+
+MCP_LOGGER_NAME = "src.api.mcp.auth"
+
+
+def _mcp_file_logs(caplog: pytest.LogCaptureFixture) -> list[dict]:
+    formatter = RedactingJsonFormatter()
+    return [
+        json.loads(formatter.format(record))
+        for record in caplog.records
+        if record.name == MCP_LOGGER_NAME and record.getMessage() == "MCP tool call"
+    ]
 
 
 def _setup_source_session_event(db: Session) -> tuple[int, int, int]:
@@ -66,7 +87,10 @@ def test_list_tools_exposes_all_tools() -> None:
     }
 
 
-def test_call_tool_get_daily_summary_success_and_log(pg_db: Session) -> None:
+def test_call_tool_get_daily_summary_success_and_log(
+    pg_db: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
     pg_db.add(
         DailySummary(
             summary_date=date(2026, 2, 26),
@@ -97,6 +121,79 @@ def test_call_tool_get_daily_summary_success_and_log(pg_db: Session) -> None:
     assert rows[0].tool_name == "get_daily_summary"
     assert rows[0].request_json is not None
     assert rows[0].request_json["_meta"]["session_id"] == "session-a"
+    assert rows[0].status == "success"
+
+    file_logs = _mcp_file_logs(caplog)
+    assert len(file_logs) == 1
+    file_log = file_logs[0]
+    assert {
+        "tool_name",
+        "status",
+        "source",
+        "session_id",
+        "user_agent",
+        "request",
+        "response",
+    } <= file_log.keys()
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["status"] == "ok"
+    assert file_log["source"] == "robot-a"
+    assert file_log["session_id"] == "session-a"
+    assert file_log["user_agent"] == "pytest"
+    assert json.loads(file_log["request"]) == rows[0].request_json
+    assert json.loads(file_log["response"]) == rows[0].response_json
+
+
+def test_mcp_file_log_truncates_text_fields_but_preserves_db_payload(
+    pg_db: Session,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
+    request = {
+        "arguments": {"question": "问" * 2500},
+        "_meta": {
+            "source": "source-" + ("s" * 2500),
+            "user_agent": "pytest",
+            "session_id": "session-truncate",
+        },
+    }
+    response = {"error": {"code": "INTERNAL_ERROR", "message": "e" * 2500}}
+
+    log_mcp_call(pg_db, "get_daily_summary", request, response, "failed")
+
+    file_log = _mcp_file_logs(caplog)[0]
+    for field in ("source", "request", "response"):
+        assert len(file_log[field]) == MCP_LOG_FIELD_MAX_CHARS
+        assert file_log[field].endswith(MCP_LOG_TRUNCATION_MARKER)
+    assert file_log["status"] == "error"
+    row = pg_db.query(McpCallLog).one()
+    assert row.request_json == request
+    assert row.response_json == response
+    assert row.status == "failed"
+
+
+def test_mcp_file_log_never_emits_mcp_token_or_authorization(
+    pg_db: Session,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
+    raw_token = "unit-test-mcp-token-that-must-not-leak"
+    monkeypatch.setattr(settings, "MCP_TOKEN", raw_token)
+    request = {
+        "arguments": {"authorization": f"Bearer {raw_token}", "question": raw_token},
+        "_meta": {"source": "robot", "user_agent": "pytest", "session_id": "session-secret"},
+    }
+
+    log_mcp_call(pg_db, "get_daily_summary", request, {"structuredContent": {}}, "success")
+
+    file_log = _mcp_file_logs(caplog)[0]
+    serialized = json.dumps(file_log, ensure_ascii=False)
+    assert raw_token not in serialized
+    assert "Bearer " not in serialized
+    request_summary = json.loads(file_log["request"])
+    assert request_summary["arguments"]["authorization"] == "***"
+    assert request_summary["arguments"]["question"] == "[REDACTED]"
 
 
 def test_call_tool_search_and_media_paths(pg_db: Session) -> None:
@@ -235,7 +332,10 @@ def test_call_tool_ask_home_monitor_success(pg_db: Session, monkeypatch) -> None
     assert len(result["structuredContent"]["referenced_sessions"]) >= 1
 
 
-def test_call_tool_invalid_argument_returns_tool_error(pg_db: Session) -> None:
+def test_call_tool_invalid_argument_returns_tool_error(
+    pg_db: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
     result = call_tool(
         db=pg_db,
         tool_name="get_daily_summary",
@@ -247,3 +347,15 @@ def test_call_tool_invalid_argument_returns_tool_error(pg_db: Session) -> None:
 
     assert result["isError"] is True
     assert result["structuredContent"]["error"]["code"] == "INVALID_ARGUMENT"
+
+    file_log = _mcp_file_logs(caplog)[0]
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["status"] == "error"
+    assert file_log["source"] == "unknown"
+    assert file_log["session_id"] == "session-d"
+    assert file_log["user_agent"] == "unknown"
+    response_summary = json.loads(file_log["response"])
+    error_message = response_summary["structuredContent"]["error"]["message"]
+    assert error_message
+    assert response_summary == result
+    assert pg_db.query(McpCallLog).one().status == "failed"

@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import daily_summaries as daily_summaries_module
+from src.contracts.commands import GenerateDailySummaryCommand
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -45,10 +46,9 @@ from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
-from src.orchestration.pipeline.commands import GenerateDailySummaryCommand
 from src.services.dispatch.claim import create_pending_task_log
+from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 
 def test_generate_all_daily_summaries_route_hits_post_handler(

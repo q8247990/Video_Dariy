@@ -19,13 +19,13 @@ from src.models.task_log import TaskLog
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.maintenance import (
     mark_missing_video_files,
     recover_orphan_pending_tasks,
     recover_timed_out_tasks,
 )
+from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

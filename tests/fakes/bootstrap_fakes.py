@@ -1,14 +1,19 @@
 """In-memory fakes for every port bound by the composition root.
 
-These doubles live next to the composition root (``src/orchestration/``)
+These doubles live **outside** the production package (``tests/fakes/``)
 because they implement the port ``Protocol`` shapes defined in
-:mod:`src.orchestration.ports`. They are intentionally simple:
+:mod:`src.ports` and are only ever consumed by tests and
+``tests.support.bootstrap.bootstrap_for_tests``. Keeping them here means
+``src/**`` contains zero test doubles.
+
+They are intentionally simple:
 
 * No I/O, no broker connections, no Redis.
 * Each fake records every interaction so tests can assert on the call
   sequence without monkeypatching anything in ``src.infrastructure``.
-* ``bootstrap_for_tests`` picks them as defaults; tests may override
-  individual bindings with their own doubles.
+* ``bootstrap_for_tests`` (in :mod:`tests.support.bootstrap`) picks them
+  as defaults; tests may override individual bindings with their own
+  doubles.
 
 The fakes must remain dependency-free — they do not import
 ``src.infrastructure.*`` or any Celery objects, which keeps
@@ -19,9 +24,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
-from src.orchestration.ports.task_control import HeartbeatReport, TaskControlPort
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
+from src.ports.task_control import HeartbeatReport, TaskControlPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 
 # ---------------------------------------------------------------------------
 # TaskDispatcherPort fake
@@ -525,7 +530,7 @@ class FakeAnalysisPorts:
         """Build the deterministic default :class:`FrameSet` (no I/O).
 
         Lazy import mirrors ``plan_analysis``: the module load-time graph
-        of :mod:`src.orchestration.bootstrap_fakes` stays free of the
+        of :mod:`tests.fakes.bootstrap_fakes` stays free of the
         frame-sampling value types (and of ``src.infrastructure``).
         """
         from src.services.frame_sampling.types import FrameSample, FrameSet

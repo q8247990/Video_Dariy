@@ -44,7 +44,7 @@ from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskT
 from src.core.time_utils import _as_utc
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
 from src.services.maintenance.constants import (
     ANALYSIS_BASE_TIMEOUT_SECONDS,

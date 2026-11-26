@@ -24,12 +24,6 @@ from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
 from src.models.task_log import TaskLog
 from src.models.video_source import VideoSource
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeLLMGatewayFactory,
-    FakeTaskControl,
-    FakeTaskDispatcher,
-)
 from src.orchestration.home_profile import generate_entity_appearance_use_case
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.query.tool_service import (
@@ -41,6 +35,12 @@ from src.orchestration.tasks import (
     retry_task_log_use_case,
     stop_task_log_use_case,
 )
+from tests.fakes.bootstrap_fakes import (
+    FakeLLMGatewayFactory,
+    FakeTaskControl,
+    FakeTaskDispatcher,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
 # Shared helpers

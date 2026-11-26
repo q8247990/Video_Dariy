@@ -4,10 +4,10 @@ from sqlalchemy.orm import Session
 
 from src.core.exceptions import DomainError
 from src.core.provider_key_crypto import decrypt_provider_api_key
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
 from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.orchestration.qa.errors import QAProviderNotConfiguredError
 from src.orchestration.qa.schemas import QARequest, QAResult
+from src.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.llm_qos import enforce_token_quota
 from src.services.provider_selector import PROVIDER_TYPE_QA, find_enabled_provider
 

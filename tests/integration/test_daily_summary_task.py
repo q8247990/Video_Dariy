@@ -4,9 +4,9 @@ Wave 1 rewrote the analyzer-cluster tests to drive the public Celery
 task entry :func:`src.tasks.analyzer.analyze_session_task.run` through
 the :class:`src.orchestration.bootstrap.Container` holder, with the LLM
 gateway replaced by an in-memory
-:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` and
+:class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway` and
 the analyzer helpers by an
-:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts` bundle
+:class:`~tests.fakes.bootstrap_fakes.FakeAnalysisPorts` bundle
 — the "group + base-action" pattern. This file ports the same
 pattern to the summarizer cluster:
 
@@ -22,14 +22,14 @@ pattern to the summarizer cluster:
   (e.g. deterministic ``now``, threshold override);
 
 * dispatch behaviour is asserted through the
-  :class:`~src.orchestration.bootstrap_fakes.FakeTaskDispatcher`
+  :class:`~tests.fakes.bootstrap_fakes.FakeTaskDispatcher`
   records attached to the container — the container seam is the
   :func:`src.orchestration.container_holder.get_container` call's
   ``dispatcher`` port, so replacing the port's binding eliminates the
   need to monkey-patch the internal helper;
 
 * single-pass vs serial is proven by counting
-  :meth:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway.chat_completion`
+  :meth:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway.chat_completion`
   calls and asserting the final ``DailySummary`` row — neither the
   private :data:`~src.services.summarizer.contracts.SERIAL_SPLIT_PROMPT_THRESHOLD`
   constant nor the internal ``detail_json["summary_mode"]`` tag
@@ -70,12 +70,6 @@ from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeTaskDispatcher,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.dispatch.claim import create_pending_task_log
 from src.services.home_timezone import local_day_bounds
 from src.tasks import _summarizer_orchestration, summarizer
@@ -83,6 +77,12 @@ from src.tasks._summarizer_orchestration import (
     run_daily_summary_generation,
     run_dispatch_scheduled,
 )
+from tests.fakes.bootstrap_fakes import (
+    FakeTaskDispatcher,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

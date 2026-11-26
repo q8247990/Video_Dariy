@@ -21,9 +21,11 @@ import sys
 from collections.abc import Iterator
 from logging.handlers import WatchedFileHandler
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from src import main as main_module
 from src.core import logging_config
 from src.core.config import Settings, settings
 from src.core.logging_config import (
@@ -71,6 +73,24 @@ def test_log_dir_default() -> None:
 def test_log_dir_reads_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("LOG_DIR", str(tmp_path))
     assert Settings(_env_file=None).LOG_DIR == str(tmp_path)
+
+
+def test_uvicorn_inherits_managed_root_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = main_module.UVICORN_LOG_CONFIG
+    assert config["disable_existing_loggers"] is False
+    assert "handlers" not in config
+    assert "formatters" not in config
+    for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi"):
+        logger_config = config["loggers"][logger_name]
+        assert logger_config["handlers"] == []
+        assert logger_config["propagate"] is True
+
+    run = Mock()
+    monkeypatch.setattr(main_module.uvicorn, "run", run)
+    main_module._run_api()
+
+    assert run.call_args.kwargs["log_config"] is config
+    assert run.call_args.kwargs["access_log"] is True
 
 
 # ---------------------------------------------------------------------------

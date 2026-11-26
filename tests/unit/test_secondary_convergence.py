@@ -17,13 +17,13 @@ from sqlalchemy.orm import Session
 from src.api.error_status import BusinessCode, status_for_response_code
 from src.models.chat_query_log import ChatQueryLog
 from src.models.llm_provider import LLMProvider
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
+from src.orchestration.qa.schemas import QARequest
+from src.orchestration.qa.service import QAService
+from tests.fakes.bootstrap_fakes import (
     FakeLLMGateway,
     FakeLLMGatewayFactory,
 )
-from src.orchestration.qa.schemas import QARequest
-from src.orchestration.qa.service import QAService
+from tests.support.bootstrap import bootstrap_for_tests
 
 
 def _build_provider(

@@ -33,6 +33,11 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Make ``tests.fakes`` / ``tests.support`` importable contextually: pytest
+# prepends this root, so ``from tests.fakes import ...`` works regardless of
+# the invoking cwd. Production ``src/**`` must never import ``tests.*``
+# (enforced by tests/architecture/test_dependency_boundaries.py).
+pythonpath = ["."]
 markers = [
     "integration: 需要真实外部依赖（如 LLM）的集成测试",
     "postgres: 需要真实 PostgreSQL 的集成测试（必须显式提供 DATABASE_URL 环境变量）",

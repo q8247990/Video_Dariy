@@ -181,14 +181,31 @@ class RedactingJsonFormatter(logging.Formatter):
     message. Structured extra fields (``*args`` keyword ``extra=`` dict)
     are NOT spread into the JSON — we deliberately keep the output flat
     and predictable for machine parsing and log-scanner friendliness.
-    The conventional ``task_id`` extra is the one current exception;
+    Only ``task_id`` and the explicit MCP audit schema are included;
     subclasses can extend :meth:`_extra_fields` for future schemas.
     """
 
+    _MCP_EXTRA_FIELDS = (
+        "tool_name",
+        "status",
+        "source",
+        "session_id",
+        "user_agent",
+        "request",
+        "response",
+    )
+
     def _extra_fields(self, record: logging.LogRecord) -> dict[str, object]:
-        """Return optional structured fields included in the JSON payload."""
+        """Return allow-listed structured fields included in the JSON payload."""
+        fields: dict[str, object] = {}
         task_id = getattr(record, "task_id", None)
-        return {"task_id": task_id} if task_id is not None else {}
+        if task_id is not None:
+            fields["task_id"] = task_id
+        for name in self._MCP_EXTRA_FIELDS:
+            value = getattr(record, name, None)
+            if value is not None:
+                fields[name] = redact(value) if isinstance(value, str) else value
+        return fields
 
     def format(self, record: logging.LogRecord) -> str:
         message = super().format(record)

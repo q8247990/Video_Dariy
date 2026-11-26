@@ -5,7 +5,7 @@ Retry is orchestration, not a pure business rule: it reads a
 transition when needed, and then hands a command to the async dispatcher.
 That is precisely the application layer's job, so the function now lives
 here and depends only on
-:class:`~src.orchestration.ports.task_dispatcher.TaskDispatcherPort`.
+:class:`~src.ports.task_dispatcher.TaskDispatcherPort`.
 
 Behaviour is intentionally unchanged from the service version:
 
@@ -28,6 +28,11 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.contracts.commands import (
+    AnalyzeSessionCommand,
+    GenerateDailySummaryCommand,
+    SessionBuildCommand,
+)
 from src.core.pipeline_constants import (
     ScanMode,
     SessionAnalysisStatus,
@@ -37,12 +42,7 @@ from src.core.pipeline_constants import (
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.pipeline.commands import (
-    AnalyzeSessionCommand,
-    GenerateDailySummaryCommand,
-    SessionBuildCommand,
-)
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.dispatch import (
     build_dedupe_key,
     ensure_dict_detail,

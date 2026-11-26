@@ -3,12 +3,12 @@
 The Celery task ``analyze_session_task`` is exercised end-to
 end against real PostgreSQL (the
 ``pg_db_factory`` / ``pg_db`` fixtures) and a scripted
-:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.ports.llm_gateway.LLMGatewayFactoryPort`
 injected through the task-layer container holder
 (:func:`src.orchestration.container_holder.set_container_for_tests`). The analyzer
 pipeline's media-layout helpers are wired through
-:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts` and the
-:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway`
+:class:`~tests.fakes.bootstrap_fakes.FakeAnalysisPorts` and the
+:class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway`
 scripted responses, so no test reaches into ``src.tasks._analyzer_orchestration``
 module namespace.
 
@@ -45,12 +45,6 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.analysis.execute import ClaimGuards, get_or_create_checkpoint
 from src.services.analysis.plan import SubChunkPlan
 from src.services.video_analysis.schemas import (
@@ -60,6 +54,12 @@ from src.services.video_analysis.schemas import (
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

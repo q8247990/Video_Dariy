@@ -12,7 +12,7 @@ checkpoints.
 
 The image-mode behaviour proof drives
 :func:`src.services.analysis.execute.execute_sub_chunk` with a
-:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` — the
+:class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway` — the
 same fake as ``test_analyzer_image_payload.py`` — so no network call
 happens.
 """
@@ -27,7 +27,6 @@ from typing import Any
 import pytest
 
 from src.models.llm_provider import LLMProvider
-from src.orchestration.bootstrap_fakes import ScriptedVisionGateway
 from src.services.analysis.execute import (
     FRAMES_FINGERPRINT_PREFIX,
     VIDEO_FINGERPRINT_PREFIX,
@@ -45,6 +44,7 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
+from tests.fakes.bootstrap_fakes import ScriptedVisionGateway
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 USER_PROMPT = "请逐帧描述画面"

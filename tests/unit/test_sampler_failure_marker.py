@@ -45,16 +45,16 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.analysis.execute import PROVISIONAL_FRAMES_FINGERPRINT
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = PROJECT_ROOT / "src"

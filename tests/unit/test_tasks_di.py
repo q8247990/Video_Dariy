@@ -27,15 +27,15 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy.orm import Session
 
+from src.contracts.commands import AnalyzeSessionCommand
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeLLMGatewayFactory, FakeTaskDispatcher
-from src.orchestration.pipeline.commands import AnalyzeSessionCommand
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance import dispatch_hot_builds
 from src.tasks.session_build import run_hot_build
+from tests.fakes.bootstrap_fakes import FakeLLMGatewayFactory, FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 
 @pytest.fixture(autouse=True)

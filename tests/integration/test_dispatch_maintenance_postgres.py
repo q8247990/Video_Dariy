@@ -46,7 +46,6 @@ from src.models.task_log import TaskLog
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.dispatch.claim import create_pending_task_log
 from src.services.dispatch.worker_bind import bind_or_create_running_task_log
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
@@ -55,6 +54,8 @@ from src.services.maintenance.unleased_recovery import (
     recover_unleased_pending_tasks,
 )
 from src.tasks.task_maintenance import heartbeat
+from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 pytestmark = pytest.mark.postgres
 
@@ -579,8 +580,6 @@ def test_lease_expired_analysis_recovery_redispatches(
     postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``resume_lost_analysis`` re-dispatches the analyzer on the lease-expiry path."""
-    from src.orchestration.bootstrap import bootstrap_for_tests
-    from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 
     dispatcher = FakeTaskDispatcher()
     container = bootstrap_for_tests(dispatcher=dispatcher)

@@ -41,8 +41,6 @@ from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.dispatch.cancel import (
     TaskCancellationRequested,
     ensure_task_not_cancelled,
@@ -68,6 +66,8 @@ from src.services.maintenance.retention import cleanup_old_task_logs
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import recover_orphan_pending_tasks
 from src.services.pipeline_state import TASK_LOG_ALLOWED_TRANSITIONS, finalize_task_log_cas
+from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
 # Test fixtures

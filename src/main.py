@@ -1,11 +1,15 @@
 # 以此项目纪念我亲爱的糖糖，愿你在喵星，也能看到家里，看到你的栗子哥哥，和永远爱你的爸爸妈妈。
 import hmac
 import logging
+import os
 import sys
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
+import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,8 +29,19 @@ from src.db.metrics import metrics_snapshot
 from src.db.readiness import readiness_checks
 from src.db.session import engine
 
+UVICORN_LOG_CONFIG: dict[str, Any] = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "loggers": {
+        "uvicorn": {"handlers": [], "level": "INFO", "propagate": True},
+        "uvicorn.error": {"handlers": [], "level": "INFO", "propagate": True},
+        "uvicorn.access": {"handlers": [], "level": "INFO", "propagate": True},
+        "uvicorn.asgi": {"handlers": [], "level": "INFO", "propagate": True},
+    },
+}
+
 if "pytest" not in sys.modules:
-    configure_logging()
+    configure_logging(process_name=os.getenv("LOGGING_PROCESS", "api"))
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +84,31 @@ class LocaleMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def _warn_if_playback_cache_under_video_root() -> None:
+    """Warn when the playback cache root sits inside the video root (NAS burn).
+
+    Merged session playback caches are written under ``PLAYBACK_CACHE_ROOT``;
+    if that root is nested inside ``VIDEO_ROOT_PATH`` the caches land on the
+    NAS video share and inflate it without bound. Both paths are resolved
+    (``..`` and symlinks collapsed) before the containment check so a
+    symlinked or ``..``-traversing config still triggers. Non-fatal by design:
+    the operator is warned, startup proceeds.
+    """
+    video_root = Path(settings.VIDEO_ROOT_PATH).resolve()
+    cache_root = Path(settings.PLAYBACK_CACHE_ROOT).resolve()
+    if cache_root != video_root and video_root in cache_root.parents:
+        logger.warning(
+            "PLAYBACK_CACHE_ROOT (%s) is inside VIDEO_ROOT_PATH (%s); merged "
+            "playback caches will be written onto the video share. Move "
+            "PLAYBACK_CACHE_ROOT outside the video root to avoid inflating it.",
+            cache_root,
+            video_root,
+        )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    _warn_if_playback_cache_under_video_root()
     init_db()
     yield
 
@@ -185,3 +223,17 @@ def health_bootstrap() -> dict[str, object]:
         "registered_table_count": len(get_registered_table_names()),
         "registered_tables": get_registered_table_names(),
     }
+
+
+def _run_api() -> None:
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=8000,
+        log_config=UVICORN_LOG_CONFIG,
+        access_log=True,
+    )
+
+
+if __name__ == "__main__":
+    _run_api()

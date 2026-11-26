@@ -8,7 +8,7 @@ returns frames, the execute path must send an interleaved ``text``/
 byte-for-byte.
 
 The tests drive the public :func:`src.services.analysis.execute.execute_sub_chunk`
-seam with a :class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` —
+seam with a :class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway` —
 the same fake the raw_mp4 regression test (``test_analyzer_raw_mp4_payload.py``)
 uses — so no network call happens; every assertion reads the gateway's
 recorded ``calls`` log (full kwargs, including the message content and the
@@ -21,7 +21,6 @@ import base64
 from typing import Any
 
 from src.models.llm_provider import LLMProvider
-from src.orchestration.bootstrap_fakes import ScriptedVisionGateway
 from src.services.analysis.execute import (
     SubChunkRunResult,
     execute_sub_chunk,
@@ -35,6 +34,7 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
+from tests.fakes.bootstrap_fakes import ScriptedVisionGateway
 
 USER_PROMPT = "请逐帧描述画面"
 VIDEO_DATA_URL = "data:video/mp4;base64,AAAA"

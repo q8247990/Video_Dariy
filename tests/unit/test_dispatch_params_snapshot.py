@@ -6,16 +6,16 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.contracts.commands import (
+    AnalyzeSessionCommand,
+    GenerateDailySummaryCommand,
+    SessionBuildCommand,
+)
 from src.core.celery_app import celery_app
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
 from src.models.video_source import VideoSource
-from src.orchestration.pipeline.commands import (
-    AnalyzeSessionCommand,
-    GenerateDailySummaryCommand,
-    SessionBuildCommand,
-)
 from src.services.maintenance.hot_scheduling import dispatch_hot_builds
 
 

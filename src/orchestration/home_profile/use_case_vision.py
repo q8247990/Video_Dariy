@@ -3,7 +3,7 @@
 The entity-appearance generation flow previously lived inside
 :mod:`src.api.v1.endpoints.home_profile` and reached into the LLM
 gateway adapter directly. That has been moved here behind the
-:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.ports.llm_gateway.LLMGatewayFactoryPort`
 provided by the composition root, so the endpoint layer stays free of
 ``src.infrastructure.*`` imports while the orchestration logic is
 reusable from CLI / MCP entry points.
@@ -66,7 +66,7 @@ def generate_entity_appearance_use_case(
 
     Mirrors the legacy :func:`src.api.v1.endpoints.home_profile.generate_entity_appearance`
     endpoint, but resolves the LLM gateway through
-    :class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort` rather
+    :class:`~src.ports.llm_gateway.LLMGatewayFactoryPort` rather
     than constructing :class:`OpenAICompatGatewayFactory` directly. The
     prompt, temperature, ``max_tokens`` and the friendly error mapping
     are kept identical to preserve the existing HTTP body shapes and

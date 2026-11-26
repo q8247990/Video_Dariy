@@ -20,7 +20,7 @@ image-input / frame-sampling split (ADR
 
 The tests drive the public :func:`analyze_session_task` Celery entry
 through the task-layer container holder; the
-:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway`
+:class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway`
 records every LLM call's kwargs (including the ``extra_body`` and the
 video / image URLs embedded in the user message) so the assertions read
 off the recorded call log instead of patching any internal symbol.
@@ -40,12 +40,6 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.analysis.contracts import RAW_MP4_NUM_FRAMES
 from src.services.frame_sampling import INPUT_MODE_IMAGE, INPUT_MODE_VIDEO, resolve_input_mode
 from src.services.video_analysis.schemas import (
@@ -55,6 +49,12 @@ from src.services.video_analysis.schemas import (
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 SessionFactory = Callable[[], Session]
 

@@ -29,7 +29,7 @@ from typing import Any
 from src.core.i18n import DEFAULT_LOCALE, t
 from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
+from src.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.frame_sampling.budget import (
     FramePlan,
     FramePlanImpossible,
@@ -182,7 +182,7 @@ def check_provider_connectivity(
         llm_factory: :class:`LLMGatewayFactoryPort` to build the probe
             gateway from. Composition-root callers (the production
             FastAPI endpoint) pass ``container.llm_factory``; tests can
-            pass a :class:`~src.orchestration.bootstrap_fakes.FakeLLMGatewayFactory`
+            pass a :class:`~tests.fakes.bootstrap_fakes.FakeLLMGatewayFactory`
             to avoid any network round-trip.
 
     Returns:

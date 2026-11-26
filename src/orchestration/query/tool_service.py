@@ -25,13 +25,13 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from src.core.i18n.locale_directive import get_mcp_field_description, get_mcp_tool_description
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
 from src.orchestration.query.schemas import (
     DateRange,
     EventFilters,
     TimeRange,
 )
 from src.orchestration.query.service import HomeQueryService
+from src.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.home_timezone import get_home_timezone
 
 

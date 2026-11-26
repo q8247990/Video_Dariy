@@ -2,7 +2,7 @@ from typing import Protocol, runtime_checkable
 
 from sqlalchemy.orm import Session
 
-from src.orchestration.pipeline.commands import (
+from src.contracts.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,
     SessionBuildCommand,

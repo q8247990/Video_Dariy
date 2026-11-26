@@ -78,17 +78,11 @@ services:
       DEFAULT_LOCALE: ${DEFAULT_LOCALE:-zh-CN}
       VIDEO_ROOT_PATH: /data/videos
       PLAYBACK_CACHE_ROOT: /data/hls
+      LOG_DIR: ${LOG_DIR:-/data/logs}
       DEFAULT_ADMIN_USERNAME: ${DEFAULT_ADMIN_USERNAME:-admin}
       DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:?set DEFAULT_ADMIN_PASSWORD in .env}
       DB_INIT_MAX_RETRIES: ${DB_INIT_MAX_RETRIES:-120}
       DB_INIT_RETRY_INTERVAL_SECONDS: ${DB_INIT_RETRY_INTERVAL_SECONDS:-2}
-      # Informational only: the backend does NOT read this variable. The
-      # effective sampler endpoint is the SystemConfig key `frame_sampler_url`
-      # (the client reads it from the config registry; see sampler/README.md,
-      # "Docker Compose"). It exists so operators can find the endpoint at
-      # the compose level; the sampler itself only starts with
-      # `--profile sampler`.
-      FRAME_SAMPLER_URL: http://sampler:18080
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,6 +93,7 @@ services:
     volumes:
       - ./xiaomi_video:/data/videos
       - ./data:/data
+      - ./logs:/data/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:

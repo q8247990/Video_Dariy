@@ -9,6 +9,7 @@ env:
   REGISTRY: ghcr.io
   BACKEND_IMAGE: ghcr.io/q8247990/video_dariy/backend
   FRONTEND_IMAGE: ghcr.io/q8247990/video_dariy/frontend
+  SAMPLER_IMAGE: ghcr.io/q8247990/video_dariy/sampler
 
 permissions:
   contents: write
@@ -63,6 +64,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build and push sampler image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./sampler
+          file: ./sampler/Dockerfile
+          push: true
+          build-args: USE_CN_MIRROR=false
+          tags: |
+            ${{ env.SAMPLER_IMAGE }}:${{ steps.version.outputs.VERSION }}
+            ${{ env.SAMPLER_IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Prepare release compose file
         run: |
           sed "s|\${IMAGE_TAG:-latest}|${{ steps.version.outputs.VERSION }}|g" \
@@ -102,6 +116,7 @@ jobs:
 
             - Backend: `${{ env.BACKEND_IMAGE }}:${{ steps.version.outputs.VERSION }}`
             - Frontend: `${{ env.FRONTEND_IMAGE }}:${{ steps.version.outputs.VERSION }}`
+            - Sampler: `${{ env.SAMPLER_IMAGE }}:${{ steps.version.outputs.VERSION }}`
           files: |
             docker-compose-${{ steps.version.outputs.VERSION }}.yml
           draft: false

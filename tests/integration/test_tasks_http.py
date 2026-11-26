@@ -11,7 +11,7 @@ approach. The new contract:
 * Inject a hermetic :class:`~src.orchestration.bootstrap.Container` via
   :func:`src.orchestration.container_holder.set_container_for_tests` so the
   :func:`src.api.deps.get_pipeline_orchestrator` dependency picks up the
-  :class:`~src.orchestration.bootstrap_fakes.FakeTaskDispatcher` / fake task
+  :class:`~tests.fakes.bootstrap_fakes.FakeTaskDispatcher` / fake task
   control — orchestrator / use case code paths are exercised end to end.
 * Use :class:`~src.api.error_status.ResponseStatusMiddleware` so that the
   business-code → HTTP-status mapping (4002 → 404, 4004 → 409, 5001 → 502)
@@ -43,6 +43,11 @@ import src.api.deps as api_deps
 import src.db.session as db_session_module
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import tasks
+from src.contracts.commands import (
+    AnalyzeSessionCommand,
+    GenerateDailySummaryCommand,
+    SessionBuildCommand,
+)
 from src.core.pipeline_constants import (
     ScanMode,
     SessionAnalysisStatus,
@@ -54,14 +59,9 @@ from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
-from src.orchestration.pipeline.commands import (
-    AnalyzeSessionCommand,
-    GenerateDailySummaryCommand,
-    SessionBuildCommand,
-)
-from src.orchestration.ports.task_control import TaskControlPort
+from src.ports.task_control import TaskControlPort
+from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
 # Container teardown helpers

@@ -12,7 +12,7 @@ from src.db.session import get_db
 from src.models.admin_user import AdminUser
 from src.orchestration.bootstrap import Container
 from src.orchestration.container_holder import get_container
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 from src.schemas.auth import TokenData
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")

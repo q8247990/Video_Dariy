@@ -17,9 +17,10 @@ assert on the public :func:`get_correlation_id` boundary.
 
 from __future__ import annotations
 
-from celery.signals import task_postrun, task_prerun
+import pytest
+from celery.signals import setup_logging, task_postrun, task_prerun
 
-from src.core import celery_app  # noqa: F401  (side effect: wires signals)
+from src.core import celery_app
 from src.core.logging_config import (
     CORRELATION_CONTEXT,
     get_correlation_id,
@@ -43,3 +44,27 @@ def test_task_prerun_with_empty_task_id_leaves_correlation_none() -> None:
     assert get_correlation_id() is None
     task_postrun.send(sender=None)
     assert CORRELATION_CONTEXT.get() is None
+
+
+@pytest.mark.parametrize("process_name", ("worker", "vision-worker", "beat"))
+def test_setup_logging_signal_uses_process_environment(
+    monkeypatch: pytest.MonkeyPatch, process_name: str
+) -> None:
+    configured: list[str] = []
+    monkeypatch.setenv("LOGGING_PROCESS", process_name)
+    monkeypatch.setattr(
+        celery_app,
+        "configure_logging",
+        lambda **kwargs: configured.append(kwargs["process_name"]),
+    )
+
+    setup_logging.send(
+        sender=None,
+        loglevel=20,
+        logfile=None,
+        format=None,
+        colorize=False,
+    )
+
+    assert configured == [process_name]
+    assert celery_app.celery_app.conf.worker_hijack_root_logger is False

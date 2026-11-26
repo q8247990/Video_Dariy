@@ -17,7 +17,7 @@ from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
+from src.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
 from src.services.analysis.contracts import RAW_MP4_NUM_FRAMES, LateWorkerFencingError
 from src.services.analysis.plan import SubChunkPlan, sub_chunk_fingerprint
 from src.services.dispatch import renew_task_lease

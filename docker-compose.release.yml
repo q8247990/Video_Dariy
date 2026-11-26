@@ -8,7 +8,7 @@
 # PROVIDER_KEY_ENCRYPTION_KEY（v1:<Fernet key> 格式）、DEFAULT_ADMIN_PASSWORD。
 # 离线交付包的精简版 compose 同样要求这些密钥。
 #
-# 4-container topology: postgres / redis / backend / frontend.
+# 5-container topology: postgres / redis / backend / frontend / sampler.
 # The backend container hosts uvicorn, two celery workers, celery beat and the
 # outbox publisher via supervisord (see supervisord.conf).
 
@@ -73,6 +73,7 @@ services:
       PROVIDER_KEY_ENCRYPTION_KEY: ${PROVIDER_KEY_ENCRYPTION_KEY:?set PROVIDER_KEY_ENCRYPTION_KEY in .env}
       VIDEO_ROOT_PATH: /data/videos
       PLAYBACK_CACHE_ROOT: /data/hls
+      LOG_DIR: ${LOG_DIR:-/data/logs}
       DEFAULT_ADMIN_USERNAME: ${DEFAULT_ADMIN_USERNAME:-admin}
       DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:?set DEFAULT_ADMIN_PASSWORD in .env}
       DB_INIT_MAX_RETRIES: ${DB_INIT_MAX_RETRIES:-180}
@@ -87,6 +88,7 @@ services:
     volumes:
       - ${VIDEO_HOST_PATH:-./videos}:/data/videos
       - app_data:/data
+      - log_data:/data/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -126,10 +128,32 @@ services:
     networks:
       - app_bridge
 
+  sampler:
+    image: ghcr.io/q8247990/video_dariy/sampler:${IMAGE_TAG:-latest}
+    container_name: hm_sampler
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SAMPLER_PORT: "18080"
+      SAMPLER_ALLOWED_ROOTS: /data/videos
+    ports:
+      - "18080:18080"
+    volumes:
+      - ${VIDEO_HOST_PATH:-./videos}:/data/videos:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:18080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - app_bridge
+
 volumes:
   postgres_data:
   redis_data:
   app_data:
+  log_data:
 
 networks:
   app_bridge:

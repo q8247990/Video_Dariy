@@ -5,23 +5,19 @@ not import the application implementation. This Protocol is the shared
 type seam; the concrete repository in
 :mod:`src.orchestration.summary_attempt.repository` satisfies it
 structurally.
+
+The row shape is expressed through the domain-level
+:class:`~src.domain.attempt.AttemptRecord` Protocol so this port never
+imports ``src.models`` (ports may depend only on ports, contracts and
+domain per ADR 0018).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
-from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-
-
-@dataclass(frozen=True)
-class ClaimedAttempt:
-    """Result of claiming the per-date active attempt slot."""
-
-    attempt: DailySummaryGenerationAttempt
-    created: bool
+from src.domain.attempt import AttemptRecord, ClaimedAttempt
 
 
 class AttemptRepositoryPort(Protocol):
@@ -36,7 +32,7 @@ class AttemptRepositoryPort(Protocol):
         task_log_id: int | None,
     ) -> ClaimedAttempt: ...
 
-    def find_active_for_date(self, summary_date: date) -> DailySummaryGenerationAttempt | None: ...
+    def find_active_for_date(self, summary_date: date) -> AttemptRecord | None: ...
 
     def mark_running(
         self,
@@ -44,7 +40,7 @@ class AttemptRepositoryPort(Protocol):
         *,
         events_count: int | None = None,
         input_token_estimate: int | None = None,
-    ) -> DailySummaryGenerationAttempt | None: ...
+    ) -> AttemptRecord | None: ...
 
     def mark_failed(
         self,
@@ -53,14 +49,14 @@ class AttemptRepositoryPort(Protocol):
         error_type: str,
         last_error: str,
         failure_reason: str,
-    ) -> DailySummaryGenerationAttempt | None: ...
+    ) -> AttemptRecord | None: ...
 
     def mark_cancelled(
         self,
         attempt_id: int,
         *,
         last_error: str,
-    ) -> DailySummaryGenerationAttempt | None: ...
+    ) -> AttemptRecord | None: ...
 
 
 __all__ = ["AttemptRepositoryPort", "ClaimedAttempt"]

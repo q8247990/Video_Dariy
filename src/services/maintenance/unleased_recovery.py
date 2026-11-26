@@ -57,7 +57,7 @@ from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.core.time_utils import _as_utc
 from src.models.task_log import TaskLog
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
 from src.services.pipeline_state import apply_task_status
 

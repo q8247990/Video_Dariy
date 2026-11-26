@@ -69,7 +69,7 @@ class BoundaryRule:
         excluded_target_subprefixes: Optional iterable of dotted prefixes
             that are **allowed** even though they sit under
             ``target_module_prefix``. Used to carve out shared types (the
-            ``src.orchestration.ports.*`` Protocol definitions are
+            ``src.ports.*`` Protocol definitions are
             intentionally importable from any layer).
         excluded_source_subpaths: Optional iterable of source files (relative
             to the repo root) exempt from the rule — e.g. the composition
@@ -88,6 +88,18 @@ class BoundaryRule:
     excluded_source_subpaths: tuple[str, ...] = ()
     owner_todo: str = ""
     description: str = ""
+    # ``source_module_prefix == "src"`` (the ``src_no_tests_import`` rule) is a
+    # whole-tree rule; the blanket ``src`` prefix would shadow the ``tests``
+    # target, so those rules match the file's real ``src.<root>`` module
+    # instead. Failure messages still record the offending module.
+    whole_tree: bool = False
+
+    def matches_source(self, module: str) -> bool:
+        if not self.whole_tree:
+            return module.startswith(self.source_module_prefix)
+        if not module.startswith("src."):
+            return False
+        return not module.startswith("src.tests")
 
 
 RULES: tuple[BoundaryRule, ...] = (
@@ -135,11 +147,11 @@ RULES: tuple[BoundaryRule, ...] = (
         # write-only audit-row helper called from ``src.services.pipeline_state``
         # so the append-only audit row sits in the same transaction as
         # the state-machine CAS UPDATE — it is the same shape of
-        # shared helper as ``src.orchestration.ports`` (by-design
+        # shared helper as ``src.ports`` (by-design
         # importable from every layer; not an orchestrator / use case /
         # schema).
         #
-        # ``src.orchestration.pipeline.commands`` carries the
+        # ``src.contracts.commands`` carries the
         # ``SessionBuildCommand`` / ``AnalyzeSessionCommand`` / etc.
         # frozen DTOs the ``TaskDispatcherPort`` Protocol references
         # by name; a service that drives a dispatch must be able to
@@ -147,7 +159,7 @@ RULES: tuple[BoundaryRule, ...] = (
         # case / schema logic — importable from every layer for the
         # same reason ``ports`` are.
         #
-        # ``src.orchestration.pipeline.commands`` / ``src.orchestration.ports.*``
+        # ``src.contracts.commands`` / ``src.ports.*``
         # are the write-only dispatch-command seam the lease-recovery
         # policy uses to bind the ``OutboxEvent`` to the recovered
         # ``task_log`` in the **same** transaction as the recovery's
@@ -155,19 +167,19 @@ RULES: tuple[BoundaryRule, ...] = (
         # sits in the same transaction as the state-machine CAS"
         # shape that justifies ``src.orchestration.transition_log``.
         excluded_target_subprefixes=(
-            "src.orchestration.ports",
+            "src.ports",
             "src.orchestration.transition_log",
-            "src.orchestration.pipeline.commands",
-            "src.orchestration.pipeline.commands",
-            "src.orchestration.ports",
+            "src.contracts.commands",
+            "src.contracts.commands",
+            "src.ports",
         ),
         owner_todo="Todo 5",
         description=(
             "Services are pure business rules; they must not depend on "
             "application-layer use cases / orchestrators / schemas. "
-            "``src.orchestration.ports.*`` Protocol definitions, "
+            "``src.ports.*`` Protocol definitions, "
             "``src.orchestration.transition_log.*`` audit-row writers, "
-            "``src.orchestration.pipeline.commands.*`` command DTOs, and "
+            "``src.contracts.commands.*`` command DTOs, and "
             "``src.orchestration.outbox.{contracts,enqueue}.*`` outbox-row "
             "writers are intentionally importable from every layer."
         ),
@@ -349,6 +361,24 @@ RULES: tuple[BoundaryRule, ...] = (
             "any other src module, including core or sibling domain modules."
         ),
     ),
+    # Wave 2 / todo 11 moves the test doubles and the hermetic test
+    # container out of the production package into ``tests/fakes`` /
+    # ``tests/support``. Production code must never import test code.
+    BoundaryRule(
+        name="src_no_tests_import",
+        source_root="src",
+        source_module_prefix="src",
+        target_module_prefix="tests",
+        whole_tree=True,
+        owner_todo="Todo 8",
+        description=(
+            "Production packages must not import test code: fakes, the "
+            "hermetic test container, or any other tests.* helper are "
+            "test-only seams. The rule is scoped to the ``src.<root>`` "
+            "packages so the ``tests`` target is not shadowed by the "
+            "``src`` prefix."
+        ),
+    ),
 )
 
 
@@ -471,7 +501,7 @@ def _is_excluded(imported: str, rule: BoundaryRule) -> bool:
     """Return True if ``imported`` falls under a rule's exclusion list.
 
     The exclusion list lets a rule carve out shared types — e.g.
-    ``src.orchestration.ports.*`` Protocols are importable from any layer.
+    ``src.ports.*`` Protocols are importable from any layer.
     """
 
     return any(
@@ -654,7 +684,7 @@ def _detect_violations() -> list[tuple[str, str, int, str]]:
                 for excluded in rule.excluded_source_subpaths
             ):
                 continue
-            if not module.startswith(rule.source_module_prefix):
+            if not rule.matches_source(module):
                 # Defensive: should never trigger because we already rglob
                 # from ``rule.source_root``, but keep the guard so the rule
                 # stays composable if extended in the future.
@@ -831,6 +861,7 @@ def test_rules_cover_all_target_layers() -> None:
         ("src/ports", "src", "Todo 8"),
         ("src/contracts", "src", "Todo 8"),
         ("src/domain", "src", "Todo 8"),
+        ("src", "tests", "Todo 8"),
     }
     actual_layers = {(r.source_root, r.target_module_prefix, r.owner_todo) for r in RULES}
     missing = expected_layers - actual_layers
@@ -910,6 +941,83 @@ def test_no_remaining_violations() -> None:
         "the listed path re-introduced the import:\n  - "
         + "\n  - ".join(f"{p}: {m}" for p, m in sorted(declared))
     )
+
+
+# ---------------------------------------------------------------------------
+# Production never imports test code (todo 11: fakes moved to tests/fakes)
+# ---------------------------------------------------------------------------
+
+
+def test_src_may_not_import_tests() -> None:
+    """``src/**`` must not import ``tests.*`` (fakes / hermetic bootstrap).
+
+    Guards the "test doubles live outside the production package" invariant:
+    a stray ``from tests.fakes...`` in ``src`` would drag test code into the
+    deployed image and re-invert the layer direction. Uses the same AST scan
+    as the other boundary rules (whole-tree, no grep).
+    """
+
+    rule = next(r for r in RULES if r.name == "src_no_tests_import")
+    offenders: list[str] = []
+    for path in _iter_python_files(PROJECT_ROOT / rule.source_root):
+        module = _path_to_module(path, root=PROJECT_ROOT)
+        if not rule.matches_source(module):
+            continue
+        rel = str(path.relative_to(PROJECT_ROOT))
+        for imported, lineno in _iter_import_modules(path):
+            if imported == "tests" or imported.startswith("tests."):
+                offenders.append(f"{rel}:{lineno}: {imported}")
+
+    assert not offenders, (
+        "Production modules import test code. Fakes and the hermetic test "
+        "container belong in tests/fakes and tests/support:\n  - " + "\n  - ".join(offenders)
+    )
+
+
+def test_src_no_tests_rule_targets_tests_prefix() -> None:
+    """The rule declares ``target_module_prefix='tests'`` (not a grep)."""
+
+    rule = next(r for r in RULES if r.name == "src_no_tests_import")
+    assert rule.source_root == "src"
+    assert rule.target_module_prefix == "tests"
+    assert rule.matches_source("src.services.analysis.claim")
+    assert not rule.matches_source("tests.fakes.bootstrap_fakes")
+
+
+def _detect_tests_imports_in_source(source: str) -> list[str]:
+    import ast as _ast
+
+    tree = _ast.parse(source)
+    found: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            found.extend(alias.name for alias in node.names)
+        elif isinstance(node, _ast.ImportFrom) and node.module is not None:
+            found.append(node.module)
+    return [m for m in found if m == "tests" or m.startswith("tests.")]
+
+
+def test_src_no_tests_detector_fires_on_synthetic_import() -> None:
+    """A synthetic ``from tests.fakes import ...`` in src code is detected."""
+
+    source = "from tests.fakes.bootstrap_fakes import FakeTaskDispatcher\n"
+    assert _detect_tests_imports_in_source(source) == ["tests.fakes.bootstrap_fakes"]
+
+
+def test_orchestration_bootstrap_does_not_expose_test_seams() -> None:
+    """The production composition root has no ``bootstrap_for_tests``.
+
+    The hermetic container lives in :mod:`tests.support.bootstrap`; production
+    ``bootstrap.py`` keeps only the real bootstrap surface.
+    """
+
+    import importlib
+
+    module = importlib.import_module("src.orchestration.bootstrap")
+    assert not hasattr(module, "bootstrap_for_tests")
+    assert not hasattr(module, "install_test_locale_provider")
+    assert "bootstrap_for_tests" not in getattr(module, "__all__", ())
+    assert not importlib.util.find_spec("src.orchestration.bootstrap_fakes")
 
 
 def test_exactly_one_declarative_base_subclass() -> None:
@@ -1116,7 +1224,7 @@ def test_no_new_violations_introduced() -> None:
                     continue
                 if _is_excluded(module, rule):
                     # Imports that fall under the rule's carve-out (e.g.
-                    # ``src.orchestration.ports.*`` Protocols) are not
+                    # ``src.ports.*`` Protocols) are not
                     # violations.
                     continue
                 if (str(path.relative_to(PROJECT_ROOT)), module) in declared:

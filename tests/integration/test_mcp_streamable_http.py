@@ -1,3 +1,5 @@
+import json
+import logging
 from datetime import date, datetime
 from typing import Generator
 
@@ -7,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from src.api.mcp.server import router as mcp_router
 from src.core.config import settings
+from src.core.logging_config import RedactingJsonFormatter
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
@@ -16,6 +19,17 @@ from src.models.system_config import SystemConfig
 from src.models.tag_definition import TagDefinition
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+
+MCP_LOGGER_NAME = "src.api.mcp.auth"
+
+
+def _mcp_file_logs(caplog: pytest.LogCaptureFixture) -> list[dict]:
+    formatter = RedactingJsonFormatter()
+    return [
+        json.loads(formatter.format(record))
+        for record in caplog.records
+        if record.name == MCP_LOGGER_NAME and record.getMessage() == "MCP tool call"
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -147,7 +161,10 @@ def test_mcp_initialize_negotiates_newer_client_protocol_version(client: TestCli
     assert response.headers.get("MCP-Protocol-Version") == "2025-06-18"
 
 
-def test_mcp_tools_list_and_get_daily_summary(client: TestClient, pg_db: Session) -> None:
+def test_mcp_tools_list_and_get_daily_summary(
+    client: TestClient, pg_db: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
     pg_db.add(
         DailySummary(
             summary_date=date(2026, 2, 26),
@@ -184,6 +201,8 @@ def test_mcp_tools_list_and_get_daily_summary(client: TestClient, pg_db: Session
             "X-MCP-Source": "it-robot",
             "Mcp-Session-Id": session_id,
             "MCP-Protocol-Version": "2025-06-18",
+            "User-Agent": "pytest-http-agent",
+            "Authorization": "Bearer integration-mcp-token",
         },
     )
 
@@ -193,6 +212,21 @@ def test_mcp_tools_list_and_get_daily_summary(client: TestClient, pg_db: Session
     tool_result = call_response.json()["result"]
     assert tool_result["isError"] is False
     assert tool_result["structuredContent"]["summaries"][0]["date"] == "2026-02-26"
+
+    file_logs = _mcp_file_logs(caplog)
+    assert len(file_logs) == 1
+    file_log = file_logs[0]
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["status"] == "ok"
+    assert file_log["source"] == "it-robot"
+    assert file_log["session_id"] == session_id
+    assert file_log["user_agent"] == "pytest-http-agent"
+    assert json.loads(file_log["request"])["arguments"] == {"start_date": "2026-02-26"}
+    assert json.loads(file_log["response"]) == tool_result
+    serialized = json.dumps(file_log, ensure_ascii=False)
+    assert "integration-mcp-token" not in serialized
+    assert "Bearer " not in serialized
+    assert "Authorization" not in serialized
 
 
 def test_mcp_search_and_media_calls(client: TestClient, pg_db: Session) -> None:
@@ -230,7 +264,10 @@ def test_mcp_search_and_media_calls(client: TestClient, pg_db: Session) -> None:
     assert search_response.json()["result"]["structuredContent"]["events"][0]["id"] == event_id
 
 
-def test_mcp_errors_and_logs(client: TestClient, pg_db: Session) -> None:
+def test_mcp_errors_and_logs(
+    client: TestClient, pg_db: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
     pg_db.add(
         DailySummary(
             summary_date=date(2026, 2, 26),
@@ -281,6 +318,18 @@ def test_mcp_errors_and_logs(client: TestClient, pg_db: Session) -> None:
     assert row.request_json is not None
     assert row.request_json["_meta"]["source"] == "log-checker"
     assert row.request_json["_meta"]["user_agent"] == "pytest-agent"
+
+    file_logs = _mcp_file_logs(caplog)
+    assert len(file_logs) == 1
+    file_log = file_logs[0]
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["status"] == "error"
+    assert file_log["source"] == "log-checker"
+    assert file_log["session_id"] == session_id
+    assert file_log["user_agent"] == "pytest-agent"
+    response_summary = json.loads(file_log["response"])
+    assert response_summary == invalid_response.json()["result"]
+    assert response_summary["structuredContent"]["error"]["message"]
 
 
 def test_mcp_disabled_and_db_token_override(client: TestClient, pg_db: Session) -> None:

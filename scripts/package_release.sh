@@ -58,8 +58,8 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ ! -f "${ROOT_DIR}/docker-compose.yml" ]]; then
-  echo "错误: 未找到 ${ROOT_DIR}/docker-compose.yml" >&2
+if [[ ! -f "${ROOT_DIR}/docker-compose.release.yml" ]]; then
+  echo "错误: 未找到 ${ROOT_DIR}/docker-compose.release.yml" >&2
   exit 1
 fi
 
@@ -75,28 +75,38 @@ mkdir -p "${IMAGES_DIR}"
 
 BACKEND_IMAGE="video_dairy_backend:${RELEASE_TAG}"
 FRONTEND_IMAGE="video_dairy_frontend:${RELEASE_TAG}"
+SAMPLER_IMAGE="video_dairy_sampler:${RELEASE_TAG}"
 POSTGRES_IMAGE="postgres:17-alpine"
 REDIS_IMAGE="redis:alpine"
 
-echo "[1/7] 构建 backend 镜像: ${BACKEND_IMAGE}"
+echo "[1/8] 构建 backend 镜像: ${BACKEND_IMAGE}"
 docker build -t "${BACKEND_IMAGE}" "${ROOT_DIR}"
 
-echo "[2/7] 构建 frontend 镜像: ${FRONTEND_IMAGE}"
+echo "[2/8] 构建 frontend 镜像: ${FRONTEND_IMAGE}"
 docker build -t "${FRONTEND_IMAGE}" "${ROOT_DIR}/frontend"
 
-echo "[3/7] 复制部署文件"
-cp "${ROOT_DIR}/docker-compose.yml" "${PACKAGE_DIR}/docker-compose.yml"
+echo "[3/8] 构建 sampler 镜像: ${SAMPLER_IMAGE}"
+docker build -t "${SAMPLER_IMAGE}" "${ROOT_DIR}/sampler"
 
-echo "[4/7] 导出镜像 tar.gz"
+echo "[4/8] 生成纯镜像部署文件"
+sed \
+  -e "s|^    image: ghcr.io/q8247990/video_dariy/backend:.*$|    image: ${BACKEND_IMAGE}|" \
+  -e "s|^    image: ghcr.io/q8247990/video_dariy/frontend:.*$|    image: ${FRONTEND_IMAGE}|" \
+  -e "s|^    image: ghcr.io/q8247990/video_dariy/sampler:.*$|    image: ${SAMPLER_IMAGE}|" \
+  "${ROOT_DIR}/docker-compose.release.yml" > "${PACKAGE_DIR}/docker-compose.yml"
+
+echo "[5/8] 导出镜像 tar.gz"
 docker save "${BACKEND_IMAGE}" | gzip > "${IMAGES_DIR}/backend_${RELEASE_TAG}.tar.gz"
 docker save "${FRONTEND_IMAGE}" | gzip > "${IMAGES_DIR}/frontend_${RELEASE_TAG}.tar.gz"
+docker save "${SAMPLER_IMAGE}" | gzip > "${IMAGES_DIR}/sampler_${RELEASE_TAG}.tar.gz"
 docker save "${POSTGRES_IMAGE}" | gzip > "${IMAGES_DIR}/postgres_17-alpine.tar.gz"
 docker save "${REDIS_IMAGE}" | gzip > "${IMAGES_DIR}/redis_alpine.tar.gz"
 
-echo "[5/7] 生成镜像清单"
+echo "[6/8] 生成镜像清单"
 cat > "${IMAGES_DIR}/images.txt" <<EOF
 ${BACKEND_IMAGE}
 ${FRONTEND_IMAGE}
+${SAMPLER_IMAGE}
 ${POSTGRES_IMAGE}
 ${REDIS_IMAGE}
 EOF
@@ -106,7 +116,7 @@ EOF
   sha256sum ./*.tar.gz > sha256sum.txt
 )
 
-echo "[6/7] 生成客户部署 README"
+echo "[7/8] 生成客户部署 README"
 cat > "${PACKAGE_DIR}/README.md" <<EOF
 # 交付部署说明
 
@@ -114,6 +124,7 @@ cat > "${PACKAGE_DIR}/README.md" <<EOF
 
 - images/backend_${RELEASE_TAG}.tar.gz
 - images/frontend_${RELEASE_TAG}.tar.gz
+- images/sampler_${RELEASE_TAG}.tar.gz
 - images/postgres_17-alpine.tar.gz
 - images/redis_alpine.tar.gz
 - images/images.txt
@@ -124,7 +135,7 @@ cat > "${PACKAGE_DIR}/README.md" <<EOF
 
 - 已安装 Docker 与 Docker Compose
 - 具备管理员权限，可执行 docker 命令
-- 预留端口: 8226
+- 预留端口: 8226、18080
 
 ## 3. 部署步骤
 
@@ -140,23 +151,32 @@ sha256sum -c images/sha256sum.txt
 \`\`\`bash
 docker load -i images/backend_${RELEASE_TAG}.tar.gz
 docker load -i images/frontend_${RELEASE_TAG}.tar.gz
+docker load -i images/sampler_${RELEASE_TAG}.tar.gz
 docker load -i images/postgres_17-alpine.tar.gz
 docker load -i images/redis_alpine.tar.gz
 \`\`\`
 
-3) 准备挂载目录 (如不存在):
+3) 创建 \`.env\`，填写生产密钥和视频目录:
+
+\`\`\`dotenv
+POSTGRES_PASSWORD=<数据库密码>
+SECRET_KEY=<JWT 签名密钥>
+MEDIA_SIGNING_KEY=<媒体签名密钥，须不同于 SECRET_KEY>
+PROVIDER_KEY_ENCRYPTION_KEY=v1:<Fernet key>
+DEFAULT_ADMIN_PASSWORD=<默认管理员密码>
+VIDEO_HOST_PATH=./videos
+\`\`\`
+
+准备默认视频目录 (如不存在):
 
 \`\`\`bash
-mkdir -p data xiaomi_video postgres_data redis_data
+mkdir -p videos
 \`\`\`
 
-4) 如需修改监控视频目录，只改 \`docker-compose.yml\` 顶部这一行：
+backend 与 sampler 会将 \`VIDEO_HOST_PATH\` 挂载到同一个 \`/data/videos\`；sampler 使用只读挂载，
+且 \`SAMPLER_ALLOWED_ROOTS=/data/videos\`，修改视频目录时只需调整 \`VIDEO_HOST_PATH\`。
 
-\`\`\`yaml
-x-video-source-mount: &video-source-mount "./xiaomi_video:/data/videos"
-\`\`\`
-
-5) 启动服务:
+4) 启动全部服务 (包括 sampler，无需 profile):
 
 \`\`\`bash
 docker compose up -d
@@ -166,6 +186,7 @@ docker compose up -d
 
 - 前端: http://<NAS_IP>:8226
 - 系统健康检查(经前端反向代理): http://<NAS_IP>:8226/health
+- sampler 健康检查: http://<NAS_IP>:18080/healthz
 
 ## 5. 运维命令
 
@@ -173,11 +194,12 @@ docker compose up -d
 docker compose ps
 docker compose logs -f backend
 docker compose logs -f frontend
+docker compose logs -f sampler
 docker compose down
 \`\`\`
 EOF
 
-echo "[7/7] 校验交付包"
+echo "[8/8] 校验交付包"
 (
   cd "${IMAGES_DIR}"
   sha256sum -c sha256sum.txt

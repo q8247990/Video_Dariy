@@ -36,7 +36,6 @@ from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.bootstrap_fakes import ScriptedVisionGateway
 from src.services.analysis.execute import execute_sub_chunk, frames_mode_frame_fingerprint
 from src.services.analysis.finalize import completed_results_for_run, replace_session_events
 from src.services.analysis.plan import SubChunkPlan
@@ -56,6 +55,7 @@ from src.services.video_analysis.schemas import (
     RelatedEntityDTO,
     SessionSummaryDTO,
 )
+from tests.fakes.bootstrap_fakes import ScriptedVisionGateway
 
 # ---------------------------------------------------------------------------
 # Pinned contract constants (todo 24)

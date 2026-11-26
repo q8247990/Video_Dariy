@@ -2,10 +2,10 @@
 
 These tests drive the public :func:`analyze_session_task` Celery
 entry against a real PostgreSQL instance and a scripted
-:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.ports.llm_gateway.LLMGatewayFactoryPort`
 injected through the task-layer container holder. The analyzer
 pipeline's media-layout helpers are wired through
-:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts`.
+:class:`~tests.fakes.bootstrap_fakes.FakeAnalysisPorts`.
 
 The only allowed monkey-patch against ``src`` internals is:
 
@@ -34,12 +34,6 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.services.analysis import (
     ClaimGuards,
     get_or_create_checkpoint,
@@ -56,6 +50,12 @@ from src.services.video_analysis.schemas import (
 )
 from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
+from tests.fakes.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from tests.support.bootstrap import bootstrap_for_tests
 
 
 @pytest.fixture(autouse=True)

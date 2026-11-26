@@ -2,17 +2,17 @@
 
 This module is the **single** place in the codebase allowed to import
 ``src.infrastructure.*`` adapters for the purpose of binding them to
-``src.orchestration.ports.*`` Protocols. Every concrete
+``src.ports.*`` Protocols. Every concrete
 ``CeleryTaskDispatcher`` / ``OpenAICompatGatewayFactory`` /
-``celery_app.control`` touch-point must be reached through one of the
-two factories exposed here:
+``celery_app.control`` touch-point must be reached through
+:func:`bootstrap_production`, which wires the real adapters behind the
+composition ``Container``. Use it from ``src.main`` / ``src.tasks`` /
+``src.api.mcp`` boot paths.
 
-* :func:`bootstrap_production` — wires the real adapters behind the
-  composition ``Container``. Use it from ``src.main`` /
-  ``src.tasks`` / ``src.api.mcp`` boot paths.
-* :func:`bootstrap_for_tests` — wires in-memory fakes by default and
-  accepts optional keyword overrides. Use it from ``tests/`` and
-  from any use case that wants a hermetic container.
+The hermetic test container (formerly ``bootstrap_for_tests``) and the
+locale-provider test seam (formerly ``install_test_locale_provider``)
+now live in :mod:`tests.support.bootstrap`; this production module holds
+no test doubles or test-only bindings.
 
 Why a dedicated module:
 
@@ -43,12 +43,11 @@ Architectural rules (enforced by ``tests/architecture/test_dependency_boundaries
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from src.orchestration.bootstrap_errors import ConfigurationError
-from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
-from src.orchestration.ports.task_control import HeartbeatReport, TaskControlPort
-from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
+from src.ports.llm_gateway import LLMGatewayFactoryPort
+from src.ports.task_control import HeartbeatReport, TaskControlPort
+from src.ports.task_dispatcher import TaskDispatcherPort
 
 if TYPE_CHECKING:
     from src.services.analysis.contracts import AnalysisPorts
@@ -211,65 +210,6 @@ def build_analysis_ports_bundle() -> AnalysisPorts:
 
 
 # ---------------------------------------------------------------------------
-# Public factory: bootstrap_for_tests
-# ---------------------------------------------------------------------------
-
-
-def bootstrap_for_tests(
-    *,
-    dispatcher: TaskDispatcherPort | None = None,
-    llm_factory: LLMGatewayFactoryPort | None = None,
-    task_control: TaskControlPort | None = None,
-) -> Container:
-    """Build a hermetic :class:`Container` for tests.
-
-    Every binding accepts an explicit override; missing bindings fall
-    back to the corresponding fake from
-    :mod:`src.orchestration.bootstrap_fakes`. Any override that does not
-    satisfy the corresponding port ``Protocol`` raises
-    :class:`ConfigurationError` so test setup failures surface clearly
-    instead of producing a runtime ``AttributeError`` later.
-
-    The fakes module is imported **inside** this function so production
-    startup never loads the test doubles.
-    """
-    from src.orchestration.bootstrap_fakes import (
-        FakeLLMGatewayFactory,
-        FakeTaskControl,
-        FakeTaskDispatcher,
-    )
-
-    resolved_dispatcher: TaskDispatcherPort = dispatcher or FakeTaskDispatcher()
-    _verify_port(
-        resolved_dispatcher,
-        TaskDispatcherPort,
-        binding="dispatcher",
-    )
-
-    resolved_llm_factory: LLMGatewayFactoryPort = llm_factory or FakeLLMGatewayFactory()
-    _verify_port(
-        resolved_llm_factory,
-        LLMGatewayFactoryPort,
-        binding="llm_factory",
-    )
-
-    resolved_task_control: TaskControlPort = task_control or FakeTaskControl()
-    _verify_port(
-        resolved_task_control,
-        TaskControlPort,
-        binding="task_control",
-    )
-
-    install_test_locale_provider()
-
-    return Container(
-        dispatcher=resolved_dispatcher,
-        llm_factory=resolved_llm_factory,
-        task_control=resolved_task_control,
-    )
-
-
-# ---------------------------------------------------------------------------
 # Locale provider binding
 # ---------------------------------------------------------------------------
 
@@ -290,61 +230,9 @@ def _install_production_locale_provider() -> None:
     set_locale_provider(SystemConfigLocaleProvider())
 
 
-def install_test_locale_provider(provider: Any = None) -> None:
-    """Install a :class:`LocaleProvider` for tests / callers.
-
-    Tests that need a deterministic default locale call this with a
-    :class:`~src.orchestration.system_config.StaticLocaleProvider` (or
-    leave ``provider=None`` to install one that returns
-    :data:`src.core.i18n.DEFAULT_LOCALE`). Also re-exported as a public
-    helper so pytest fixtures can call it directly without invoking the
-    full composition root.
-
-    Type is written as ``Any`` to avoid importing the Protocol class at
-    module scope — that keeps the composition root's import graph
-    identical to the pre-Todo-8 shape.
-    """
-
-    from src.core.i18n import set_locale_provider
-    from src.orchestration.system_config import StaticLocaleProvider
-
-    set_locale_provider(provider if provider is not None else StaticLocaleProvider())
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _verify_port(
-    instance: Any,
-    port: type,
-    *,
-    binding: str,
-) -> None:
-    """Defensive runtime check that ``instance`` satisfies ``port``.
-
-    The ``Protocol`` classes are decorated with ``@runtime_checkable``
-    so ``isinstance`` is meaningful. We use this purely as a guardrail
-    against accidentally feeding an unbound mock into the composition
-    root; static type checking still does the heavy lifting.
-    """
-
-    if not isinstance(instance, port):
-        raise ConfigurationError(
-            (
-                f"Composition binding {binding!r} expected an instance of "
-                f"{port.__name__}; got {type(instance).__name__}"
-            ),
-            binding=binding,
-        )
-
-
 __all__ = [
     "Container",
-    "bootstrap_for_tests",
     "bootstrap_production",
     "build_analysis_ports_bundle",
     "get_production_container",
-    "install_test_locale_provider",
 ]

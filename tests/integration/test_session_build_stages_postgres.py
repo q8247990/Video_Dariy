@@ -84,8 +84,8 @@ def fake_dispatcher(monkeypatch):
     replace the container with one bound to a fake dispatcher
     that records ``(session_id, priority)`` tuples.
     """
-    from src.orchestration.bootstrap import bootstrap_for_tests
-    from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
+    from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
+    from tests.support.bootstrap import bootstrap_for_tests
 
     fake = FakeTaskDispatcher()
     container = bootstrap_for_tests(dispatcher=fake)

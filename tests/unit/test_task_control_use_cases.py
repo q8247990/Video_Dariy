@@ -17,7 +17,7 @@ relies on:
   **not** mutate the row when the revoke call raises.
 
 All paths use the port-level fakes shipped in
-``src/orchestration/bootstrap_fakes`` — no Celery, no Redis, no HTTP.
+``tests/fakes/bootstrap_fakes`` — no Celery, no Redis, no HTTP.
 The composition root comes from ``bootstrap_for_tests()`` so the use
 cases bind to the same in-memory ports the integration tests do.
 """
@@ -36,9 +36,9 @@ from src.core.pipeline_constants import (
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import FakeTaskControl, FakeTaskDispatcher
 from src.orchestration.tasks import retry_task_log_use_case, stop_task_log_use_case
+from tests.fakes.bootstrap_fakes import FakeTaskControl, FakeTaskDispatcher
+from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
 # stop_task_log_use_case

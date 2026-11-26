@@ -4,7 +4,7 @@ These functions encapsulate the orchestration that used to live directly
 in :mod:`src.api.v1.endpoints.tasks`:
 
 * ``stop_task_log_use_case`` looks up the ``TaskLog`` row, asks the
-  composition-root :class:`~src.orchestration.ports.task_control.TaskControlPort`
+  composition-root :class:`~src.ports.task_control.TaskControlPort`
   to revoke the Celery ``task_id`` (``terminate=True``), and updates the
   row's status / cancellation flag in the caller-supplied ``Session``.
   Revoke errors are caught and surfaced as a ``5001`` business error so

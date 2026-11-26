@@ -40,11 +40,11 @@ from src.api.v1.endpoints import home_profile
 from src.core.config import settings
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
-from src.orchestration.bootstrap import bootstrap_for_tests
-from src.orchestration.bootstrap_fakes import (
+from tests.fakes.bootstrap_fakes import (
     ScriptedVisionGateway,
     ScriptedVisionGatewayFactory,
 )
+from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
 # 共享夹具

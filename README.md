@@ -168,6 +168,9 @@ bash scripts/package_release.sh --tag v1.0.0
   `frame_sampler_timeout_seconds`（默认 120）/
   `frame_sampling_session_frame_limit`（默认 0 = 不限制）（设置页 → 系统配置）
 
+采样器地址（`frame_sampler_url`）的真实来源是**系统配置（SystemConfig）**，在设置页配置，
+**不是环境变量**——后端不读取任何同名大写的环境变量；compose 也不再注入它。
+
 采样器服务环境变量：
 
 | 变量 | 默认 | 说明 |
@@ -230,6 +233,10 @@ python3 -c "from cryptography.fernet import Fernet; print('v1:' + Fernet.generat
 | `DATABASE_URL` | PostgreSQL 连接串 | Docker 部署保持默认即可 |
 | `REDIS_URL` | Redis 连接串 | Docker 部署保持默认即可 |
 | `PLAYBACK_CACHE_ROOT` | HLS 播放缓存目录 | Docker 部署保持默认即可 |
+| `LOG_DIR` | 四进程 JSON 文件日志目录，同时仍写 stdout | 默认 `/data/logs`，需与日志卷挂载一致 |
+
+> 启动时若 `PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内，后端会打印 WARNING（非致命）——
+> 合并回放缓存会写满 NAS 视频盘。请将 `PLAYBACK_CACHE_ROOT` 配置在视频根目录之外。
 | `MCP_TOKEN` | MCP 接口鉴权 Token | 需要 MCP 时配置 |
 | `DEFAULT_LOCALE` | 界面语言（zh-CN / en-US） | 默认 zh-CN |
 | `SESSION_PLAYBACK_MODE` | 回放模式（`merged_stream` / `direct_file` / `hls_index_only`） | 默认 merged_stream |
@@ -292,6 +299,15 @@ python3 -m scripts.backup_restore_db restore --database-url "<临时库url>" --d
   handler（`timestamp/level/logger/correlation_id/message`），并在日志边界
   统一执行脱敏。`redact()` 会擦除密钥、`DATABASE_URL`/`REDIS_URL` 连接串、
   `api_key`/`token`/`password` 类值与 `VIDEO_ROOT_PATH` 下的文件路径。
+- **进程文件与轮转**：supervisord 为 `api` / `worker` / `vision-worker` / `beat`
+  分别注入 `LOGGING_PROCESS`；每个进程把 JSON 同时写到 stdout 和
+  `${LOG_DIR}/<process>.log`（默认 `/data/logs`，开发 Compose 挂载 `./logs`，release 使用
+  `log_data` 命名卷）。uvicorn access/error 同样继承根 JSON handler。
+  `deploy/logrotate/video-dairy.conf` 提供保留 30 天、`maxsize 100M` 的 `create`
+  轮转示例；`WatchedFileHandler` 会在文件替换后自动重开，因此不使用有丢失窗口的
+  `copytruncate`。安装到 `/etc/logrotate.d/video-dairy` 前先把首行改为宿主机实际日志目录，
+  并建议每小时执行 logrotate 让尺寸阈值及时生效；release 卷路径可用
+  `docker volume inspect <project>_log_data` 查询。
 - **关联 ID 贯穿**：预置 `task_id` 即关联键。FastAPI 中间件分配
   `X-Request-ID`；调度日志、投递日志与 Celery worker 日志（
   `task_id == event_id`）共用同一 `correlation_id`，可用单个 id 串起

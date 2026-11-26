@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.orchestration.ports.attempt_repository import AttemptRepositoryPort, ClaimedAttempt
+from src.domain.attempt import AttemptRecord
+from src.ports.attempt_repository import AttemptRepositoryPort, ClaimedAttempt
 
 
 # --- lifecycle.py ---
@@ -33,7 +33,7 @@ def mark_running(
     attempt_id: int,
     events_count: int | None = None,
     input_token_estimate: int | None = None,
-) -> DailySummaryGenerationAttempt | None:
+) -> AttemptRecord | None:
     """Flip ``claimed`` / ``queued`` → ``running`` on the attempt row."""
     return repo.mark_running(
         attempt_id,
@@ -45,7 +45,7 @@ def mark_running(
 # --- lifecycle.py ---
 def attempt_already_running(
     repo: AttemptRepositoryPort, summary_date: date
-) -> DailySummaryGenerationAttempt | None:
+) -> AttemptRecord | None:
     """Return the active attempt row if one already holds the date slot."""
     return repo.find_active_for_date(summary_date)
 
@@ -58,7 +58,7 @@ def mark_failed(
     error_type: str,
     last_error: str,
     failure_reason: str,
-) -> DailySummaryGenerationAttempt | None:
+) -> AttemptRecord | None:
     """Move ``running`` → ``failed`` with operator-facing diagnostics."""
     return repo.mark_failed(
         attempt_id,
@@ -74,7 +74,7 @@ def mark_cancelled(
     *,
     attempt_id: int,
     last_error: str,
-) -> DailySummaryGenerationAttempt | None:
+) -> AttemptRecord | None:
     """Move ``claimed`` / ``queued`` / ``running`` → ``cancelled``."""
     return repo.mark_cancelled(attempt_id, last_error=last_error)
 
