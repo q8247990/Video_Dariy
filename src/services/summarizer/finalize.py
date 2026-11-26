@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from src.application.ports.attempt_repository import AttemptRepositoryPort, ClaimedAttempt
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
+from src.orchestration.ports.attempt_repository import AttemptRepositoryPort, ClaimedAttempt
 
 
 # --- lifecycle.py ---

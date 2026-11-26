@@ -30,8 +30,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
-from src.application.summary_attempt.state_machine import DailySummaryAttemptStatus
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord
@@ -41,6 +39,8 @@ from src.models.system_config import SystemConfig
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
 from src.services.summarizer import (
     SERIAL_SPLIT_PROMPT_THRESHOLD,
     build_evidence,

@@ -1,6 +1,6 @@
 from typing import Any
 
-from src.application.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
+from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort
 from src.providers.openai_client import OpenAIClient
 
 

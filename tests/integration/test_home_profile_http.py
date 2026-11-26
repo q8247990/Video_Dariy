@@ -37,14 +37,14 @@ from sqlalchemy.orm import Session
 import src.api.deps as api_deps
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import home_profile
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.config import settings
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 
 # ---------------------------------------------------------------------------
 # 共享夹具

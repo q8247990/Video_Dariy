@@ -21,11 +21,11 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from src.application.container_holder import get_container
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.core.celery_app import celery_app
 from src.core.pipeline_constants import TaskType
 from src.db.session import task_db_session
+from src.orchestration.container_holder import get_container
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.services.dispatch import (
     TaskCancellationRequested,
     bind_or_create_running_task_log,

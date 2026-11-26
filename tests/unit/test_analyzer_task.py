@@ -3,12 +3,12 @@
 The Celery task ``analyze_session_task`` is exercised end-to
 end against real PostgreSQL (the
 ``pg_db_factory`` / ``pg_db`` fixtures) and a scripted
-:class:`~src.application.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
 injected through the task-layer container holder
-(:func:`src.application.container_holder.set_container_for_tests`). The analyzer
+(:func:`src.orchestration.container_holder.set_container_for_tests`). The analyzer
 pipeline's media-layout helpers are wired through
-:class:`~src.application.bootstrap_fakes.FakeAnalysisPorts` and the
-:class:`~src.application.bootstrap_fakes.ScriptedVisionGateway`
+:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts` and the
+:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway`
 scripted responses, so no test reaches into ``src.tasks._analyzer_orchestration``
 module namespace.
 
@@ -35,14 +35,6 @@ import pytest
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application import container_holder as _ports_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import ProviderKeyDecryptionError
 from src.models.event_record import EventRecord
@@ -51,6 +43,14 @@ from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration import container_holder as _ports_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.services.analysis.execute import ClaimGuards, get_or_create_checkpoint
 from src.services.analysis.plan import SubChunkPlan
 from src.services.video_analysis.schemas import (

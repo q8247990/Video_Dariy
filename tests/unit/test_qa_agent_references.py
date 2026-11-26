@@ -14,13 +14,13 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.qa.agent_strategy import AgentQAStrategy
-from src.application.qa.schemas import QARequest
 from src.models.chat_query_log import ChatQueryLog
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.qa.agent_strategy import AgentQAStrategy
+from src.orchestration.qa.schemas import QARequest
 
 # ---------------------------------------------------------------------------
 # AgentQAStrategy 引用透出集成测试（PostgreSQL + fake gateway）

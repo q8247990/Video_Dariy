@@ -3,17 +3,17 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.application.container_holder import get_container
-from src.application.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
-from src.application.query.tool_service import (
+from src.core.config import settings
+from src.mcp.auth import log_mcp_call
+from src.orchestration.container_holder import get_container
+from src.orchestration.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
+from src.orchestration.query.tool_service import (
     ToolArgumentError,
     ToolNotFoundError,
     ToolQueryService,
     build_tool_specs,
     dispatch_tool,
 )
-from src.core.config import settings
-from src.mcp.auth import log_mcp_call
 
 MCP_ERROR_INVALID_ARGUMENT = "INVALID_ARGUMENT"
 MCP_ERROR_NOT_FOUND = "NOT_FOUND"

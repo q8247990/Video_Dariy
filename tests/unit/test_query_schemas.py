@@ -1,6 +1,6 @@
 """Query-layer schema bounds."""
 
-from src.application.query.schemas import MAX_EVENT_FILTER_LIMIT, EventFilters
+from src.orchestration.query.schemas import MAX_EVENT_FILTER_LIMIT, EventFilters
 
 
 def test_event_filters_limit_above_cap_is_clamped() -> None:

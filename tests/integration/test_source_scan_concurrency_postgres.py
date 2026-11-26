@@ -6,7 +6,6 @@ from sqlalchemy import func
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.pipeline.commands import SessionBuildCommand
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 from src.models.task_log import TaskLog
@@ -14,6 +13,7 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
+from src.orchestration.pipeline.commands import SessionBuildCommand
 from src.services.dispatch import (
     bind_or_create_running_task_log,
     create_pending_task_log,

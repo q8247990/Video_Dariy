@@ -10,11 +10,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from src.application.bootstrap_fakes import FakeLLMGatewayFactory
-from src.application.llm_providers import create_provider_use_case, update_provider_use_case
-from src.application.llm_providers.frame_plan_validation import validate_image_frame_plan
 from src.core.exceptions import DomainError
 from src.core.provider_key_crypto import encrypt_provider_api_key
+from src.orchestration.bootstrap_fakes import FakeLLMGatewayFactory
+from src.orchestration.llm_providers import create_provider_use_case, update_provider_use_case
+from src.orchestration.llm_providers.frame_plan_validation import validate_image_frame_plan
 from src.services.frame_sampling.budget import FramePlan
 from src.services.llm_provider_tester import ProviderTestResult, check_provider_connectivity
 

@@ -14,9 +14,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.application.bootstrap_fakes import FakeLLMGateway, FakeLLMGatewayFactory
-from src.application.llm_providers import test_provider_use_case as run_test_provider_use_case
 from src.core.provider_key_crypto import encrypt_provider_api_key
+from src.orchestration.bootstrap_fakes import FakeLLMGateway, FakeLLMGatewayFactory
+from src.orchestration.llm_providers import test_provider_use_case as run_test_provider_use_case
 from src.services.llm_provider_tester import ProviderTestResult, check_provider_connectivity
 
 FRAME_PLAN_KEYS = {

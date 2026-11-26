@@ -106,7 +106,7 @@ def build_analysis_ports(*, frame_set: FrameSetFn) -> AnalysisPorts:
     ``frame_set`` is an explicit required keyword: services must not
     import ``src.infrastructure``, so the frame-sampling adapter binding
     is supplied by the composition root
-    (``src.application.bootstrap.build_analysis_ports_bundle``).
+    (``src.orchestration.bootstrap.build_analysis_ports_bundle``).
 
     The remaining bindings are imported lazily so the analyzer task's
     module load-time graph does not change.

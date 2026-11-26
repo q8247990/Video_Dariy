@@ -7,17 +7,6 @@ from kombu.exceptions import OperationalError
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale, Orchestrator
 from src.api.error_status import BusinessCode
-from src.application.pipeline.commands import (
-    AnalyzeSessionCommand,
-    GenerateDailySummaryCommand,
-    SessionBuildCommand,
-)
-from src.application.tasks import (
-    RetryTaskLogResult,
-    StopTaskLogResult,
-    retry_task_log_use_case,
-    stop_task_log_use_case,
-)
 from src.core.i18n import t
 from src.core.pipeline_constants import (
     ScanMode,
@@ -28,6 +17,17 @@ from src.core.pipeline_constants import (
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.pipeline.commands import (
+    AnalyzeSessionCommand,
+    GenerateDailySummaryCommand,
+    SessionBuildCommand,
+)
+from src.orchestration.tasks import (
+    RetryTaskLogResult,
+    StopTaskLogResult,
+    retry_task_log_use_case,
+    stop_task_log_use_case,
+)
 from src.schemas.response import BaseResponse, PaginatedResponse
 from src.schemas.task_log import TaskLogResponse
 from src.services.dispatch import is_singleton_task_running

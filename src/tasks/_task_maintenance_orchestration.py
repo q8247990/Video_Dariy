@@ -22,9 +22,9 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from src.application.container_holder import get_container
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.db.session import task_db_session
+from src.orchestration.container_holder import get_container
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.services.dispatch.outbox import (
     flush_task_deliveries,
     pending_deliveries,

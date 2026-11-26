@@ -3,7 +3,7 @@
 The protocol and the deterministic in-memory provider live here so that
 ``src.core.i18n`` never has to import the application layer. Application
 adapters (DB-backed, callable) implement this protocol and are re-exported
-from :mod:`src.application.system_config`.
+from :mod:`src.orchestration.system_config`.
 """
 
 from __future__ import annotations

@@ -91,27 +91,27 @@ Interface characteristics:
 - Provides paginated lists, detail views, create/update operations, and task triggers
 - `media.py` serves raw file streams, session merged streams, and HLS playback manifests
 
-### 4.3 `src/application/`
+### 4.3 `src/orchestration/`
 
 Responsibility: Application orchestration layer.
 
 Sub-modules:
 
-- `application/pipeline/`
+- `orchestration/pipeline/`
   - Defines command objects and orchestrators
   - `PipelineOrchestrator` dispatches build, analysis, and daily report tasks
-- `application/qa/`
+- `orchestration/qa/`
   - Q&A use cases, retrieval strategies, evidence compression, output DTOs
-- `application/query/`
+- `orchestration/query/`
   - Shared `HomeQueryService` plus the MCP/QA shared tool core `tool_service.py`
     (single dispatch `dispatch_tool`, single schema table `build_tool_specs`)
-- `application/prompt/`
+- `orchestration/prompt/`
   - Prompt compilation and context contract objects
 
 Characteristics:
 
 - This layer hosts "business orchestration logic" but is not a full DDD implementation; some core business rules still reside in `services`
-- `src/application/bootstrap.py` is the composition root: `Container` + `bootstrap_production()` / `bootstrap_for_tests()` bind `infrastructure` adapters to `application.ports` Protocols; `api` / `mcp` / `tasks` obtain the dispatcher, LLM gateway, and Celery control surface through it
+- `src/orchestration/bootstrap.py` is the composition root: `Container` + `bootstrap_production()` / `bootstrap_for_tests()` bind `infrastructure` adapters to `application.ports` Protocols; `api` / `mcp` / `tasks` obtain the dispatcher, LLM gateway, and Celery control surface through it
 
 ### 4.4 `src/services/`
 
@@ -317,7 +317,7 @@ Core code:
 
 - `src/tasks/summarizer.py`
 - `src/services/summarizer/`
-- `src/application/prompt/compiler.py`
+- `src/orchestration/prompt/compiler.py`
 
 Workflow:
 
@@ -340,9 +340,9 @@ Protection mechanisms:
 Core code:
 
 - `src/api/v1/endpoints/chat.py`
-- `src/application/qa/service.py`
-- `src/application/qa/agent.py`
-- `src/application/qa/tools.py`
+- `src/orchestration/qa/service.py`
+- `src/orchestration/qa/agent.py`
+- `src/orchestration/qa/tools.py`
 
 Workflow:
 
@@ -365,7 +365,7 @@ Core code:
 
 - `src/mcp/server.py`
 - `src/mcp/tools.py`
-- `src/application/query/tool_service.py`
+- `src/orchestration/query/tool_service.py`
 
 Characteristics:
 
@@ -664,7 +664,7 @@ Existing test coverage includes:
 ### Recommendations
 
 - `.env.example`, `docker-compose.yml`, and `src/core/config.py` should stay consistent with each other
-- `application/bootstrap.py` is already the unified dependency-injection entry point; bind new adapters there
+- `orchestration/bootstrap.py` is already the unified dependency-injection entry point; bind new adapters there
 - Media streaming endpoints may benefit from finer-grained authentication in the future (as noted in code comments)
 - If more vendor directory formats need to be supported in the future, `adapters/` can be extended accordingly
 

@@ -14,7 +14,7 @@ Source layer                Forbidden target module    Owner (per plan)
 ``src/api/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
 ``src/mcp/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
 ``src/tasks/**``            ``src.infrastructure.*``   Todo 7 (Celery task DI)
-``src/services/**``         ``src.application.*``      Todo 5 (composition root)
+``src/services/**``         ``src.orchestration.*``      Todo 5 (composition root)
 ``src/services/**``         ``src.infrastructure.*``   Todo 5 (composition root)
 ``src/core/**``             ``src.db.session``         Todo 8 (boundary enforcement)
 ==========================  ========================  =================================
@@ -69,11 +69,11 @@ class BoundaryRule:
         excluded_target_subprefixes: Optional iterable of dotted prefixes
             that are **allowed** even though they sit under
             ``target_module_prefix``. Used to carve out shared types (the
-            ``src.application.ports.*`` Protocol definitions are
+            ``src.orchestration.ports.*`` Protocol definitions are
             intentionally importable from any layer).
         excluded_source_subpaths: Optional iterable of source files (relative
             to the repo root) exempt from the rule — e.g. the composition
-            root in ``src/application/bootstrap.py``.
+            root in ``src/orchestration/bootstrap.py``.
         owner_todo: Which Wave 1 todo is responsible for clearing violations
             of this rule. Required, non-empty, must be one of ``Todo 5`` /
             ``Todo 6`` / ``Todo 7`` / ``Todo 8``.
@@ -129,17 +129,17 @@ RULES: tuple[BoundaryRule, ...] = (
         name="services_no_application_import",
         source_root="src/services",
         source_module_prefix="src.services",
-        target_module_prefix="src.application",
+        target_module_prefix="src.orchestration",
         # Port Protocols are shared types by design: every layer may
-        # import them. ``src.application.transition_log`` is a
+        # import them. ``src.orchestration.transition_log`` is a
         # write-only audit-row helper called from ``src.services.pipeline_state``
         # so the append-only audit row sits in the same transaction as
         # the state-machine CAS UPDATE — it is the same shape of
-        # shared helper as ``src.application.ports`` (by-design
+        # shared helper as ``src.orchestration.ports`` (by-design
         # importable from every layer; not an orchestrator / use case /
         # schema).
         #
-        # ``src.application.pipeline.commands`` carries the
+        # ``src.orchestration.pipeline.commands`` carries the
         # ``SessionBuildCommand`` / ``AnalyzeSessionCommand`` / etc.
         # frozen DTOs the ``TaskDispatcherPort`` Protocol references
         # by name; a service that drives a dispatch must be able to
@@ -147,28 +147,28 @@ RULES: tuple[BoundaryRule, ...] = (
         # case / schema logic — importable from every layer for the
         # same reason ``ports`` are.
         #
-        # ``src.application.pipeline.commands`` / ``src.application.ports.*``
+        # ``src.orchestration.pipeline.commands`` / ``src.orchestration.ports.*``
         # are the write-only dispatch-command seam the lease-recovery
         # policy uses to bind the ``OutboxEvent`` to the recovered
         # ``task_log`` in the **same** transaction as the recovery's
         # ``TIMEOUT`` CAS UPDATE — the same "audit-row helper that
         # sits in the same transaction as the state-machine CAS"
-        # shape that justifies ``src.application.transition_log``.
+        # shape that justifies ``src.orchestration.transition_log``.
         excluded_target_subprefixes=(
-            "src.application.ports",
-            "src.application.transition_log",
-            "src.application.pipeline.commands",
-            "src.application.pipeline.commands",
-            "src.application.ports",
+            "src.orchestration.ports",
+            "src.orchestration.transition_log",
+            "src.orchestration.pipeline.commands",
+            "src.orchestration.pipeline.commands",
+            "src.orchestration.ports",
         ),
         owner_todo="Todo 5",
         description=(
             "Services are pure business rules; they must not depend on "
             "application-layer use cases / orchestrators / schemas. "
-            "``src.application.ports.*`` Protocol definitions, "
-            "``src.application.transition_log.*`` audit-row writers, "
-            "``src.application.pipeline.commands.*`` command DTOs, and "
-            "``src.application.outbox.{contracts,enqueue}.*`` outbox-row "
+            "``src.orchestration.ports.*`` Protocol definitions, "
+            "``src.orchestration.transition_log.*`` audit-row writers, "
+            "``src.orchestration.pipeline.commands.*`` command DTOs, and "
+            "``src.orchestration.outbox.{contracts,enqueue}.*`` outbox-row "
             "writers are intentionally importable from every layer."
         ),
     ),
@@ -179,7 +179,7 @@ RULES: tuple[BoundaryRule, ...] = (
         target_module_prefix="src.infrastructure",
         owner_todo="Todo 5",
         description=(
-            "Adapter binding lives in src/application/bootstrap.py only; "
+            "Adapter binding lives in src/orchestration/bootstrap.py only; "
             "services must not import src.infrastructure.* directly."
         ),
     ),
@@ -199,7 +199,7 @@ RULES: tuple[BoundaryRule, ...] = (
         name="core_no_application_import",
         source_root="src/core",
         source_module_prefix="src.core",
-        target_module_prefix="src.application",
+        target_module_prefix="src.orchestration",
         owner_todo="Todo 8",
         description=(
             "src/core provides primitives (config, i18n, logging, crypto); "
@@ -253,10 +253,10 @@ RULES: tuple[BoundaryRule, ...] = (
     ),
     BoundaryRule(
         name="application_no_infrastructure_import",
-        source_root="src/application",
-        source_module_prefix="src.application",
+        source_root="src/orchestration",
+        source_module_prefix="src.orchestration",
         target_module_prefix="src.infrastructure",
-        excluded_source_subpaths=("src/application/bootstrap.py",),
+        excluded_source_subpaths=("src/orchestration/bootstrap.py",),
         owner_todo="Todo 5",
         description=(
             "Only the composition root may bind infrastructure adapters; "
@@ -271,10 +271,10 @@ RULES: tuple[BoundaryRule, ...] = (
         owner_todo="Todo 8",
         description=(
             "src/core must not create or hold ORM Sessions; "
-            "i18n DB lookups belong in an application/system-config provider."
+            "i18n DB lookups belong in an orchestration/system-config provider."
         ),
     ),
-    # Wave 1 / todo 9 creates src/orchestration from src/application.
+    # Wave 1 / todo 9 creates src/orchestration from src/orchestration.
     BoundaryRule(
         name="orchestration_no_api_import",
         source_root="src/orchestration",
@@ -306,7 +306,7 @@ RULES: tuple[BoundaryRule, ...] = (
             "adapters; all other use cases receive ports from their caller."
         ),
     ),
-    # Wave 1 / todo 10 creates src/ports from src/application/ports.
+    # Wave 1 / todo 10 creates src/ports from src/orchestration/ports.
     # ``target=src`` plus exclusions is a deny-by-default allowlist: a new
     # internal dependency is forbidden unless ADR 0018 explicitly permits it.
     BoundaryRule(
@@ -321,7 +321,7 @@ RULES: tuple[BoundaryRule, ...] = (
             "contracts, and domain values are importable."
         ),
     ),
-    # Wave 1 / todo 10 creates src/contracts from application/pipeline/commands.
+    # Wave 1 / todo 10 creates src/contracts from orchestration/pipeline/commands.
     BoundaryRule(
         name="contracts_only_domain_imports",
         source_root="src/contracts",
@@ -335,7 +335,7 @@ RULES: tuple[BoundaryRule, ...] = (
         ),
     ),
     # Wave 2 / todo 27 creates src/domain; unlike the Wave 1 roots above, this
-    # rule intentionally stays dormant through the application/ports rename.
+    # rule intentionally stays dormant through the orchestration/ports rename.
     BoundaryRule(
         name="domain_no_src_imports",
         source_root="src/domain",
@@ -469,7 +469,7 @@ def _is_excluded(imported: str, rule: BoundaryRule) -> bool:
     """Return True if ``imported`` falls under a rule's exclusion list.
 
     The exclusion list lets a rule carve out shared types — e.g.
-    ``src.application.ports.*`` Protocols are importable from any layer.
+    ``src.orchestration.ports.*`` Protocols are importable from any layer.
     """
 
     return any(
@@ -814,15 +814,15 @@ def test_rules_cover_all_target_layers() -> None:
         ("src/mcp", "src.infrastructure", "Todo 6"),
         ("src/mcp", "src.api", "Todo 6"),
         ("src/tasks", "src.infrastructure", "Todo 7"),
-        ("src/services", "src.application", "Todo 5"),
+        ("src/services", "src.orchestration", "Todo 5"),
         ("src/services", "src.infrastructure", "Todo 5"),
         ("src/services", "src.tasks", "Todo 5"),
-        ("src/core", "src.application", "Todo 8"),
+        ("src/core", "src.orchestration", "Todo 8"),
         ("src/core", "src.db.session", "Todo 8"),
         ("src/db", "src.services", "Todo 8"),
         ("src/models", "src.services", "Todo 5"),
         ("src/schemas", "src.services", "Todo 5"),
-        ("src/application", "src.infrastructure", "Todo 5"),
+        ("src/orchestration", "src.infrastructure", "Todo 5"),
         ("src/orchestration", "src.api", "Todo 8"),
         ("src/orchestration", "src.tasks", "Todo 8"),
         ("src/orchestration", "src.infrastructure", "Todo 8"),
@@ -1089,7 +1089,7 @@ def test_no_new_violations_introduced() -> None:
                     continue
                 if _is_excluded(module, rule):
                     # Imports that fall under the rule's carve-out (e.g.
-                    # ``src.application.ports.*`` Protocols) are not
+                    # ``src.orchestration.ports.*`` Protocols) are not
                     # violations.
                     continue
                 if (str(path.relative_to(PROJECT_ROOT)), module) in declared:

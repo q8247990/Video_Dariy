@@ -3,7 +3,7 @@
 This module wraps a single ``LLMGatewayFactoryPort.build(...)`` call to
 verify that an :class:`LLMProvider` row actually responds. It is a thin
 domain helper — the real network round-trip lives behind the gateway
-port owned by the composition root (``src.application.bootstrap``).
+port owned by the composition root (``src.orchestration.bootstrap``).
 
 Architectural rule: **this module must not import
 ``src.infrastructure.*``** — concrete adapter binding is the composition
@@ -26,10 +26,10 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from src.application.ports.llm_gateway import LLMGatewayFactoryPort
 from src.core.i18n import DEFAULT_LOCALE, t
 from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
+from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.frame_sampling.budget import (
     FramePlan,
     FramePlanImpossible,
@@ -182,7 +182,7 @@ def check_provider_connectivity(
         llm_factory: :class:`LLMGatewayFactoryPort` to build the probe
             gateway from. Composition-root callers (the production
             FastAPI endpoint) pass ``container.llm_factory``; tests can
-            pass a :class:`~src.application.bootstrap_fakes.FakeLLMGatewayFactory`
+            pass a :class:`~src.orchestration.bootstrap_fakes.FakeLLMGatewayFactory`
             to avoid any network round-trip.
 
     Returns:

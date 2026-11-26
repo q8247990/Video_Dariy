@@ -31,9 +31,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_log import TaskLog
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 
 pytestmark = pytest.mark.postgres
 

@@ -26,10 +26,10 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from src.application.pipeline.commands import SessionBuildCommand
-from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.pipeline_constants import ScanMode
 from src.models.video_source import VideoSource
+from src.orchestration.pipeline.commands import SessionBuildCommand
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 from src.services.system_config_registry import SCAN_INTERVAL_SECONDS, get_config
 from src.services.video_source_policy import is_source_schedulable
 

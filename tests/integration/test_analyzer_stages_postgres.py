@@ -3,11 +3,11 @@
 These tests exercise the public :func:`analyze_session_task` Celery
 entry against a real PostgreSQL instance (``postgres_migrated_engine``)
 and a scripted
-:class:`~src.application.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
 injected through the task-layer container holder
-(:func:`src.application.container_holder.set_container_for_tests`). The analyzer
+(:func:`src.orchestration.container_holder.set_container_for_tests`). The analyzer
 pipeline's media-layout helpers are wired through
-:class:`~src.application.bootstrap_fakes.FakeAnalysisPorts`.
+:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts`.
 
 The only allowed monkey-patches against ``src`` internals are:
 
@@ -34,14 +34,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application import container_holder as _ports_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.config import settings
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
@@ -58,6 +50,14 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration import container_holder as _ports_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.services.analysis import (
     PROVISIONAL_FRAMES_FINGERPRINT,
     LateWorkerFencingError,

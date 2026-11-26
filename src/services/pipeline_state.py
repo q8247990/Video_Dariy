@@ -42,16 +42,16 @@ from typing import Any, Final
 
 from sqlalchemy.orm import Session
 
-from src.application.transition_log import (
-    AGGREGATE_TYPE_TASK_LOG,
-    AGGREGATE_TYPE_VIDEO_SESSION,
-)
-from src.application.transition_log import (
-    record as record_transition_audit,
-)
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
+from src.orchestration.transition_log import (
+    AGGREGATE_TYPE_TASK_LOG,
+    AGGREGATE_TYPE_VIDEO_SESSION,
+)
+from src.orchestration.transition_log import (
+    record as record_transition_audit,
+)
 
 SessionTransition = tuple[SessionAnalysisStatus, SessionAnalysisStatus]
 TaskTransition = tuple[TaskStatus, TaskStatus]

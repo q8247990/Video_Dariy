@@ -26,14 +26,6 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application import container_holder as _ports_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.config import settings
 from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY, metrics_snapshot
 from src.infrastructure.frame_sampler import SamplerUnavailable
@@ -44,6 +36,14 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration import container_holder as _ports_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.video_analysis.schemas import (

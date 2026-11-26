@@ -7,7 +7,7 @@ application-layer ``SystemConfigLocaleProvider``, which reads
 module never imports application code; ``src.core`` also never opens a
 SQLAlchemy ``Session`` itself.
 
-Composition-root wiring lives in :mod:`src.application.bootstrap`. Tests
+Composition-root wiring lives in :mod:`src.orchestration.bootstrap`. Tests
 that need a deterministic default locale should call
 :func:`set_locale_provider` (or rely on the
 :class:`~src.core.i18n.provider.StaticLocaleProvider` default when no
@@ -41,9 +41,9 @@ _catalogs: dict[str, dict[str, str]] = {}
 # The active provider is the single source of truth for "what locale does
 # the system fall back to when no ``Accept-Language`` / ``X-Locale`` is
 # supplied?". Production binds ``SystemConfigLocaleProvider`` from
-# ``src.application.bootstrap``; tests may inject their own. If no
+# ``src.orchestration.bootstrap``; tests may inject their own. If no
 # provider has been bound yet (e.g. during interpreter startup before
-# ``src.application.bootstrap`` runs) the ``StaticLocaleProvider`` keeps
+# ``src.orchestration.bootstrap`` runs) the ``StaticLocaleProvider`` keeps
 # the i18n module importable and returns ``DEFAULT_LOCALE`` so callers
 # never have to special-case the unbound state.
 #
@@ -59,7 +59,7 @@ def get_locale_provider() -> LocaleProvider:
 def set_locale_provider(provider: LocaleProvider) -> None:
     """Bind a new :class:`LocaleProvider`.
 
-    The composition root (``src.application.bootstrap``) calls this with
+    The composition root (``src.orchestration.bootstrap``) calls this with
     a :class:`SystemConfigLocaleProvider` at boot; tests use it to swap
     in :class:`StaticLocaleProvider` /
     :class:`CallableLocaleProvider` fakes. The provider handle is the

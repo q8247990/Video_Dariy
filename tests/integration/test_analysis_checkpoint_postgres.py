@@ -2,10 +2,10 @@
 
 These tests drive the public :func:`analyze_session_task` Celery
 entry against a real PostgreSQL instance and a scripted
-:class:`~src.application.ports.llm_gateway.LLMGatewayFactoryPort`
+:class:`~src.orchestration.ports.llm_gateway.LLMGatewayFactoryPort`
 injected through the task-layer container holder. The analyzer
 pipeline's media-layout helpers are wired through
-:class:`~src.application.bootstrap_fakes.FakeAnalysisPorts`.
+:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts`.
 
 The only allowed monkey-patch against ``src`` internals is:
 
@@ -24,14 +24,6 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application import container_holder as _ports_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
@@ -40,6 +32,14 @@ from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration import container_holder as _ports_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.services.analysis import (
     ClaimGuards,
     get_or_create_checkpoint,

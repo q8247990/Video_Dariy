@@ -5,14 +5,14 @@ from fastapi import APIRouter, Query
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
 from src.api.error_status import BusinessCode
-from src.application.llm_providers import (
+from src.models.llm_provider import LLMProvider
+from src.orchestration.llm_providers import (
     create_provider_use_case,
     delete_provider_use_case,
     set_default_provider_use_case,
     test_provider_use_case,
     update_provider_use_case,
 )
-from src.models.llm_provider import LLMProvider
 from src.schemas.llm_provider import (
     LLMProviderCreate,
     LLMProviderResponse,

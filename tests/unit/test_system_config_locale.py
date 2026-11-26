@@ -1,4 +1,4 @@
-"""Tests for ``src.application.system_config`` locale providers.
+"""Tests for ``src.orchestration.system_config`` locale providers.
 
 These tests lock the boundary contract enforced by the architecture
 boundary test (Todo 8): ``src/core/i18n`` does **not** import
@@ -14,12 +14,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.application.system_config import (
-    CallableLocaleProvider,
-    LocaleProvider,
-    StaticLocaleProvider,
-    SystemConfigLocaleProvider,
-)
 from src.core.i18n import (
     DEFAULT_LOCALE,
     SUPPORTED_LOCALES,
@@ -28,6 +22,12 @@ from src.core.i18n import (
     reload_catalogs,
     reset_locale_provider,
     set_locale_provider,
+)
+from src.orchestration.system_config import (
+    CallableLocaleProvider,
+    LocaleProvider,
+    StaticLocaleProvider,
+    SystemConfigLocaleProvider,
 )
 
 # ---------------------------------------------------------------------------

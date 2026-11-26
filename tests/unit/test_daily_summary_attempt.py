@@ -15,7 +15,7 @@ from Todo 15. They cover:
 - ``next_attempt_no`` — the per-date monotonic counter.
 - The :data:`ALLOWED_TRANSITIONS` / :data:`TERMINAL_STATUSES` /
   :func:`is_terminal` / :func:`transition` contracts in
-  :mod:`src.application.summary_attempt.state_machine`.
+  :mod:`src.orchestration.summary_attempt.state_machine`.
 
 PostgreSQL-specific concurrency tests (concurrent ``INSERT … ON
 CONFLICT`` races, partial unique index, FK ``SET NULL`` behaviour,
@@ -30,7 +30,9 @@ from datetime import date
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.summary_attempt import (
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
+from src.models.task_log import TaskLog
+from src.orchestration.summary_attempt import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
     TERMINAL_STATUSES,
@@ -40,13 +42,11 @@ from src.application.summary_attempt import (
     is_terminal,
     transition,
 )
-from src.application.summary_attempt.repository import (
+from src.orchestration.summary_attempt.repository import (
     FAILURE_REASON_CANCELLED,
     FAILURE_REASON_TIMEOUT,
     DailySummaryAttemptRepository,
 )
-from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.models.task_log import TaskLog
 
 # ---------------------------------------------------------------------------
 # Helpers

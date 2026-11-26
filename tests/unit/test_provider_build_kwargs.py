@@ -15,14 +15,14 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.home_profile.use_case_vision import generate_entity_appearance_use_case
-from src.application.qa import service as qa_service_module
-from src.application.qa.schemas import QARequest
-from src.application.qa.service import QAService
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.task_log import TaskLog
+from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
+from src.orchestration.qa import service as qa_service_module
+from src.orchestration.qa.schemas import QARequest
+from src.orchestration.qa.service import QAService
 from src.services.analysis.execute import build_provider_client
 from src.services.llm_provider_tester import check_provider_connectivity
 from src.tasks import _summarizer_orchestration as summarizer

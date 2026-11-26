@@ -2,7 +2,7 @@
 
 Drives :func:`src.tasks.analyzer.analyze_session_task` end-to-end against
 real PostgreSQL (``pg_db_factory``) with a scripted
-:class:`~src.application.bootstrap_fakes.ScriptedVisionGateway` and a fake
+:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` and a fake
 ``frame_set`` port (the :class:`AnalysisPorts` seam). The real
 :func:`src.services.analysis.plan.build_analysis_plan` is used as the
 ``plan_analysis`` binding so the seeded ``VideoFile.duration_seconds``
@@ -38,21 +38,6 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application import container_holder as _ports_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeAnalysisPorts,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
-from src.application.prompt.compiler import compile_video_recognition_prompt
-from src.application.prompt.contracts import (
-    SessionPromptContext,
-    StrategyPromptContext,
-    VideoRecognitionPromptInput,
-    VideoSourcePromptContext,
-)
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus
 from src.infrastructure.frame_sampler import SamplerUnavailable
@@ -64,6 +49,21 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration import container_holder as _ports_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeAnalysisPorts,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
+from src.orchestration.prompt.compiler import compile_video_recognition_prompt
+from src.orchestration.prompt.contracts import (
+    SessionPromptContext,
+    StrategyPromptContext,
+    VideoRecognitionPromptInput,
+    VideoSourcePromptContext,
+)
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.budget import (
     compute_frame_plan,

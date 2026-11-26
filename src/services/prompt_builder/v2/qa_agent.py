@@ -8,7 +8,7 @@ KV prefix cache:
 3. dynamic: current time / timezone / data range (``qa_agent/context.j2``)
 
 The builder consumes primitives and dicts only; ``src.services`` never
-imports ``src.application``.
+imports ``src.orchestration``.
 """
 
 from typing import Any

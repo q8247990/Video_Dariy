@@ -6,14 +6,14 @@ from sqlalchemy import func
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.bootstrap_fakes import FakeTaskDispatcher
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.services.maintenance import recover_timed_out_tasks
 from src.tasks._task_maintenance_orchestration import make_daily_summary_terminal_callback
 

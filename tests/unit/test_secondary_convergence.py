@@ -4,9 +4,9 @@ Covers the Wave-6 splits that keep each concern independently testable:
 
 * error enum -> HTTP mapping (``src.api.error_status``);
 * the shared pagination helper (``src.api.common.paginate``);
-* the provider mutation use cases (``src.application.llm_providers``);
+* the provider mutation use cases (``src.orchestration.llm_providers``);
 * the dashboard query / presenter split (``src.services.dashboard``);
-* the QA agent strategy (``src.application.qa``).
+* the QA agent strategy (``src.orchestration.qa``).
 """
 
 from datetime import datetime, timedelta
@@ -15,15 +15,15 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.api.error_status import BusinessCode, status_for_response_code
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
+from src.models.chat_query_log import ChatQueryLog
+from src.models.llm_provider import LLMProvider
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
     FakeLLMGateway,
     FakeLLMGatewayFactory,
 )
-from src.application.qa.schemas import QARequest
-from src.application.qa.service import QAService
-from src.models.chat_query_log import ChatQueryLog
-from src.models.llm_provider import LLMProvider
+from src.orchestration.qa.schemas import QARequest
+from src.orchestration.qa.service import QAService
 
 
 def _build_provider(
@@ -120,7 +120,7 @@ def test_paginate_supports_transform(pg_db: Session) -> None:
 
 
 def test_provider_create_rejects_missing_capabilities(pg_db: Session) -> None:
-    from src.application.llm_providers import create_provider_use_case
+    from src.orchestration.llm_providers import create_provider_use_case
 
     result = create_provider_use_case(
         pg_db,
@@ -142,14 +142,14 @@ def test_provider_create_rejects_missing_capabilities(pg_db: Session) -> None:
 
 
 def test_provider_update_not_found(pg_db: Session) -> None:
-    from src.application.llm_providers import update_provider_use_case
+    from src.orchestration.llm_providers import update_provider_use_case
 
     result = update_provider_use_case(pg_db, 999, {"provider_name": "nope"}, "zh-CN")
     assert result.error_code == 4002
 
 
 def test_provider_delete_blocks_in_use(pg_db: Session) -> None:
-    from src.application.llm_providers import delete_provider_use_case
+    from src.orchestration.llm_providers import delete_provider_use_case
 
     provider = _build_provider(
         name="vision-default", supports_vision=True, supports_qa=False, is_default_vision=True
@@ -163,7 +163,7 @@ def test_provider_delete_blocks_in_use(pg_db: Session) -> None:
 
 
 def test_provider_set_default_rejects_unsupported_capability(pg_db: Session) -> None:
-    from src.application.llm_providers import set_default_provider_use_case
+    from src.orchestration.llm_providers import set_default_provider_use_case
 
     provider = _build_provider(name="qa-only", supports_qa=True, supports_vision=False)
     pg_db.add(provider)
@@ -174,7 +174,7 @@ def test_provider_set_default_rejects_unsupported_capability(pg_db: Session) -> 
 
 
 def test_provider_create_sets_legacy_provider_type(pg_db: Session) -> None:
-    from src.application.llm_providers import create_provider_use_case
+    from src.orchestration.llm_providers import create_provider_use_case
     from src.services.provider_selector import PROVIDER_TYPE_VISION
 
     result = create_provider_use_case(
@@ -317,7 +317,7 @@ def test_qa_service_routes_to_agent_strategy_when_tool_calling(
         supports_tool_calling=True,
     )
     container = bootstrap_for_tests(llm_factory=factory)
-    monkeypatch.setattr("src.application.container_holder._container", container)
+    monkeypatch.setattr("src.orchestration.container_holder._container", container)
 
     service = QAService(pg_db, llm_factory=factory)
     result = service.answer(
@@ -335,7 +335,7 @@ def test_qa_service_routes_to_agent_strategy_when_tool_calling(
 
 
 def test_provider_create_rejects_qa_without_tool_calling(pg_db: Session) -> None:
-    from src.application.llm_providers import create_provider_use_case
+    from src.orchestration.llm_providers import create_provider_use_case
 
     result = create_provider_use_case(
         pg_db,
@@ -358,7 +358,7 @@ def test_provider_create_rejects_qa_without_tool_calling(pg_db: Session) -> None
 
 
 def test_qa_service_rejects_provider_without_tool_calling(pg_db: Session) -> None:
-    from src.application.qa.errors import QAProviderNotConfiguredError
+    from src.orchestration.qa.errors import QAProviderNotConfiguredError
 
     pg_db.add(
         _build_provider(

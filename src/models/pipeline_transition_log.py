@@ -74,7 +74,7 @@ different parent tables (``video_session`` and ``task_log``). The pair
 is treated as a logical composite key (indexed with ``occurred_at``
 for the audit query path) and a CHECK constraint prevents typo'd
 ``aggregate_type`` values that point at neither table. The application
-contract — :func:`src.application.transition_log.repository.record` —
+contract — :func:`src.orchestration.transition_log.repository.record` —
 is the only writer, so it is the only place that has to keep the
 typings in sync.
 
@@ -124,7 +124,7 @@ AGGREGATE_TYPE_VALUES_SQL = "'VideoSession', 'TaskLog'"
 class PipelineTransitionLog(Base):
     """One row per successful ``pipeline_state`` CAS transition.
 
-    Append-only in practice: the repository (``src.application.transition_log.repository``)
+    Append-only in practice: the repository (``src.orchestration.transition_log.repository``)
     is the sole writer, and it only ever INSERTs. UPDATE / DELETE are
     not part of the contract — the table is the history itself, not a
     cache or a status flag.

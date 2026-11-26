@@ -10,14 +10,14 @@ from sqlalchemy.orm import Session
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
 from src.api.error_status import BusinessCode
 from src.api.v1.endpoints.media import capability_url, verify_media_capability
-from src.application.home_profile import (
-    GenerateEntityAppearanceResult,
-    generate_entity_appearance_use_case,
-)
 from src.core.config import settings
 from src.core.i18n import t
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.home_profile import HomeProfile
+from src.orchestration.home_profile import (
+    GenerateEntityAppearanceResult,
+    generate_entity_appearance_use_case,
+)
 from src.schemas.home_profile import (
     HomeEntityResponse,
     HomeEntityUpdate,

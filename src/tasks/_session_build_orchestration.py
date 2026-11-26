@@ -23,8 +23,6 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from src.adapters.xiaomi_parser import XiaomiDirectoryParser
-from src.application.container_holder import get_container
-from src.application.pipeline.commands import AnalyzeSessionCommand
 from src.core.pipeline_constants import (
     AnalysisPriority,
     ScanMode,
@@ -34,6 +32,8 @@ from src.core.pipeline_constants import (
 )
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.container_holder import get_container
+from src.orchestration.pipeline.commands import AnalyzeSessionCommand
 from src.services.dispatch import (
     TaskCancellationRequested,
     bind_or_create_running_task_log,

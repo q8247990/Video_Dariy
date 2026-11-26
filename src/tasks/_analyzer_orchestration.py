@@ -14,7 +14,7 @@ Every helper this module calls is either:
 * reached through the :class:`~src.services.analysis.contracts.AnalysisPorts`
   bundle — the plan / video-URL / event-replace / frame-set helpers.
   Tests inject a scripted :class:`AnalysisPorts` via the application-layer holder
-  (:func:`src.application.container_holder.set_analysis_ports_for_tests`) or via
+  (:func:`src.orchestration.container_holder.set_analysis_ports_for_tests`) or via
   the ``ports`` kwarg on :func:`run_session_analysis`, so the
   orchestrator no longer needs monkey-patchable names for those
   helpers.
@@ -27,18 +27,18 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from src.application.prompt.compiler import compile_video_recognition_prompt
-from src.application.prompt.contracts import (
-    SessionPromptContext,
-    StrategyPromptContext,
-    VideoRecognitionPromptInput,
-    VideoSourcePromptContext,
-)
 from src.core.pipeline_constants import SessionAnalysisStatus, SourceType, TaskStatus
 from src.db.session import task_db_session
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_log import TaskLog
 from src.models.video_source import VideoSource
+from src.orchestration.prompt.compiler import compile_video_recognition_prompt
+from src.orchestration.prompt.contracts import (
+    SessionPromptContext,
+    StrategyPromptContext,
+    VideoRecognitionPromptInput,
+    VideoSourcePromptContext,
+)
 from src.services.analysis import (
     RAW_MP4_NUM_FRAMES,
     ClaimGuards,
@@ -132,7 +132,7 @@ def _build_prompts(
 
     Lives in the task layer (and not in ``src.services.analysis``)
     because the assembly calls
-    ``src.application.prompt.compiler.compile_video_recognition_prompt``
+    ``src.orchestration.prompt.compiler.compile_video_recognition_prompt``
     — a contract/compiler pair the service layer is not allowed to
     reach. The Celery task layer has free application access.
     """
@@ -401,7 +401,7 @@ def run_session_analysis(
     pipeline against a deterministic media layout without monkey-patching
     any module-level name in this file.
     """
-    from src.application.container_holder import get_analysis_ports, get_container
+    from src.orchestration.container_holder import get_analysis_ports, get_container
 
     if ports is None:
         ports = get_analysis_ports()

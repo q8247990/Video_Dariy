@@ -16,7 +16,7 @@ the celery dispatcher. Pipeline helpers live in
 :mod:`src.tasks._analyzer_orchestration` and are called directly from
 there — tests inject an :class:`~src.services.analysis.contracts.AnalysisPorts`
 bundle via the application-layer holder
-(:func:`src.application.container_holder.set_analysis_ports_for_tests`)
+(:func:`src.orchestration.container_holder.set_analysis_ports_for_tests`)
 instead of monkey-patching internal helper symbols.
 """
 
@@ -24,9 +24,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.application.container_holder import get_analysis_ports
 from src.core.celery_app import celery_app
 from src.db.session import task_db_session
+from src.orchestration.container_holder import get_analysis_ports
 from src.services.analysis.contracts import DEADLOCK_MAX_RETRIES
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 from src.tasks._analyzer_orchestration import run_session_analysis

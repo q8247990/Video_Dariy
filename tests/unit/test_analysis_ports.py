@@ -28,8 +28,8 @@ from typing import Any
 
 import pytest
 
-from src.application.bootstrap import build_analysis_ports_bundle
 from src.infrastructure.frame_sampler.acquire import acquire_frame_set
+from src.orchestration.bootstrap import build_analysis_ports_bundle
 from src.services.analysis import AnalysisPorts, build_analysis_ports
 from src.services.frame_sampling.budget import FramePlan
 from src.services.frame_sampling.types import FrameSet

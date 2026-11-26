@@ -1,4 +1,4 @@
-"""Unit tests for ``src.application.bootstrap`` (composition root).
+"""Unit tests for ``src.orchestration.bootstrap`` (composition root).
 
 These tests lock the public surface of the composition root that every
 Wave 1 use case will eventually consume:
@@ -23,20 +23,20 @@ from __future__ import annotations
 
 import pytest
 
-from src.application.bootstrap import (
+from src.orchestration.bootstrap import (
     Container,
     bootstrap_for_tests,
     bootstrap_production,
 )
-from src.application.bootstrap_errors import ConfigurationError
-from src.application.bootstrap_fakes import (
+from src.orchestration.bootstrap_errors import ConfigurationError
+from src.orchestration.bootstrap_fakes import (
     FakeLLMGatewayFactory,
     FakeTaskControl,
     FakeTaskDispatcher,
 )
-from src.application.ports.llm_gateway import LLMGatewayFactoryPort
-from src.application.ports.task_control import HeartbeatReport, TaskControlPort
-from src.application.ports.task_dispatcher import TaskDispatcherPort
+from src.orchestration.ports.llm_gateway import LLMGatewayFactoryPort
+from src.orchestration.ports.task_control import HeartbeatReport, TaskControlPort
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 
 # ---------------------------------------------------------------------------
 # bootstrap_for_tests default behaviour
@@ -337,8 +337,8 @@ def test_bootstrap_production_does_not_require_redis_to_construct() -> None:
 def test_bootstrap_production_installs_db_backed_locale_provider() -> None:
     """``bootstrap_production`` wires ``SystemConfigLocaleProvider`` into core.i18n."""
 
-    from src.application.system_config import SystemConfigLocaleProvider
     from src.core import i18n
+    from src.orchestration.system_config import SystemConfigLocaleProvider
 
     saved = i18n.get_locale_provider()
     try:
@@ -351,8 +351,8 @@ def test_bootstrap_production_installs_db_backed_locale_provider() -> None:
 def test_bootstrap_for_tests_installs_static_locale_provider() -> None:
     """``bootstrap_for_tests`` swaps the i18n provider for an in-memory default."""
 
-    from src.application.system_config import StaticLocaleProvider
     from src.core import i18n
+    from src.orchestration.system_config import StaticLocaleProvider
 
     saved = i18n.get_locale_provider()
     try:
@@ -370,18 +370,18 @@ def test_bootstrap_for_tests_installs_static_locale_provider() -> None:
 
 
 def _build_session_build_command(source_id: int):
-    from src.application.pipeline.commands import SessionBuildCommand
+    from src.orchestration.pipeline.commands import SessionBuildCommand
 
     return SessionBuildCommand(source_id=source_id, scan_mode="hot")
 
 
 def _build_analyze_command(session_id: int):
-    from src.application.pipeline.commands import AnalyzeSessionCommand
+    from src.orchestration.pipeline.commands import AnalyzeSessionCommand
 
     return AnalyzeSessionCommand(session_id=session_id, priority="hot")
 
 
 def _build_daily_summary_command(target_date_str: str | None):
-    from src.application.pipeline.commands import GenerateDailySummaryCommand
+    from src.orchestration.pipeline.commands import GenerateDailySummaryCommand
 
     return GenerateDailySummaryCommand(target_date_str=target_date_str)

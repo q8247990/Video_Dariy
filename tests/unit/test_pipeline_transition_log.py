@@ -2,7 +2,7 @@
 These tests run against the project-wide ``pg_db`` fixture (a
 function-scoped PG session on a one-shot ``alembic upgrade head``
 schema rolled back after every test). They exercise the
-:func:`src.application.transition_log.record` writer plus the two
+:func:`src.orchestration.transition_log.record` writer plus the two
 :func:`src.services.pipeline_state.transition_session` /
 :func:`transition_task_log` CAS helpers that now persist the audit
 row in the same transaction as the business UPDATE. They cover:
@@ -36,18 +36,18 @@ import pytest
 from sqlalchemy.orm import Session
 
 import src.db.base  # noqa: F401  (registers PipelineTransitionLog on Base.metadata)
-from src.application.transition_log import (
-    AGGREGATE_TYPE_TASK_LOG,
-    AGGREGATE_TYPE_VIDEO_SESSION,
-)
-from src.application.transition_log import (
-    record as record_transition_audit,
-)
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.transition_log import (
+    AGGREGATE_TYPE_TASK_LOG,
+    AGGREGATE_TYPE_VIDEO_SESSION,
+)
+from src.orchestration.transition_log import (
+    record as record_transition_audit,
+)
 from src.services.pipeline_state import (
     PipelineTransitionConflict,
     transition_session,

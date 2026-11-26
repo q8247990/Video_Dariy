@@ -2,8 +2,8 @@ from unittest.mock import patch
 
 import pytest
 
-from src.application.bootstrap_fakes import FakeLLMGateway, FakeLLMGatewayFactory
 from src.core.provider_key_crypto import encrypt_provider_api_key
+from src.orchestration.bootstrap_fakes import FakeLLMGateway, FakeLLMGatewayFactory
 from src.services.llm_provider_tester import ProviderTestResult, check_provider_connectivity
 
 

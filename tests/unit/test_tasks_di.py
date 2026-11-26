@@ -3,14 +3,14 @@
 These tests prove the architecture-boundary requirement that
 ``src/tasks/*`` never imports ``src.infrastructure.*`` directly. Instead
 each task module reads the composition-root ``Container`` exposed by
-:mod:`src.application.container_holder`, which is replaced with a fake-bound
+:mod:`src.orchestration.container_holder`, which is replaced with a fake-bound
 container for the duration of each test. The fake port records every
 dispatch / build call, so the assertions confirm:
 
 * the correct command DTO is built from task inputs (priority, scan_mode,
   recovery_attempt, provider, etc.);
 * retry-orchestration flows route through the same port that
-  :mod:`src.application.tasks.use_case_retry` consumes;
+  :mod:`src.orchestration.tasks.use_case_retry` consumes;
 * no Redis or Celery broker is touched — the ``FakeTaskDispatcher`` /
   ``FakeLLMGatewayFactory`` ship entirely in memory.
 
@@ -27,13 +27,13 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import FakeLLMGatewayFactory, FakeTaskDispatcher
-from src.application.pipeline.commands import AnalyzeSessionCommand
-from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import FakeLLMGatewayFactory, FakeTaskDispatcher
+from src.orchestration.pipeline.commands import AnalyzeSessionCommand
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance import dispatch_hot_builds
 from src.tasks.session_build import run_hot_build
 

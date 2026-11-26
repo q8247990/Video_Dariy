@@ -59,9 +59,9 @@ def has_generation_attempt_or_summary(db: Session, target_date: date) -> bool:
     table is append-only and its status CHECK constrains every row to
     the eight legal states, which partition exactly into the active set
     (``claimed`` / ``queued`` / ``running`` —
-    :func:`~src.application.summary_attempt.repository.DailySummaryAttemptRepository.find_active_for_date`)
+    :func:`~src.orchestration.summary_attempt.repository.DailySummaryAttemptRepository.find_active_for_date`)
     and the terminal set
-    (:func:`~src.application.summary_attempt.repository.DailySummaryAttemptRepository.find_terminal_for_date`),
+    (:func:`~src.orchestration.summary_attempt.repository.DailySummaryAttemptRepository.find_terminal_for_date`),
     so "any attempt row" is equivalent to "active OR terminal attempt"
     without enumerating statuses here.
 

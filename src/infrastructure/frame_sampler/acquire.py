@@ -25,7 +25,7 @@ layer that owns the sampler HTTP client binding (``client.py``). The
 ``infrastructure -> services`` direction is established (``client.py``
 and ``celery_dispatcher.py`` import ``src.services.*`` value types /
 helpers). The composition root
-(``src.application.bootstrap.build_analysis_ports_bundle``) supplies
+(``src.orchestration.bootstrap.build_analysis_ports_bundle``) supplies
 ``acquire_frame_set`` as the ``frame_set`` port of the analyzer, so
 ``src.services`` never imports ``src.infrastructure``.
 """

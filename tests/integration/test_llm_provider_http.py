@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 import src.api.deps as api_deps
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import llm_providers
-from src.application.bootstrap_fakes import FakeLLMGatewayFactory
 from src.core.provider_key_crypto import encrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
+from src.orchestration.bootstrap_fakes import FakeLLMGatewayFactory
 
 
 @pytest.fixture

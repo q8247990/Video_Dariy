@@ -23,18 +23,18 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
-from src.application.summary_attempt.state_machine import DailySummaryAttemptStatus
-from src.application.summary_publication import (
+from src.models.daily_summary import DailySummary
+from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
+from src.models.task_delivery import TaskDelivery as DeliveryRow
+from src.models.task_log import TaskLog
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
+from src.orchestration.summary_publication import (
     EMPTY_DAY_FALLBACK_TEXT,
     AttemptNotInValidStateError,
     PublishDailySummaryCommand,
     publish_daily_summary,
 )
-from src.models.daily_summary import DailySummary
-from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.models.task_delivery import TaskDelivery as DeliveryRow
-from src.models.task_log import TaskLog
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers

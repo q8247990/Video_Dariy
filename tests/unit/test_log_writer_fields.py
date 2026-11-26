@@ -11,12 +11,12 @@ from typing import Any
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from src.application.qa.agent_strategy import AgentQAStrategy
 from src.mcp.auth import log_mcp_call
 from src.models.chat_query_log import ChatQueryLog
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.mcp_call_log import McpCallLog
+from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.services.dispatch.claim import create_pending_task_log
 from src.services.llm_qos import record_token_usage
 

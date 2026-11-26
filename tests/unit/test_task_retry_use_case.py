@@ -3,7 +3,6 @@ from unittest.mock import MagicMock
 
 from sqlalchemy.orm import Session
 
-from src.application.tasks.use_case_retry import RetryResult, retry_task
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -12,6 +11,7 @@ from src.core.pipeline_constants import (
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.tasks.use_case_retry import RetryResult, retry_task
 
 
 def _mock_dispatcher() -> MagicMock:

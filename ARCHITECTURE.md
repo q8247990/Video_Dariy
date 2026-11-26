@@ -92,27 +92,27 @@
 - 提供分页列表、详情、创建、更新、触发任务等接口
 - `media.py` 提供原始文件流、Session 合并流和 HLS 播放清单
 
-### 4.3 `src/application/`
+### 4.3 `src/orchestration/`
 
 职责：应用编排层。
 
 子模块：
 
-- `application/pipeline/`
+- `orchestration/pipeline/`
   - 定义命令对象和编排器
   - `PipelineOrchestrator` 用于派发构建、分析、日报等任务
-- `application/qa/`
+- `orchestration/qa/`
   - 问答用例、检索策略、证据压缩、输出 DTO
-- `application/query/`
+- `orchestration/query/`
   - 共享查询服务 `HomeQueryService` 与 MCP/QA 共用的工具核心 `tool_service.py`
     （唯一执行分发 `dispatch_tool` 与唯一 schema 表 `build_tool_specs`）
-- `application/prompt/`
+- `orchestration/prompt/`
   - Prompt 编译与上下文合同对象
 
 特点：
 
 - 这里承载了“业务编排逻辑”，但不是完整 DDD；部分核心业务仍落在 `services` 中
-- `src/application/bootstrap.py` 是组合根：`Container` + `bootstrap_production()` /
+- `src/orchestration/bootstrap.py` 是组合根：`Container` + `bootstrap_production()` /
   `bootstrap_for_tests()` 将 `infrastructure` 适配器绑定到 `application.ports` 的 Protocol，
   `api` / `mcp` / `tasks` 经它注入调度器、LLM 网关与 Celery 控制面
 
@@ -348,7 +348,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 - `src/tasks/summarizer.py`
 - `src/services/summarizer/`
-- `src/application/prompt/compiler.py`
+- `src/orchestration/prompt/compiler.py`
 
 流程：
 
@@ -371,9 +371,9 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 核心代码：
 
 - `src/api/v1/endpoints/chat.py`
-- `src/application/qa/service.py`
-- `src/application/qa/agent.py`
-- `src/application/qa/tools.py`
+- `src/orchestration/qa/service.py`
+- `src/orchestration/qa/agent.py`
+- `src/orchestration/qa/tools.py`
 
 流程：
 
@@ -396,7 +396,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 - `src/mcp/server.py`
 - `src/mcp/tools.py`
-- `src/application/query/tool_service.py`
+- `src/orchestration/query/tool_service.py`
 
 特点：
 
@@ -642,7 +642,7 @@ Session 分析状态（`analysis_status`）主要包括：
 - **请求 locale 解析**：`LocaleMiddleware`（`src/main.py`）按
   `X-Locale` > `Accept-Language`（首个语言标签）> 系统默认解析，写入
   `request.state.locale`，响应回写 `Content-Language`。
-- **系统默认语言**：`SystemConfigLocaleProvider`（`src/application/system_config/locale_provider.py`）
+- **系统默认语言**：`SystemConfigLocaleProvider`（`src/orchestration/system_config/locale_provider.py`）
   读 `system_config.default_locale`（60s TTL 缓存），回退环境变量 `DEFAULT_LOCALE`，
   再回退内置 `zh-CN`；由组合根在启动时绑定到 `src.core.i18n`。
 - **资源加载**：后端 `src/core/i18n/locales/{zh_CN,en_US}.json` 经 `t(key, locale)` 惰性加载；
@@ -685,7 +685,7 @@ ruff format --check src tests
 ### 建议关注点
 
 - `.env.example`、`docker-compose.yml` 与 `src/core/config.py` 需保持三者一致
-- `application/bootstrap.py` 已是统一依赖注入入口，新增适配器继续在此绑定
+- `orchestration/bootstrap.py` 已是统一依赖注入入口，新增适配器继续在此绑定
 - 媒体流接口目前注释中也提到，后续可补更细粒度鉴权
 - 如果后续支持更多厂商目录格式，可继续扩展 `adapters/`
 

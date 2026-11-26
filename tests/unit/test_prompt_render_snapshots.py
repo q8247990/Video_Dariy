@@ -10,9 +10,9 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.application.home_profile.use_case_vision import generate_entity_appearance_use_case
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
+from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
 from src.services.prompt_builder.v2.daily_summary import build_daily_summary_prompt
 from src.services.prompt_builder.v2.qa_agent import build_qa_agent_prompt
 from src.services.prompt_builder.v2.video_recognition import build_video_recognition_prompt

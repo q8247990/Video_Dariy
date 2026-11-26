@@ -6,11 +6,11 @@ from fastapi import APIRouter, Query
 from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
 from src.api.error_status import BusinessCode
-from src.application.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
-from src.application.qa.schemas import QARequest, project_event_references
-from src.application.qa.service import QAService
 from src.core.i18n import t
 from src.models.chat_query_log import ChatQueryLog
+from src.orchestration.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
+from src.orchestration.qa.schemas import QARequest, project_event_references
+from src.orchestration.qa.service import QAService
 from src.schemas.chat import ChatAskRequest, ChatAskResponse, ChatQueryLogResponse
 from src.schemas.response import BaseResponse, PaginatedResponse
 from src.services.home_timezone import get_home_timezone

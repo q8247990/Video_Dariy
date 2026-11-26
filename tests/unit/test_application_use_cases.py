@@ -19,28 +19,28 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeLLMGatewayFactory,
-    FakeTaskControl,
-    FakeTaskDispatcher,
-)
-from src.application.home_profile import generate_entity_appearance_use_case
-from src.application.qa.schemas import QARequest
-from src.application.query.tool_service import (
-    ToolArgumentError,
-    ToolQueryService,
-    dispatch_tool,
-)
-from src.application.tasks import (
-    retry_task_log_use_case,
-    stop_task_log_use_case,
-)
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
 from src.models.task_log import TaskLog
 from src.models.video_source import VideoSource
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeLLMGatewayFactory,
+    FakeTaskControl,
+    FakeTaskDispatcher,
+)
+from src.orchestration.home_profile import generate_entity_appearance_use_case
+from src.orchestration.qa.schemas import QARequest
+from src.orchestration.query.tool_service import (
+    ToolArgumentError,
+    ToolQueryService,
+    dispatch_tool,
+)
+from src.orchestration.tasks import (
+    retry_task_log_use_case,
+    stop_task_log_use_case,
+)
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -295,7 +295,7 @@ class _RecordingQAService:
         _RecordingQAService.instances.append(self)
 
     def answer(self, request: QARequest) -> Any:  # pragma: no cover - behaviour irrelevant
-        from src.application.qa.schemas import QAResult
+        from src.orchestration.qa.schemas import QAResult
 
         return QAResult(
             question=request.question,

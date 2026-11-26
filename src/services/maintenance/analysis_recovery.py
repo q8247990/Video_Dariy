@@ -50,8 +50,6 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from src.application.pipeline.commands import AnalyzeSessionCommand
-from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.config import settings
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
@@ -60,6 +58,8 @@ from src.core.pipeline_constants import (
 )
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
+from src.orchestration.pipeline.commands import AnalyzeSessionCommand
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 from src.services.pipeline_state import transition_session, transition_task_log
 
 logger = logging.getLogger(__name__)

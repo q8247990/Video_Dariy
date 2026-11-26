@@ -30,13 +30,13 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application.qa.tools import build_qa_tools, execute_tool
 from src.mcp.tools import list_tools
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.qa.tools import build_qa_tools, execute_tool
 
 pytestmark = pytest.mark.postgres
 
@@ -313,7 +313,7 @@ class _ToolCapturingGateway:
 def test_qa_agent_feeds_locale_tools_to_gateway(
     pg_db: Session, seeded_db: tuple[int, int], locale: str
 ) -> None:
-    from src.application.qa.agent import QAAgent
+    from src.orchestration.qa.agent import QAAgent
 
     provider = LLMProvider(
         provider_name="golden-qa",

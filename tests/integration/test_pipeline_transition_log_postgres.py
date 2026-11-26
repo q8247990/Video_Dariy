@@ -382,7 +382,7 @@ def test_transition_audit_is_append_only_no_update_semantics(
     postgres_migrated_engine: Engine,
 ) -> None:
     """The audit table is append-only in the application contract —
-    :func:`src.application.transition_log.record` issues one INSERT
+    :func:`src.orchestration.transition_log.record` issues one INSERT
     per call and nothing else. Two CAS calls against the same
     aggregate therefore write two distinct rows (never an UPDATE).
 

@@ -10,7 +10,7 @@ The tests below are HTTP-driven:
 * Every dispatching test rides on
   :func:`tests.integration.conftest.make_http_client` and swaps the
   composition-root container (via
-  :func:`src.application.container_holder.set_container_for_tests`) so the
+  :func:`src.orchestration.container_holder.set_container_for_tests`) so the
   shared ``Orchestrator`` dependency (``src.api.deps``) resolves the
   endpoint's dispatcher to a :class:`FakeTaskDispatcher` port fake on
   every request. Assertions are on the HTTP response and on the commands
@@ -35,10 +35,6 @@ from sqlalchemy.orm import Session
 
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import daily_summaries as daily_summaries_module
-from src.application import container_holder
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import FakeTaskDispatcher
-from src.application.pipeline.commands import GenerateDailySummaryCommand
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -48,6 +44,10 @@ from src.models.daily_summary import DailySummary
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
+from src.orchestration.pipeline.commands import GenerateDailySummaryCommand
 from src.services.dispatch.claim import create_pending_task_log
 
 

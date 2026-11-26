@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
-from src.application.daily_summary.presenter import to_daily_summary_response
 from src.models.daily_summary import DailySummary
+from src.orchestration.daily_summary.presenter import to_daily_summary_response
 
 
 def test_to_daily_summary_response_builds_detail_text() -> None:

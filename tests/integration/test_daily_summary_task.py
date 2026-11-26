@@ -2,11 +2,11 @@
 
 Wave 1 rewrote the analyzer-cluster tests to drive the public Celery
 task entry :func:`src.tasks.analyzer.analyze_session_task.run` through
-the :class:`src.application.bootstrap.Container` holder, with the LLM
+the :class:`src.orchestration.bootstrap.Container` holder, with the LLM
 gateway replaced by an in-memory
-:class:`~src.application.bootstrap_fakes.ScriptedVisionGateway` and
+:class:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway` and
 the analyzer helpers by an
-:class:`~src.application.bootstrap_fakes.FakeAnalysisPorts` bundle
+:class:`~src.orchestration.bootstrap_fakes.FakeAnalysisPorts` bundle
 — the "group + base-action" pattern. This file ports the same
 pattern to the summarizer cluster:
 
@@ -22,14 +22,14 @@ pattern to the summarizer cluster:
   (e.g. deterministic ``now``, threshold override);
 
 * dispatch behaviour is asserted through the
-  :class:`~src.application.bootstrap_fakes.FakeTaskDispatcher`
+  :class:`~src.orchestration.bootstrap_fakes.FakeTaskDispatcher`
   records attached to the container — the container seam is the
-  :func:`src.application.container_holder.get_container` call's
+  :func:`src.orchestration.container_holder.get_container` call's
   ``dispatcher`` port, so replacing the port's binding eliminates the
   need to monkey-patch the internal helper;
 
 * single-pass vs serial is proven by counting
-  :meth:`~src.application.bootstrap_fakes.ScriptedVisionGateway.chat_completion`
+  :meth:`~src.orchestration.bootstrap_fakes.ScriptedVisionGateway.chat_completion`
   calls and asserting the final ``DailySummary`` row — neither the
   private :data:`~src.services.summarizer.contracts.SERIAL_SPLIT_PROMPT_THRESHOLD`
   constant nor the internal ``detail_json["summary_mode"]`` tag
@@ -40,7 +40,7 @@ The only allowed monkey-patches against ``src`` internals are:
 
 * :func:`src.db.session.SessionLocal` rebound to the
   ``postgres_real_engine``-bound sessionmaker (DB-env seam);
-* :func:`src.application.outbox.contracts._reset_emitted_event_ids_for_testing`
+* :func:`src.orchestration.outbox.contracts._reset_emitted_event_ids_for_testing`
   reset (authorised ``*_for_testing`` hook).
 """
 
@@ -57,13 +57,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import src.db.session as db_session_module
-from src.application import container_holder as _container
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import (
-    FakeTaskDispatcher,
-    ScriptedVisionGateway,
-    ScriptedVisionGatewayFactory,
-)
 from src.core.pipeline_constants import TaskType
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
@@ -76,6 +69,13 @@ from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import (
+    FakeTaskDispatcher,
+    ScriptedVisionGateway,
+    ScriptedVisionGatewayFactory,
+)
 from src.services.dispatch.claim import create_pending_task_log
 from src.services.home_timezone import local_day_bounds
 from src.tasks import _summarizer_orchestration, summarizer
@@ -1118,7 +1118,7 @@ def test_generate_daily_summary_uses_serial_path_when_threshold_is_overridden(
     the serial branch is unreachable from the Celery task wrapper
     alone. The orchestrator's :func:`run_daily_summary_generation`
     entry exposes an optional ``serial_split_prompt_threshold`` kwarg
-    (mirroring the :class:`~src.application.qa.use_case_query.AnswerQuestionUseCase`
+    (mirroring the :class:`~src.orchestration.qa.use_case_query.AnswerQuestionUseCase`
     optional-port pattern) so the test seam can drive the serial path
     without monkey-patching the private constant. The serial path
     issues one ``chat_completion`` per subject plus one rollup call —

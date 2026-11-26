@@ -21,23 +21,23 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.application.container_holder import get_container
-from src.application.pipeline.commands import (
-    GenerateDailySummaryCommand,
-)
-from src.application.prompt.compiler import compile_daily_summary_prompt
-from src.application.prompt.contracts import DailySummaryPromptInput
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
-from src.application.summary_publication import (
-    AttemptNotInValidStateError,
-    PublishDailySummaryCommand,
-    publish_daily_summary,
-)
 from src.core.i18n import get_system_default_locale
 from src.core.i18n.locale_directive import get_summary_title
 from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.task_log import TaskLog
+from src.orchestration.container_holder import get_container
+from src.orchestration.pipeline.commands import (
+    GenerateDailySummaryCommand,
+)
+from src.orchestration.prompt.compiler import compile_daily_summary_prompt
+from src.orchestration.prompt.contracts import DailySummaryPromptInput
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.summary_publication import (
+    AttemptNotInValidStateError,
+    PublishDailySummaryCommand,
+    publish_daily_summary,
+)
 from src.services.dispatch import (
     TaskCancellationRequested,
     ensure_task_not_cancelled,
@@ -448,7 +448,7 @@ def run_daily_summary_generation(
     preserving existing behaviour for the Celery wrapper. Tests
     exercising the serial path (which the natural data-input cap makes
     unreachable in production) pass an explicit low value here — same
-    pattern as :class:`~src.application.qa.use_case_query.AnswerQuestionUseCase`'s
+    pattern as :class:`~src.orchestration.qa.use_case_query.AnswerQuestionUseCase`'s
     optional ``qa_service_factory`` port.
     """
     outcome = _run_generation_pipeline(

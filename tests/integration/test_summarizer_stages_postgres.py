@@ -45,16 +45,16 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import src.db.base  # noqa: F401  (registers every model on Base.metadata)
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
-from src.application.summary_attempt.state_machine import DailySummaryAttemptStatus
-from src.application.summary_publication import (
-    PublishDailySummaryCommand,
-    publish_daily_summary,
-)
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.llm_provider import LLMProvider
 from src.models.task_log import TaskLog
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
+from src.orchestration.summary_publication import (
+    PublishDailySummaryCommand,
+    publish_daily_summary,
+)
 from src.services.summarizer import (
     claim_attempt,
     has_generation_attempt_or_summary,

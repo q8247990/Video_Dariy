@@ -334,14 +334,14 @@ def build_evidence(
         prompt_builder: Callable that builds the daily-summary
             prompt. Signature ``(prompt_input) -> (system, user)``.
             The production wiring supplies
-            :func:`src.application.prompt.compiler.compile_daily_summary_prompt`.
+            :func:`src.orchestration.prompt.compiler.compile_daily_summary_prompt`.
         prompt_input_factory: Callable that builds the
             ``DailySummaryPromptInput`` payload from the evidence
             fields. The production wiring supplies
-            :class:`src.application.prompt.contracts.DailySummaryPromptInput`.
+            :class:`src.orchestration.prompt.contracts.DailySummaryPromptInput`.
             Accepting the factory as a parameter keeps
             :mod:`src.services.summarizer` free of
-            :mod:`src.application.*` imports.
+            :mod:`src.orchestration.*` imports.
         locale: Optional locale directive.
     """
     start_dt, end_dt = local_day_bounds(zone, target_date)

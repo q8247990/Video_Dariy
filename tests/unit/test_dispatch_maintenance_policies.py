@@ -27,9 +27,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
-from src.application import container_holder as _container
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.core.pipeline_constants import (
     ScanMode,
     SessionAnalysisStatus,
@@ -43,6 +40,9 @@ from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_log import TaskLog
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration import container_holder as _container
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.dispatch.cancel import (
     TaskCancellationRequested,
     ensure_task_not_cancelled,
@@ -92,7 +92,7 @@ def _restore_container() -> None:
 def _bind_fake_dispatcher(monkeypatch: pytest.MonkeyPatch) -> FakeTaskDispatcher:
     dispatcher = FakeTaskDispatcher()
     container = bootstrap_for_tests(dispatcher=dispatcher)
-    monkeypatch.setattr("src.application.container_holder._container", container)
+    monkeypatch.setattr("src.orchestration.container_holder._container", container)
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     return dispatcher
 

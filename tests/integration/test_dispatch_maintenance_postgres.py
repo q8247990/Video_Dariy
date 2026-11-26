@@ -33,7 +33,6 @@ from sqlalchemy import delete
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.core.pipeline_constants import (
     SessionAnalysisStatus,
     TaskStatus,
@@ -47,6 +46,7 @@ from src.models.task_log import TaskLog
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.dispatch.claim import create_pending_task_log
 from src.services.dispatch.worker_bind import bind_or_create_running_task_log
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
@@ -579,12 +579,12 @@ def test_lease_expired_analysis_recovery_redispatches(
     postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``resume_lost_analysis`` re-dispatches the analyzer on the lease-expiry path."""
-    from src.application.bootstrap import bootstrap_for_tests
-    from src.application.bootstrap_fakes import FakeTaskDispatcher
+    from src.orchestration.bootstrap import bootstrap_for_tests
+    from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 
     dispatcher = FakeTaskDispatcher()
     container = bootstrap_for_tests(dispatcher=dispatcher)
-    monkeypatch.setattr("src.application.container_holder._container", container)
+    monkeypatch.setattr("src.orchestration.container_holder._container", container)
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
 
     now = datetime.now(timezone.utc)

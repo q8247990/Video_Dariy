@@ -5,14 +5,14 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
-from src.application.bootstrap import Container
-from src.application.container_holder import get_container
-from src.application.ports.task_dispatcher import TaskDispatcherPort
 from src.core.config import settings
 from src.core.i18n import DEFAULT_LOCALE
 from src.core.security import ALGORITHM
 from src.db.session import get_db
 from src.models.admin_user import AdminUser
+from src.orchestration.bootstrap import Container
+from src.orchestration.container_holder import get_container
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 from src.schemas.auth import TokenData
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")

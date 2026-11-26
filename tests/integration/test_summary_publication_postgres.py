@@ -31,17 +31,17 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.summary_attempt.repository import DailySummaryAttemptRepository
-from src.application.summary_attempt.state_machine import DailySummaryAttemptStatus
-from src.application.summary_publication import (
-    AttemptNotInValidStateError,
-    PublishDailySummaryCommand,
-    publish_daily_summary,
-)
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_delivery import TaskDelivery
 from src.models.task_log import TaskLog
+from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
+from src.orchestration.summary_publication import (
+    AttemptNotInValidStateError,
+    PublishDailySummaryCommand,
+    publish_daily_summary,
+)
 
 pytestmark = pytest.mark.postgres
 

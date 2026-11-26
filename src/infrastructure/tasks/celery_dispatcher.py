@@ -2,14 +2,14 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.application.pipeline.commands import (
+from src.core.pipeline_constants import ScanMode, TaskType
+from src.models.task_log import TaskLog
+from src.orchestration.pipeline.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,
     SessionBuildCommand,
 )
-from src.application.ports.task_dispatcher import TaskDispatcherPort
-from src.core.pipeline_constants import ScanMode, TaskType
-from src.models.task_log import TaskLog
+from src.orchestration.ports.task_dispatcher import TaskDispatcherPort
 from src.services.dispatch import (
     create_pending_task_log,
     ensure_dict_detail,

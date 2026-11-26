@@ -12,8 +12,6 @@ import pytest
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
-from src.application.bootstrap import bootstrap_for_tests
-from src.application.bootstrap_fakes import FakeTaskDispatcher
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
@@ -21,6 +19,8 @@ from src.models.task_log import TaskLog
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.bootstrap import bootstrap_for_tests
+from src.orchestration.bootstrap_fakes import FakeTaskDispatcher
 from src.services.maintenance import (
     mark_missing_video_files,
     recover_orphan_pending_tasks,
@@ -33,7 +33,7 @@ SessionFactory = Callable[[], Session]
 def _bind_fake_dispatcher(monkeypatch: pytest.MonkeyPatch) -> FakeTaskDispatcher:
     dispatcher = FakeTaskDispatcher()
     container = bootstrap_for_tests(dispatcher=dispatcher)
-    monkeypatch.setattr("src.application.container_holder._container", container)
+    monkeypatch.setattr("src.orchestration.container_holder._container", container)
     return dispatcher
 
 
