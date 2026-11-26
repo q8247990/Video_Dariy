@@ -16,4 +16,5 @@ class TagDefinition(Base):
     __table_args__ = (
         Index("uk_tag_definition_name_type", "tag_name", "tag_type", unique=True),
         Index("idx_tag_definition_enabled", "enabled"),
+        Index("idx_tag_definition_type_enabled", "tag_type", "enabled"),
     )

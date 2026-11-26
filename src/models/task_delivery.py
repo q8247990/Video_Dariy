@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Integer, String, func
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.db.base_class import Base
@@ -11,7 +11,9 @@ class TaskDelivery(Base):
     __tablename__ = "task_delivery"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    task_log_id: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    task_log_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("task_log.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
     task_name: Mapped[str] = mapped_column(String(255), nullable=False)
     queue: Mapped[str] = mapped_column(String(64), nullable=False)
     args_json: Mapped[Any] = mapped_column(JSON, nullable=False, default=list)

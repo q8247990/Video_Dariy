@@ -1179,7 +1179,7 @@ def _run_one_sub_chunk(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             plan_item=plan_item,
-            video_data_url="" if has_frames else video_data_url,
+            video_data_url="" if has_frames else (video_data_url or ""),
             extra_body=extra_body,
             did_call_llm=did_call_llm,
         )
@@ -1246,7 +1246,7 @@ def _run_one_sub_chunk(
             usage=result.usage,
             record_token_usage_fn=record_token_usage,
         )
-        if has_frames:
+        if frames is not None and len(frames) > 0:
             # Frame-sampling counter: one logical acquisition per
             # successful sub-chunk (the sampler client's internal HTTP
             # retries are not counted — see src.services.frame_sampling.counters).

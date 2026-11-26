@@ -16,4 +16,5 @@ class EventTagRel(Base):
     __table_args__ = (
         Index("uk_event_tag_rel", "event_id", "tag_id", unique=True),
         Index("idx_event_tag_rel_tag", "tag_id"),
+        Index("idx_event_tag_rel_event", "event_id"),
     )

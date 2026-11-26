@@ -107,6 +107,8 @@ def frame_plan_error_message(provider: Any, error: Exception) -> str:
     """
     if isinstance(error, FramePlanImpossible):
         context_size = get_generation_limits(provider).max_model_len
+        if context_size is None:
+            return str(error)
         policy = parse_frame_policy(provider)
         max_output_tokens = resolve_image_output_tokens(provider)
         tokens_per_image = conservative_tokens_per_image(max_edge=policy.max_edge)

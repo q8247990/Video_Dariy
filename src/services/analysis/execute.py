@@ -188,7 +188,7 @@ def _build_messages(
     *,
     system_prompt: str,
     user_prompt: str,
-    video_data_url: str,
+    video_data_url: str | None,
     frames: Sequence[FrameSample] | None = None,
 ) -> list[dict[str, Any]]:
     if frames:
@@ -299,6 +299,7 @@ def execute_sub_chunk(
     # resolve_image_output_tokens (frame_sampling.max_output_tokens ->
     # top-level max_output_tokens -> 4096, clamped by max_model_len); video
     # mode keeps this scene's 8192 default unchanged.
+    max_output_tokens: int | None
     if has_frames:
         max_output_tokens = resolve_image_output_tokens(provider)
     else:
@@ -316,6 +317,8 @@ def execute_sub_chunk(
                 "supplied (image mode); compute it via "
                 "frames_mode_frame_fingerprint"
             )
+        # Video mode: the raw_mp4 URL was built above when it was None.
+        assert video_data_url is not None
         frame_fingerprint = video_mode_frame_fingerprint(video_data_url)
 
     if has_frames:

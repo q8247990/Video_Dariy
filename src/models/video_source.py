@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, String, Text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.base_class import Base
@@ -32,6 +32,8 @@ class VideoSource(Base):
     last_validate_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    __table_args__ = (Index("idx_video_source_enabled_paused", "enabled", "source_paused"),)
 
     video_files: Mapped[list["VideoFile"]] = relationship(
         "VideoFile", back_populates="source", lazy="select", passive_deletes=True

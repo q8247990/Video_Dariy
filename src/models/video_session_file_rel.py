@@ -19,4 +19,5 @@ class VideoSessionFileRel(Base):
     __table_args__ = (
         Index("uk_session_file_rel", "session_id", "video_file_id", unique=True),
         Index("idx_session_file_rel_file", "video_file_id"),
+        Index("idx_video_session_file_rel_sort", "session_id", "sort_index"),
     )

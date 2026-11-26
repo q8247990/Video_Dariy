@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -75,4 +76,11 @@ class TaskLog(Base):
             "created_at",
         ),
         Index("idx_task_log_type_target_status", "task_type", "task_target_id", "status"),
+        Index("idx_task_log_lease_expires_at", "lease_expires_at"),
+        Index(
+            "ux_task_log_active_dedupe_key",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text(ACTIVE_DEDUPE_INDEX_PREDICATE),
+        ),
     )

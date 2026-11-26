@@ -387,7 +387,7 @@ def finalize_task_log_cas(
         (TaskLog.message, message),
         (TaskLog.cancel_requested, cancel_requested),
     )
-    values: dict[str, Any] = {TaskLog.status: to_status, TaskLog.finished_at: now}
+    values: dict[Any, Any] = {TaskLog.status: to_status, TaskLog.finished_at: now}
     values.update({column: value for column, value in optional_stamps if value is not None})
     updated = db.query(TaskLog).filter(*predicates).update(values, synchronize_session=False)
     if not updated:
