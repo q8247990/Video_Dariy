@@ -1125,7 +1125,7 @@ def _run_one_sub_chunk(
     """Open / close a fresh transaction around the LLM HTTP call.
 
     ``pre_db`` writes the ``processing`` state + lease renewal;
-    ``post_db`` writes the ``success`` state + LLMUsageLog + lease
+    ``post_db`` writes the ``success`` state + LLMUsage + lease
     renewal. Both transactions use a NEW ``task_db_session`` so the
     LLM call sits between two connection-released windows — the
     structural enforcement of "no DB connection during LLM call".

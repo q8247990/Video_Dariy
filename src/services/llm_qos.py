@@ -5,7 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.services.system_config_registry import (
     LLM_DAILY_TOKEN_QUOTA_GLOBAL,
     LLM_DAILY_TOKEN_QUOTA_PER_PROVIDER,
@@ -70,7 +70,7 @@ def record_token_usage(
 
     usage_date = (now or datetime.now(timezone.utc)).date()
     if analysis_checkpoint_id is not None:
-        # ``uq_llm_usage_log_checkpoint`` allows at most one usage row per
+        # ``uq_llm_usage_checkpoint`` allows at most one usage row per
         # checkpoint. A re-run whose input fingerprint changed resets the
         # checkpoint row (state / token columns) and then reports this
         # run's numbers again, so the ledger row must be replaced, not
@@ -78,8 +78,8 @@ def record_token_usage(
         # machine (the success write is a fenced UPDATE), hence a plain
         # lookup + update suffices — no DB-specific ``ON CONFLICT``.
         existing = (
-            db.query(LLMUsageLog)
-            .filter(LLMUsageLog.analysis_checkpoint_id == analysis_checkpoint_id)
+            db.query(LLMUsage)
+            .filter(LLMUsage.analysis_checkpoint_id == analysis_checkpoint_id)
             .one_or_none()
         )
         if existing is not None:
@@ -93,7 +93,7 @@ def record_token_usage(
             return
 
     db.add(
-        LLMUsageLog(
+        LLMUsage(
             provider_id=provider_id,
             session_id=session_id,
             analysis_checkpoint_id=analysis_checkpoint_id,
@@ -112,18 +112,18 @@ def get_daily_usage_stats(db: Session, days: int = 7) -> list[dict[str, Any]]:
     start_date = today.fromordinal(today.toordinal() - max(days - 1, 0))
     rows = (
         db.query(
-            LLMUsageLog.usage_date,
-            LLMUsageLog.provider_id,
-            LLMUsageLog.provider_name_snapshot,
-            func.sum(LLMUsageLog.prompt_tokens),
-            func.sum(LLMUsageLog.completion_tokens),
-            func.sum(LLMUsageLog.total_tokens),
+            LLMUsage.usage_date,
+            LLMUsage.provider_id,
+            LLMUsage.provider_name_snapshot,
+            func.sum(LLMUsage.prompt_tokens),
+            func.sum(LLMUsage.completion_tokens),
+            func.sum(LLMUsage.total_tokens),
         )
-        .filter(LLMUsageLog.usage_date >= start_date)
+        .filter(LLMUsage.usage_date >= start_date)
         .group_by(
-            LLMUsageLog.usage_date,
-            LLMUsageLog.provider_id,
-            LLMUsageLog.provider_name_snapshot,
+            LLMUsage.usage_date,
+            LLMUsage.provider_id,
+            LLMUsage.provider_name_snapshot,
         )
         .all()
     )
@@ -181,11 +181,9 @@ def _get_int_config(db: Session, key: str) -> int:
 
 
 def _sum_tokens(db: Session, *, usage_date: date, provider_id: int | None = None) -> int:
-    query = db.query(func.sum(LLMUsageLog.total_tokens)).filter(
-        LLMUsageLog.usage_date == usage_date
-    )
+    query = db.query(func.sum(LLMUsage.total_tokens)).filter(LLMUsage.usage_date == usage_date)
     if provider_id is not None:
-        query = query.filter(LLMUsageLog.provider_id == provider_id)
+        query = query.filter(LLMUsage.provider_id == provider_id)
     value = query.scalar()
     return _to_int(value)
 

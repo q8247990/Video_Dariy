@@ -1,7 +1,7 @@
 """Unit tests for :mod:`src.services.llm_qos` token accounting.
 
 These tests run against the real PostgreSQL schema (``pg_db``) because the
-idempotency contract is enforced by the ``uq_llm_usage_log_checkpoint``
+idempotency contract is enforced by the ``uq_llm_usage_checkpoint``
 unique constraint — the very constraint that produced the duplicate-key
 failure when an already-successful checkpoint was re-run after its input
 fingerprint changed.
@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -77,7 +77,7 @@ def test_record_token_usage_replaces_row_for_same_checkpoint(pg_db: Session) -> 
     A re-run after a fingerprint change resets the checkpoint and calls
     ``record_token_usage`` again with the same ``analysis_checkpoint_id``;
     the usage ledger must mirror the latest run instead of inserting a
-    duplicate that trips ``uq_llm_usage_log_checkpoint``.
+    duplicate that trips ``uq_llm_usage_checkpoint``.
     """
     provider_id, session_id, checkpoint_id = _seed_checkpoint(pg_db)
 
@@ -105,9 +105,7 @@ def test_record_token_usage_replaces_row_for_same_checkpoint(pg_db: Session) -> 
     )
     pg_db.commit()
 
-    rows = (
-        pg_db.query(LLMUsageLog).filter(LLMUsageLog.analysis_checkpoint_id == checkpoint_id).all()
-    )
+    rows = pg_db.query(LLMUsage).filter(LLMUsage.analysis_checkpoint_id == checkpoint_id).all()
     assert len(rows) == 1
     row = rows[0]
     assert row.session_id == session_id
@@ -121,7 +119,7 @@ def test_record_token_usage_replaces_row_for_same_checkpoint(pg_db: Session) -> 
 def test_record_token_usage_without_checkpoint_still_appends_rows(pg_db: Session) -> None:
     """Checkpoint-less usage (QA, daily summary, ...) keeps the insert path.
 
-    ``uq_llm_usage_log_checkpoint`` is UNIQUE on a nullable column, so
+    ``uq_llm_usage_checkpoint`` is UNIQUE on a nullable column, so
     multiple checkpoint-less rows are legal and must stay legal.
     """
     provider_id, session_id, _ = _seed_checkpoint(pg_db)
@@ -142,10 +140,7 @@ def test_record_token_usage_without_checkpoint_still_appends_rows(pg_db: Session
     pg_db.commit()
 
     rows = (
-        pg_db.query(LLMUsageLog)
-        .filter(LLMUsageLog.session_id == session_id)
-        .order_by(LLMUsageLog.id)
-        .all()
+        pg_db.query(LLMUsage).filter(LLMUsage.session_id == session_id).order_by(LLMUsage.id).all()
     )
     assert [row.total_tokens for row in rows] == [15, 30]
     assert all(row.analysis_checkpoint_id is None for row in rows)

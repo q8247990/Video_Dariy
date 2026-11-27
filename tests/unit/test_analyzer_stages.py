@@ -1000,12 +1000,12 @@ def test_partial_resume_skips_successful_sub_chunks(pg_db: Session) -> None:
 
 
 # ---------------------------------------------------------------------------
-# write_token_usage — checkpoint -> LLMUsageLog wiring
+# write_token_usage — checkpoint -> LLMUsage wiring
 # ---------------------------------------------------------------------------
 
 
-def test_write_token_usage_persists_llm_usage_log(pg_db: Session, monkeypatch) -> None:
-    """The checkpoint writer can persist the LLMUsageLog row bound to the
+def test_write_token_usage_persists_llm_usage(pg_db: Session, monkeypatch) -> None:
+    """The checkpoint writer can persist the LLMUsage row bound to the
     checkpoint via the existing ``record_token_usage`` helper."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
     task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-tok")

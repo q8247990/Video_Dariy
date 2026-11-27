@@ -16,7 +16,7 @@ row in the same transaction as the business UPDATE. They cover:
 - The 7-day ``task_run`` cleanup surrogate: deleting a ``TaskRun``
   NULLs the audit row's ``task_run_id`` but keeps the row itself
   (the append-only history outlives the cleanup, just as
-  ``llm_usage_log`` and ``daily_summary_generation_attempt`` do).
+  ``llm_usage`` and ``daily_summary_generation_attempt`` do).
   This single test uses ``pg_db_factory`` instead of ``pg_db`` so
   the ``DELETE`` is committed and the cross-session verification
   can observe the FK ``ON DELETE SET NULL`` outcome.

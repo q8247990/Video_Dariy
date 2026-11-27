@@ -34,7 +34,7 @@ from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord
 from src.models.home_entity_profile import HomeEntityProfile
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.system_config import SystemConfig
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
@@ -868,7 +868,7 @@ def test_generate_single_pass_summary_payload_skips_llm_for_empty_day(pg_db: Ses
     )
 
     assert stub.calls == []
-    assert pg_db.query(LLMUsageLog).count() == 0
+    assert pg_db.query(LLMUsage).count() == 0
     assert "分析结果" in overall
     assert "未产生录像" in overall
     assert "安静" not in overall
@@ -901,7 +901,7 @@ def test_generate_serial_summary_payload_skips_llm_for_empty_day(pg_db: Session)
     )
 
     assert stub.calls == []
-    assert pg_db.query(LLMUsageLog).count() == 0
+    assert pg_db.query(LLMUsage).count() == 0
     assert "分析结果" in overall
     assert "未产生录像" in overall
     assert "安静" not in overall

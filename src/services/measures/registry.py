@@ -54,7 +54,7 @@ MEASURES: dict[str, Measure] = {
         key="llm_tokens",
         description="LLM token 消耗",
         dimensions=("home_local_day", "provider", "scene"),
-        source="llm_usage_log",
+        source="llm_usage",
     ),
 }
 

@@ -43,7 +43,7 @@ from src.core.pipeline_constants import (
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
@@ -87,7 +87,7 @@ def _truncate_analysis_tables(postgres_migrated_engine: Engine) -> None:
     """Truncate every table the analyzer touches, in FK-respecting order."""
 
     with postgres_migrated_engine.begin() as conn:
-        conn.execute(sql_text("TRUNCATE TABLE llm_usage_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE llm_usage RESTART IDENTITY CASCADE"))
         conn.execute(
             sql_text("TRUNCATE TABLE session_analysis_checkpoint RESTART IDENTITY CASCADE")
         )
@@ -309,7 +309,7 @@ def test_multi_chunk_midway_failure_resumes_remaining_chunks(
         assert sum(c.total_tokens for c in checkpoints) == 30
         assert failed_session.analysis_status == "partial"
         assert verify.query(EventRecord).filter_by(session_id=session_id).count() == 0
-        assert verify.query(LLMUsageLog).filter_by(session_id=session_id).count() == 2
+        assert verify.query(LLMUsage).filter_by(session_id=session_id).count() == 2
 
     _set_responses(_recognition_result_json(2))
     result = analyze_session_task.run(session_id=session_id)
@@ -317,7 +317,7 @@ def test_multi_chunk_midway_failure_resumes_remaining_chunks(
     with Session(postgres_migrated_engine) as verify:
         completed_session = verify.query(VideoSession).filter_by(id=session_id).one()
         events = verify.query(EventRecord).filter_by(session_id=session_id).all()
-        usage = verify.query(LLMUsageLog).filter_by(session_id=session_id).all()
+        usage = verify.query(LLMUsage).filter_by(session_id=session_id).all()
         retry_call_count = len(_latest_gateway().calls)
         assert retry_call_count == 1
         assert result["events_created"] == 3

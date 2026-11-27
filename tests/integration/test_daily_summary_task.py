@@ -63,7 +63,7 @@ from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.system_config import SystemConfig
 from src.models.task_delivery import TaskDelivery
 from src.models.task_run import TaskRun
@@ -307,7 +307,7 @@ def test_generate_daily_summary_empty_events_fallback(
 
     Zero-event days never reach the model: the orchestrator persists the
     honest data-missing :func:`~src.core.i18n.locale_directive.get_fallback_summary`
-    text with zero gateway calls and zero ``LLMUsageLog`` rows, and the
+    text with zero gateway calls and zero ``LLMUsage`` rows, and the
     publish enrols no delivery rows at all.
     """
 
@@ -340,7 +340,7 @@ def test_generate_daily_summary_empty_events_fallback(
         assert "安静" not in summary.overall_summary
         assert summary.subject_sections_json == []
         assert summary.attention_items_json == []
-        assert verify_db.query(LLMUsageLog).count() == 0
+        assert verify_db.query(LLMUsage).count() == 0
         assert verify_db.query(TaskDelivery).count() == 0
         # The webhook feature was removed entirely: publishing a daily
         # summary must never create ``webhook_push`` task-run rows.

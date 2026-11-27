@@ -694,7 +694,7 @@ def write_token_usage(
     usage: dict[str, int],
     record_token_usage_fn: Any = None,
 ) -> None:
-    """Write the LLMUsageLog row bound to this checkpoint.
+    """Write the LLMUsage row bound to this checkpoint.
 
     ``record_token_usage_fn`` accepts the
     :func:`src.services.llm_qos.record_token_usage` callable so the

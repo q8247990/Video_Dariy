@@ -12,7 +12,7 @@ from src.models.event_tag_rel import EventTagRel
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.home_profile import HomeProfile
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.mcp_call_log import McpCallLog
 from src.models.outbox import OutboxEvent
 from src.models.pipeline_transition_log import PipelineTransitionLog
@@ -38,7 +38,7 @@ __all__ = [
     "HomeEntityProfile",
     "HomeProfile",
     "LLMProvider",
-    "LLMUsageLog",
+    "LLMUsage",
     "OutboxEvent",
     "PipelineTransitionLog",
     "SessionAnalysisCheckpoint",

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
@@ -269,7 +269,7 @@ def test_analyze_session_failure_then_retry_resumes_only_remaining_on_postgres(
         assert sum(checkpoint.total_tokens for checkpoint in checkpoints) == 30
         assert failed_session.analysis_status == "partial"
         assert verify.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-        assert verify.query(LLMUsageLog).filter(LLMUsageLog.session_id == session_id).count() == 2
+        assert verify.query(LLMUsage).filter(LLMUsage.session_id == session_id).count() == 2
     finally:
         verify.close()
 
@@ -281,7 +281,7 @@ def test_analyze_session_failure_then_retry_resumes_only_remaining_on_postgres(
     try:
         completed_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
         events = verify.query(EventRecord).filter(EventRecord.session_id == session_id).all()
-        usage = verify.query(LLMUsageLog).filter(LLMUsageLog.session_id == session_id).all()
+        usage = verify.query(LLMUsage).filter(LLMUsage.session_id == session_id).all()
         assert retry_call_count == 1
         assert result["events_created"] == 3
         assert completed_session.analysis_status == "success"
@@ -300,7 +300,7 @@ def test_purge_stale_checkpoints_keeps_current_run_and_usage_rows(
     """A new run's claim drops the previous run's checkpoints.
 
     Pins both halves of the cleanup contract: the old run's checkpoint
-    rows are deleted, and the ``llm_usage_log`` rows that pointed at them
+    rows are deleted, and the ``llm_usage`` rows that pointed at them
     survive (``analysis_checkpoint_id`` becomes ``NULL`` via the
     ``ON DELETE SET NULL`` foreign key).
     """
@@ -349,7 +349,7 @@ def test_purge_stale_checkpoints_keeps_current_run_and_usage_rows(
         )
         db.add_all([old, current])
         db.flush()
-        usage = LLMUsageLog(
+        usage = LLMUsage(
             provider_id=None,
             session_id=session.id,
             analysis_checkpoint_id=old.id,
@@ -372,7 +372,7 @@ def test_purge_stale_checkpoints_keeps_current_run_and_usage_rows(
         assert [checkpoint.analysis_run_id for checkpoint in remaining] == ["current-run"]
 
         db.expire_all()
-        preserved = db.query(LLMUsageLog).filter(LLMUsageLog.id == usage.id).one()
+        preserved = db.query(LLMUsage).filter(LLMUsage.id == usage.id).one()
         assert preserved.total_tokens == 10
         assert preserved.analysis_checkpoint_id is None
     finally:
@@ -392,7 +392,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
     stays the same (``analysis_run_id`` is derived from the session file
     paths, so a re-trigger reuses the row). The second success write calls
     ``record_token_usage`` again for the same ``analysis_checkpoint_id``;
-    ``uq_llm_usage_log_checkpoint`` used to reject it with an
+    ``uq_llm_usage_checkpoint`` used to reject it with an
     ``IntegrityError``. The ledger row must be replaced in place.
     """
     db = Session(bind=postgres_migrated_engine)
@@ -504,7 +504,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
         db.commit()
 
         usage_rows = (
-            db.query(LLMUsageLog).filter(LLMUsageLog.analysis_checkpoint_id == checkpoint_id).all()
+            db.query(LLMUsage).filter(LLMUsage.analysis_checkpoint_id == checkpoint_id).all()
         )
         assert len(usage_rows) == 1
         assert usage_rows[0].total_tokens == 30

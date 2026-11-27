@@ -100,7 +100,7 @@ Index / constraint plan
 5. ``INDEX (summary_date)`` — the ``find_active_for_date`` /
    ``next_attempt_no`` lookup path.
 6. ``FOREIGN KEY (task_run_id) REFERENCES task_run(id) ON DELETE SET
-   NULL`` — mirrors the existing ``LLMUsageLog`` pattern. ``task_run``
+   NULL`` — mirrors the existing ``LLMUsage`` pattern. ``task_run``
    rows are pruned after 7 days by
    ``src.services.maintenance.cleanup_old_task_runs``; the
    attempt history must **outlive** that cleanup, so the FK nulls the

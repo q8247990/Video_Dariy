@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.task_run import TaskRun
 from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
 from src.orchestration.qa import service as qa_service_module
@@ -126,7 +126,7 @@ def _seed_provider(db: Session, *, name: str, purpose: str) -> LLMProvider:
 def _exhaust_provider_quota(db: Session, provider: LLMProvider) -> None:
     provider.extra_config_json = {"daily_token_quota": 1}
     db.add(
-        LLMUsageLog(
+        LLMUsage(
             provider_id=provider.id,
             provider_name_snapshot=provider.provider_name,
             usage_date=datetime.now(timezone.utc).date(),

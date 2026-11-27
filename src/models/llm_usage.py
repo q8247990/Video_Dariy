@@ -6,8 +6,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.models.base import Base
 
 
-class LLMUsageLog(Base):
-    __tablename__ = "llm_usage_log"
+class LLMUsage(Base):
+    __tablename__ = "llm_usage"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     provider_id: Mapped[int | None] = mapped_column(
@@ -29,7 +29,7 @@ class LLMUsageLog(Base):
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (
-        Index("idx_llm_usage_log_date", "usage_date"),
-        Index("idx_llm_usage_log_provider_date", "provider_id", "usage_date"),
-        Index("idx_llm_usage_log_session", "session_id"),
+        Index("idx_llm_usage_date", "usage_date"),
+        Index("idx_llm_usage_provider_date", "provider_id", "usage_date"),
+        Index("idx_llm_usage_session", "session_id"),
     )

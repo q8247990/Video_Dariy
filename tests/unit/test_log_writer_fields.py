@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from src.api.mcp.auth import log_mcp_call
 from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 from src.models.mcp_call_log import McpCallLog
 from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.services.dispatch.claim import create_pending_task_run
@@ -182,12 +182,12 @@ def test_chat_query_writer_insert_columns_and_full_business_snapshot(
     }
 
 
-def test_llm_usage_log_writer_insert_columns_and_full_business_snapshot(
+def test_llm_usage_writer_insert_columns_and_full_business_snapshot(
     pg_db: Session,
 ) -> None:
     provider = _seed_provider(pg_db, "usage-writer-provider")
 
-    with _capture_insert_columns(pg_db, "llm_usage_log") as inserts:
+    with _capture_insert_columns(pg_db, "llm_usage") as inserts:
         record_token_usage(
             pg_db,
             provider_id=int(provider.id),
@@ -199,7 +199,7 @@ def test_llm_usage_log_writer_insert_columns_and_full_business_snapshot(
             now=datetime(2026, 11, 26, 8, 0, tzinfo=timezone.utc),
         )
         pg_db.flush()
-    row = pg_db.query(LLMUsageLog).one()
+    row = pg_db.query(LLMUsage).one()
 
     assert inserts == [
         COMMON_DEFAULT_COLUMNS

@@ -203,7 +203,7 @@ def _record_token(
     provider_id: int,
     provider_name_snapshot: str | None,
 ) -> None:
-    """Write the gateway's last-usage row into ``LLMUsageLog``."""
+    """Write the gateway's last-usage row into ``LLMUsage``."""
     usage = client.get_last_usage()
     if usage is None:
         return
@@ -265,7 +265,7 @@ def generate_single_pass_summary_payload(
     prompt_chars, parse_retried)``.
 
     An empty day never reaches the model: the honest data-missing fallback
-    is returned with zero LLM calls (and therefore no ``LLMUsageLog`` row),
+    is returned with zero LLM calls (and therefore no ``LLMUsage`` row),
     so "the system collected nothing" is not reframed as "the home was calm".
     """
     if not events:
@@ -382,7 +382,7 @@ def generate_serial_summary_payload(
     caller can write them to the ``task_run`` detail.
 
     An empty day never reaches the model: the honest data-missing fallback
-    is returned with zero LLM calls (and therefore no ``LLMUsageLog`` row).
+    is returned with zero LLM calls (and therefore no ``LLMUsage`` row).
     """
     if not events:
         return (

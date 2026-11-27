@@ -8,7 +8,7 @@ from src.api.v1.endpoints import llm_providers
 from src.models.chat_query import ChatQuery
 from src.models.daily_summary import DailySummary
 from src.models.llm_provider import LLMProvider
-from src.models.llm_usage_log import LLMUsageLog
+from src.models.llm_usage import LLMUsage
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_delete_provider_clears_historical_references_for_non_current_provider(
     pg_db.commit()
 
     pg_db.add(
-        LLMUsageLog(
+        LLMUsage(
             provider_id=target.id,
             provider_name_snapshot=target.provider_name,
             usage_date=date(2026, 3, 24),
@@ -112,7 +112,7 @@ def test_delete_provider_clears_historical_references_for_non_current_provider(
     assert body["code"] == 0
     assert pg_db.query(LLMProvider).filter(LLMProvider.id == target.id).first() is None
 
-    usage_log = pg_db.query(LLMUsageLog).one()
+    usage_log = pg_db.query(LLMUsage).one()
     assert usage_log.provider_id is None
     assert usage_log.provider_name_snapshot == "old-provider"
 
