@@ -16,6 +16,7 @@ from src.services.provider_selector import (
     PROVIDER_TYPE_VISION,
     capability_field_for_provider_type,
     default_field_for_provider_type,
+    derive_provider_type,
     find_enabled_provider,
     reset_other_default_providers,
 )
@@ -116,18 +117,16 @@ def _check_qa_tool_calling(
 def _apply_legacy_fields(dump: dict) -> None:
     supports_vision = bool(dump.get("supports_vision", False))
     supports_qa = bool(dump.get("supports_qa", True))
-    dump["provider_type"] = (
-        PROVIDER_TYPE_VISION if supports_vision and not supports_qa else PROVIDER_TYPE_QA
+    dump["provider_type"] = derive_provider_type(
+        supports_vision=supports_vision, supports_qa=supports_qa
     )
 
 
 def _set_provider_type_flag(dump: dict, provider: LLMProvider) -> None:
     final_supports_vision = bool(dump.get("supports_vision", provider.supports_vision))
     final_supports_qa = bool(dump.get("supports_qa", provider.supports_qa))
-    dump["provider_type"] = (
-        PROVIDER_TYPE_VISION
-        if final_supports_vision and not final_supports_qa
-        else PROVIDER_TYPE_QA
+    dump["provider_type"] = derive_provider_type(
+        supports_vision=final_supports_vision, supports_qa=final_supports_qa
     )
 
 
@@ -268,7 +267,9 @@ def set_default_provider_use_case(
 
     setattr(provider, default_field, True)
     provider.enabled = True
-    provider.provider_type = PROVIDER_TYPE_VISION if not provider.supports_qa else PROVIDER_TYPE_QA
+    provider.provider_type = derive_provider_type(
+        supports_vision=provider.supports_vision, supports_qa=provider.supports_qa
+    )
     return _ok(provider=provider)
 
 

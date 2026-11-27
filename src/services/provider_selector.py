@@ -41,6 +41,18 @@ def default_field_for_provider_type(provider_type: str) -> str:
     return _PROVIDER_TYPE_TO_DEFAULT[normalized_type]
 
 
+def derive_provider_type(*, supports_vision: bool, supports_qa: bool) -> str:
+    """Single source for the legacy ``provider_type`` column.
+
+    Vision wins only when the provider serves vision *and* not QA; every
+    other reachable capability pair maps to QA. The only theoretical
+    divergence from the historical ``set_default`` formula (which ignored
+    ``supports_vision``) is ``(False, False)`` -- a pair every write path
+    rejects before this helper is reached (see todo 39 notepad).
+    """
+    return PROVIDER_TYPE_VISION if supports_vision and not supports_qa else PROVIDER_TYPE_QA
+
+
 def find_enabled_provider(db: Session, provider_type: str) -> LLMProvider | None:
     capability_field = capability_field_for_provider_type(provider_type)
     default_field = default_field_for_provider_type(provider_type)
