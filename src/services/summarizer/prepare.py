@@ -10,12 +10,6 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from src.core.i18n.locale_directive import (
-    get_fallback_summary,
-    get_subject_activity_text,
-    get_subject_fallback_text,
-    get_subject_no_activity_text,
-)
 from src.models.event_record import EventRecord
 from src.schemas.home_profile import coerce_focus_points
 from src.services.attention import attention_focus_keys
@@ -27,6 +21,12 @@ from src.services.daily_summary.preprocess import (
 from src.services.daily_summary.schemas import AttentionItem
 from src.services.home_profile import build_home_context
 from src.services.home_timezone import format_local_day_range, local_day_bounds
+from src.services.prompt_builder.locale_directive import (
+    get_fallback_summary,
+    get_subject_activity_text,
+    get_subject_fallback_text,
+    get_subject_no_activity_text,
+)
 
 
 # --- helpers.py ---

@@ -6,7 +6,6 @@ import logging
 from datetime import date
 from typing import Any
 
-from src.core.i18n.locale_directive import get_retry_json_instruction
 from src.models.event_record import EventRecord
 from src.services.daily_summary.output_parser import (
     DailySummaryOutputError,
@@ -17,6 +16,7 @@ from src.services.llm_qos import record_token_usage
 from src.services.prompt_builder.compression.daily_summary_compressor import (
     compress_daily_input,
 )
+from src.services.prompt_builder.locale_directive import get_retry_json_instruction
 from src.services.prompt_builder.v2.daily_summary import (
     build_daily_rollup_prompt,
     build_subject_summary_prompt,

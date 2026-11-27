@@ -24,7 +24,6 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
-from src.core.i18n.locale_directive import get_mcp_field_description, get_mcp_tool_description
 from src.orchestration.query.schemas import (
     DateRange,
     EventFilters,
@@ -33,6 +32,10 @@ from src.orchestration.query.schemas import (
 from src.orchestration.query.service import HomeQueryService
 from src.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.home_timezone import get_home_timezone
+from src.services.prompt_builder.locale_directive import (
+    get_mcp_field_description,
+    get_mcp_tool_description,
+)
 
 
 class ToolNotFoundError(ValueError):
@@ -304,7 +307,7 @@ def _required_str(arguments: dict[str, Any], key: str) -> str:
 # ---------------------------------------------------------------------------
 
 #: JSON-schema type fragments per parameter field（description 在渲染时按 locale
-#: 从 ``src.core.i18n.locale_directive`` 注入，工具描述同理）。
+#: 从 ``src.services.prompt_builder.locale_directive`` 注入，工具描述同理）。
 _FIELD_TYPES: dict[str, dict[str, Any]] = {
     "start_time": {"type": "string"},
     "end_time": {"type": "string"},

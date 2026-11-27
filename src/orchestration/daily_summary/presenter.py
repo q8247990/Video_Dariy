@@ -1,6 +1,6 @@
-from src.core.i18n.locale_directive import get_presenter_label
 from src.models.daily_summary import DailySummary
 from src.schemas.daily_summary import DailySummaryResponse
+from src.services.prompt_builder.locale_directive import get_presenter_label
 
 
 def _subject_type_label(subject_type: str, locale: str | None) -> str:

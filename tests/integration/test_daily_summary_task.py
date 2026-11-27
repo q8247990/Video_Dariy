@@ -306,7 +306,7 @@ def test_generate_daily_summary_empty_events_fallback(
     """No events on the day → the generators short-circuit before the LLM.
 
     Zero-event days never reach the model: the orchestrator persists the
-    honest data-missing :func:`~src.core.i18n.locale_directive.get_fallback_summary`
+    honest data-missing :func:`~src.services.prompt_builder.locale_directive.get_fallback_summary`
     text with zero gateway calls and zero ``LLMUsage`` rows, and the
     publish enrols no delivery rows at all.
     """

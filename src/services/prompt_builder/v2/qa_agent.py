@@ -13,8 +13,8 @@ imports ``src.orchestration``.
 
 from typing import Any
 
-from src.core.i18n.locale_directive import get_language_directive, get_tone_directive
 from src.services.prompt_builder.engine import render_template
+from src.services.prompt_builder.locale_directive import get_language_directive, get_tone_directive
 from src.services.video_analysis.enums import EVENT_TYPE_DEFINITIONS
 
 

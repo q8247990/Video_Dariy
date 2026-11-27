@@ -3,12 +3,12 @@
 from datetime import date
 from typing import Any
 
-from src.core.i18n.locale_directive import get_language_directive
 from src.services.prompt_builder.compression.daily_summary_compressor import (
     MAX_DATA_INPUT_PROMPT_CHARS,
     compress_daily_input,
 )
 from src.services.prompt_builder.engine import render_template
+from src.services.prompt_builder.locale_directive import get_language_directive
 
 
 def _render_home_context(home_context: dict[str, Any]) -> str:

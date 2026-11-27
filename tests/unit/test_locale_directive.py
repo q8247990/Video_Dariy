@@ -1,6 +1,6 @@
 from typing import Any
 
-from src.core.i18n.locale_directive import (
+from src.services.prompt_builder.locale_directive import (
     get_fallback_summary,
     get_language_directive,
     get_mcp_field_description,
