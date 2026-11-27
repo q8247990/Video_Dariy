@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-KEY_STRATA_CHECKPOINT = "strata_checkpoint"
+from src.services.provider_extra_config import KEY_STRATA_CHECKPOINT, flag_is_false
 
 
 def resolve_one_shot_request_extras(provider: Any) -> dict[str, Any]:
@@ -25,8 +25,7 @@ def resolve_one_shot_request_extras(provider: Any) -> dict[str, Any]:
     ``extra_config_json["strata_checkpoint"] is False``; an empty dict
     otherwise (the default, safe for providers that reject the field).
     """
-    extra = getattr(provider, "extra_config_json", None)
-    if isinstance(extra, dict) and extra.get(KEY_STRATA_CHECKPOINT) is False:
+    if flag_is_false(provider, KEY_STRATA_CHECKPOINT):
         return {KEY_STRATA_CHECKPOINT: False}
     return {}
 

@@ -17,9 +17,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-KEY_MAX_MODEL_LEN = "max_model_len"
-KEY_MAX_OUTPUT_TOKENS = "max_output_tokens"
-KEY_NUM_FRAMES = "num_frames"
+from src.services.provider_extra_config import (
+    FRAME_SAMPLING_KEY,
+    KEY_MAX_MODEL_LEN,
+    KEY_MAX_OUTPUT_TOKENS,
+    KEY_NUM_FRAMES,
+    _positive_int,
+    bounded_int,
+    dict_config,
+    positive_int,
+)
 
 NUM_FRAMES_MIN = 1
 NUM_FRAMES_MAX = 600
@@ -58,37 +65,12 @@ class GenerationLimits:
         return max(self.max_model_len - output, 0)
 
 
-def _positive_int(value: Any) -> int | None:
-    """Parse a positive int from JSON; ignore bools / garbage / non-positives."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if value > 0 else None
-    if isinstance(value, str):
-        text = value.strip()
-        if text.isdigit():
-            parsed = int(text)
-            return parsed if parsed > 0 else None
-    return None
-
-
-def _bounded_int(value: Any, low: int, high: int) -> int | None:
-    """Parse a positive int and clamp it into ``[low, high]``."""
-    parsed = _positive_int(value)
-    if parsed is None:
-        return None
-    return max(low, min(high, parsed))
-
-
 def get_generation_limits(provider: Any) -> GenerationLimits:
     """Read the limits off a provider row (tolerates ``None``/non-dict JSON)."""
-    extra = getattr(provider, "extra_config_json", None)
-    if not isinstance(extra, dict):
-        return GenerationLimits()
     return GenerationLimits(
-        max_model_len=_positive_int(extra.get(KEY_MAX_MODEL_LEN)),
-        max_output_tokens=_positive_int(extra.get(KEY_MAX_OUTPUT_TOKENS)),
-        num_frames=_bounded_int(extra.get(KEY_NUM_FRAMES), NUM_FRAMES_MIN, NUM_FRAMES_MAX),
+        max_model_len=positive_int(provider, KEY_MAX_MODEL_LEN),
+        max_output_tokens=positive_int(provider, KEY_MAX_OUTPUT_TOKENS),
+        num_frames=bounded_int(provider, KEY_NUM_FRAMES, NUM_FRAMES_MIN, NUM_FRAMES_MAX),
     )
 
 
@@ -110,13 +92,8 @@ def resolve_image_output_tokens(
     literal output budget.
     """
     limits = get_generation_limits(provider)
-    configured: int | None = None
-    extra = getattr(provider, "extra_config_json", None)
-    if isinstance(extra, dict):
-        # canonical key: frame_sampling.policy.FRAME_SAMPLING_KEY
-        frame_sampling = extra.get("frame_sampling")
-        if isinstance(frame_sampling, dict):
-            configured = _positive_int(frame_sampling.get(KEY_MAX_OUTPUT_TOKENS))
+    frame_sampling = dict_config(provider, FRAME_SAMPLING_KEY)
+    configured = _positive_int(frame_sampling.get(KEY_MAX_OUTPUT_TOKENS))
     if configured is None:
         configured = limits.max_output_tokens
     if configured is None:

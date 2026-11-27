@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
+from src.services.provider_extra_config import KEY_DAILY_TOKEN_QUOTA, extra_config, non_negative_int
 from src.services.system_config_registry import (
     LLM_DAILY_TOKEN_QUOTA_GLOBAL,
     LLM_DAILY_TOKEN_QUOTA_PER_PROVIDER,
@@ -189,7 +190,6 @@ def _sum_tokens(db: Session, *, usage_date: date, provider_id: int | None = None
 
 
 def _provider_daily_quota(db: Session, provider: LLMProvider) -> int:
-    extra = provider.extra_config_json or {}
-    if isinstance(extra, dict) and "daily_token_quota" in extra:
-        return _to_int(extra.get("daily_token_quota"))
+    if KEY_DAILY_TOKEN_QUOTA in extra_config(provider):
+        return non_negative_int(provider, KEY_DAILY_TOKEN_QUOTA) or 0
     return _get_int_config(db, PROVIDER_DAILY_TOKEN_QUOTA_KEY)

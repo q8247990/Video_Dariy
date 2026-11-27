@@ -59,9 +59,9 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable, Final, Literal, get_args
 
-logger = logging.getLogger(__name__)
+from src.services.provider_extra_config import FRAME_SAMPLING_KEY, dict_config, extra_config
 
-FRAME_SAMPLING_KEY = "frame_sampling"
+logger = logging.getLogger(__name__)
 
 SamplingMode = Literal["uniform", "dedupe", "event", "keyframe"]
 
@@ -366,24 +366,16 @@ def _resolve_frame_bounds(pick: PickFn) -> tuple[int, int]:
 def parse_frame_policy(provider: Any) -> FramePolicy:
     """Resolve the frame-sampling policy for ``provider``.
 
-    Reads ``getattr(provider, "extra_config_json", None)``; tolerates
+    Reads :func:`src.services.provider_extra_config.extra_config`; tolerates
     ``None``/non-dict JSON (full built-in defaults). Never raises on input
     values — clamped/ignored values are logged as warnings. The sampling
     mode comes from the ``mode`` key (the legacy ``preset`` key is mapped
     to a mode with a warning; an explicit ``mode`` wins).
     """
-    extra = getattr(provider, "extra_config_json", None)
-    if not isinstance(extra, dict):
-        return FramePolicy()
-
-    raw_config = extra.get(FRAME_SAMPLING_KEY)
-    if raw_config is None:
-        config: dict[str, Any] = {}
-    elif isinstance(raw_config, dict):
-        config = raw_config
-    else:
+    raw_config = extra_config(provider).get(FRAME_SAMPLING_KEY)
+    config = dict_config(provider, FRAME_SAMPLING_KEY)
+    if raw_config is not None and not isinstance(raw_config, dict):
         logger.warning("frame_sampling config %r is not a dict; using full defaults", raw_config)
-        config = {}
 
     mode = _resolve_mode(config)
     mode_bundle = PRESETS[mode]

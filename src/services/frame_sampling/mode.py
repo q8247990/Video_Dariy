@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Final
 
-from src.services.frame_sampling.policy import FRAME_SAMPLING_KEY
+from src.services.provider_extra_config import FRAME_SAMPLING_KEY, dict_config, extra_config
 
 logger = logging.getLogger(__name__)
 
@@ -35,19 +35,16 @@ INPUT_MODE_VIDEO: Final = "video"
 def resolve_input_mode(provider: Any) -> str:
     """Resolve the vision input mode for ``provider``.
 
-    Reads ``getattr(provider, "extra_config_json", None)`` and returns
+    Reads :func:`src.services.provider_extra_config.extra_config` and returns
     :data:`INPUT_MODE_VIDEO` unless the provider has an explicit
     ``frame_sampling`` dict (``enabled`` absent or ``true``) — then
     :data:`INPUT_MODE_IMAGE``. Never raises on input values; malformed
     shapes are logged as warnings and fall back to ``video``.
     """
-    extra = getattr(provider, "extra_config_json", None)
-    if not isinstance(extra, dict):
-        return INPUT_MODE_VIDEO
-
-    raw_config = extra.get(FRAME_SAMPLING_KEY)
+    raw_config = extra_config(provider).get(FRAME_SAMPLING_KEY)
     if raw_config is None:
         return INPUT_MODE_VIDEO
+    config = dict_config(provider, FRAME_SAMPLING_KEY)
     if not isinstance(raw_config, dict):
         logger.warning(
             "frame_sampling config %r is not a dict; using %s input mode",
@@ -56,9 +53,9 @@ def resolve_input_mode(provider: Any) -> str:
         )
         return INPUT_MODE_VIDEO
 
-    if "enabled" not in raw_config:
+    if "enabled" not in config:
         return INPUT_MODE_IMAGE
-    enabled = raw_config["enabled"]
+    enabled = config["enabled"]
     if enabled is True:
         return INPUT_MODE_IMAGE
     if enabled is False:
