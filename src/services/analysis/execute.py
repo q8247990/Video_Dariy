@@ -27,7 +27,7 @@ from src.services.frame_sampling.policy import FramePolicy
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import record_token_usage
-from src.services.pipeline_state import finalize_task_log_cas
+from src.services.pipeline_state import finalize_task_run_cas
 from src.services.provider_generation_limits import (
     resolve_image_output_tokens,
     resolve_max_output_tokens,
@@ -407,7 +407,7 @@ RESUMABLE_STATES = frozenset(
 class ClaimGuards:
     """Fencing guards captured by :func:`claim.claim_session_for_analysis`.
 
-    The :class:`LateWorkerFencingError` is raised when the TaskLog row
+    The :class:`LateWorkerFencingError` is raised when the TaskRun row
     no longer belongs to this worker: at every durable write the gate
     (:func:`enforce_fencing`) issues a conditional UPDATE against the
     worker's own row (``id AND status = 'running' AND lease_owner``),
@@ -415,14 +415,14 @@ class ClaimGuards:
     issues a fresh one — fails the gate by construction.
 
     ``lease_owner`` is ``str | None`` to mirror
-    :attr:`src.models.task_log.TaskLog.lease_owner`; a missing lease
+    :attr:`src.models.task_run.TaskRun.lease_owner`; a missing lease
     owner at claim time means the row was bound to a heartbeat-derived
     pending task without a Celery queue_task_id. ``None`` participates
     in the gate predicate as ``lease_owner IS NULL``, so such a row is
     fenced by status changes the same way an owned row is.
     """
 
-    task_log_id: int
+    task_run_id: int
     analysis_run_id: str
     lease_owner: str | None
 
@@ -645,7 +645,7 @@ def write_sub_chunk_checkpoint(
     ``analysis_run_id`` does not match the row that was looked up
     earlier in the same worker) cannot overwrite a newer worker's
     success row. The fence is enforced twice — once via the
-    :func:`enforce_fencing` TaskLog gate (which also renews the lease
+    :func:`enforce_fencing` TaskRun gate (which also renews the lease
     for this write) and once via the SQL filter — to guarantee that a
     race window between the read and the write still results in
     ``rowcount == 0``.
@@ -771,23 +771,23 @@ def enforce_fencing(
     *,
     claim: ClaimGuards,
 ) -> None:
-    """Gate a durable worker write on continued ownership of its TaskLog row.
+    """Gate a durable worker write on continued ownership of its TaskRun row.
 
     The gate IS a conditional UPDATE — :func:`renew_task_lease` with
-    predicate ``id = claim.task_log_id AND status = 'running' AND
+    predicate ``id = claim.task_run_id AND status = 'running' AND
     lease_owner = claim.lease_owner`` — so it simultaneously proves
     ownership and pushes the lease forward. Recovery terminalizes the
-    old row before dispatching a fresh TaskLog, so a zombie's gate
+    old row before dispatching a fresh TaskRun, so a zombie's gate
     matches zero rows forever after.
 
     Raises:
         LateWorkerFencingError: when the gate matched zero rows. The
             caller must NOT write any data.
     """
-    if not renew_task_lease(db, claim.task_log_id, claim.lease_owner):
+    if not renew_task_lease(db, claim.task_run_id, claim.lease_owner):
         raise LateWorkerFencingError(
-            "Lost TaskLog ownership: "
-            f"task_log={claim.task_log_id} is missing, no longer running, "
+            "Lost TaskRun ownership: "
+            f"task_run={claim.task_run_id} is missing, no longer running, "
             f"or not owned by lease_owner={claim.lease_owner!r}"
         )
 
@@ -858,10 +858,10 @@ def record_recovery_failure(
     priority: str,
     session_id: int | None,
 ) -> None:
-    """Terminalize the TaskLog as FAILED with the standard analyzer error detail.
+    """Terminalize the TaskRun as FAILED with the standard analyzer error detail.
 
     One logical transition = one CAS write:
-    :func:`src.services.pipeline_state.finalize_task_log_cas` flips
+    :func:`src.services.pipeline_state.finalize_task_run_cas` flips
     ``RUNNING -> FAILED`` gated on the worker's own ``lease_owner``,
     stamps ``finished_at`` / ``message`` and merges the failure
     detail — only when the UPDATE applied. A zombie worker whose row
@@ -879,9 +879,9 @@ def record_recovery_failure(
     preserved — the CAS merges.
     """
     message = truncate_text(str(error), 500) or str(error)
-    finalized = finalize_task_log_cas(
+    finalized = finalize_task_run_cas(
         db,
-        claim.task_log_id,
+        claim.task_run_id,
         TaskStatus.RUNNING,
         TaskStatus.FAILED,
         reason="analysis_failed",
@@ -904,9 +904,9 @@ def record_recovery_failure(
     )
     if not finalized.applied:
         logger.info(
-            "Skipping FAILED terminalize for task_log=%s: row already terminal "
+            "Skipping FAILED terminalize for task_run=%s: row already terminal "
             "(recovery take-over or cancel won the race).",
-            claim.task_log_id,
+            claim.task_run_id,
         )
 
 

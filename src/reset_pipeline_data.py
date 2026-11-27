@@ -13,7 +13,7 @@ from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
 from src.models.mcp_call_log import McpCallLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -103,7 +103,7 @@ def main() -> None:
     db = SessionLocal()
     try:
         before = {
-            "task_log": db.query(TaskLog).count(),
+            "task_run": db.query(TaskRun).count(),
             "video_file": db.query(VideoFile).count(),
             "video_session": db.query(VideoSession).count(),
             "video_session_file_rel": db.query(VideoSessionFileRel).count(),
@@ -116,14 +116,14 @@ def main() -> None:
         }
 
         # TRUNCATE ... CASCADE, not per-table delete(): outbox_event references
-        # task_log (RESTRICT), so deleting task_log first would raise a FK error.
+        # task_run (RESTRICT), so deleting task_run first would raise a FK error.
         db.execute(
             text(
                 "TRUNCATE TABLE "
                 "outbox_event, event_tag_rel, event_record, daily_summary, "
                 "daily_summary_generation_attempt, chat_query_log, mcp_call_log, "
                 "llm_usage_log, video_session_file_rel, video_session, "
-                "video_file, task_log, "
+                "video_file, task_run, "
                 "pipeline_transition_log, session_analysis_checkpoint CASCADE"
             )
         )
@@ -144,7 +144,7 @@ def main() -> None:
         deleted_playback_cache_files = _delete_directory_files(Path(settings.PLAYBACK_CACHE_ROOT))
 
         after = {
-            "task_log": db.query(TaskLog).count(),
+            "task_run": db.query(TaskRun).count(),
             "video_file": db.query(VideoFile).count(),
             "video_session": db.query(VideoSession).count(),
             "video_session_file_rel": db.query(VideoSessionFileRel).count(),

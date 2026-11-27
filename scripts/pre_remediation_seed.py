@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -43,7 +43,7 @@ EXPECTED_ROW_COUNTS: dict[str, int] = {
     "video_session": 1,
     "video_session_file_rel": 2,
     "event_record": 2,
-    "task_log": 1,
+    "task_run": 1,
     "daily_summary": 1,
 }
 
@@ -150,7 +150,7 @@ def seed_pre_remediation(session: Session) -> dict[str, int]:
     )
     session.add_all([event_a, event_b])
 
-    task_log = TaskLog(
+    task_run = TaskRun(
         id=1,
         task_type="session_analysis",
         task_target_id=SESSION_ID,
@@ -160,7 +160,7 @@ def seed_pre_remediation(session: Session) -> dict[str, int]:
         finished_at=datetime(2026, 3, 14, 8, 5, 0),
         retry_count=0,
     )
-    session.add(task_log)
+    session.add(task_run)
 
     daily_summary = DailySummary(
         id=1,
@@ -185,7 +185,7 @@ def verify_pre_remediation(session: Session) -> dict[str, int]:
         "video_session": VideoSession,
         "video_session_file_rel": VideoSessionFileRel,
         "event_record": EventRecord,
-        "task_log": TaskLog,
+        "task_run": TaskRun,
         "daily_summary": DailySummary,
     }
     actual = {

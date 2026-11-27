@@ -1,19 +1,19 @@
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 
 
 def find_running_source_task_type(db: Session, source_id: int) -> str | None:
     running_source_task = (
-        db.query(TaskLog.task_type)
+        db.query(TaskRun.task_type)
         .filter(
-            TaskLog.task_target_id == source_id,
-            TaskLog.status == TaskStatus.RUNNING,
-            TaskLog.task_type == TaskType.SESSION_BUILD,
+            TaskRun.task_target_id == source_id,
+            TaskRun.status == TaskStatus.RUNNING,
+            TaskRun.task_type == TaskType.SESSION_BUILD,
         )
-        .order_by(TaskLog.created_at.desc())
+        .order_by(TaskRun.created_at.desc())
         .first()
     )
     if running_source_task is not None:

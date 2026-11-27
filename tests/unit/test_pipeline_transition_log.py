@@ -4,7 +4,7 @@ function-scoped PG session on a one-shot ``alembic upgrade head``
 schema rolled back after every test). They exercise the
 :func:`src.orchestration.transition_log.record` writer plus the two
 :func:`src.services.pipeline_state.transition_session` /
-:func:`transition_task_log` CAS helpers that now persist the audit
+:func:`transition_task_run` CAS helpers that now persist the audit
 row in the same transaction as the business UPDATE. They cover:
 
 - The standalone ``record`` writer contract (single INSERT, no
@@ -13,8 +13,8 @@ row in the same transaction as the business UPDATE. They cover:
   exactly one audit row per applied CAS, zero audit rows per
   non-applied CAS, ``detail_json`` still updated on the inline
   backward-compat path.
-- The 7-day ``task_log`` cleanup surrogate: deleting a ``TaskLog``
-  NULLs the audit row's ``task_log_id`` but keeps the row itself
+- The 7-day ``task_run`` cleanup surrogate: deleting a ``TaskRun``
+  NULLs the audit row's ``task_run_id`` but keeps the row itself
   (the append-only history outlives the cleanup, just as
   ``llm_usage_log`` and ``daily_summary_generation_attempt`` do).
   This single test uses ``pg_db_factory`` instead of ``pg_db`` so
@@ -38,11 +38,11 @@ from sqlalchemy.orm import Session
 import src.models  # noqa: F401  (registers PipelineTransitionLog on Base.metadata)
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration.transition_log import (
-    AGGREGATE_TYPE_TASK_LOG,
+    AGGREGATE_TYPE_TASK_RUN,
     AGGREGATE_TYPE_VIDEO_SESSION,
 )
 from src.orchestration.transition_log import (
@@ -51,7 +51,7 @@ from src.orchestration.transition_log import (
 from src.services.pipeline_state import (
     PipelineTransitionConflict,
     transition_session,
-    transition_task_log,
+    transition_task_run,
 )
 
 SessionFactory = Callable[[], Session]
@@ -96,13 +96,13 @@ def _seed_session(db: Session, source: VideoSource, status: SessionAnalysisStatu
     return session
 
 
-def _seed_task_log(db: Session, status: TaskStatus = TaskStatus.PENDING) -> TaskLog:
-    """Create a minimal ``TaskLog`` and commit so it has an ``id``."""
-    task_log = TaskLog(task_type=TaskType.SESSION_ANALYSIS, status=status)
-    db.add(task_log)
+def _seed_task_run(db: Session, status: TaskStatus = TaskStatus.PENDING) -> TaskRun:
+    """Create a minimal ``TaskRun`` and commit so it has an ``id``."""
+    task_run = TaskRun(task_type=TaskType.SESSION_ANALYSIS, status=status)
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ def test_record_inserts_exactly_one_audit_row(pg_db: Session) -> None:
         to_status="sealed",
         reason="scan_completed",
         source="unit_test",
-        task_log_id=None,
+        task_run_id=None,
     )
     _commit(pg_db)
 
@@ -134,7 +134,7 @@ def test_record_inserts_exactly_one_audit_row(pg_db: Session) -> None:
     assert row.to_status == "sealed"
     assert row.reason == "scan_completed"
     assert row.source == "unit_test"
-    assert row.task_log_id is None
+    assert row.task_run_id is None
     # ``occurred_at`` defaulted server-side; PostgreSQL stores
     # ``TIMESTAMPTZ`` and returns the value tz-aware — only
     # round-trip presence is asserted here.
@@ -164,7 +164,7 @@ def test_record_rejects_empty_source(pg_db: Session) -> None:
     with pytest.raises(ValueError, match="source"):
         record_transition_audit(
             pg_db,
-            aggregate_type=AGGREGATE_TYPE_TASK_LOG,
+            aggregate_type=AGGREGATE_TYPE_TASK_RUN,
             aggregate_id=1,
             from_status="pending",
             to_status="running",
@@ -184,10 +184,10 @@ def test_transition_session_writes_exactly_one_audit_row_on_success(
 ) -> None:
     """A successful ``transition_session`` CAS writes exactly one
     ``PipelineTransitionLog`` row in the same transaction; the inline
-    ``task_log.detail_json["transition"]`` embed is also updated."""
+    ``task_run.detail_json["transition"]`` embed is also updated."""
     source = _seed_source(pg_db)
     session = _seed_session(pg_db, source, SessionAnalysisStatus.OPEN)
-    task_log = _seed_task_log(pg_db)
+    task_run = _seed_task_run(pg_db)
 
     result = transition_session(
         pg_db,
@@ -196,7 +196,7 @@ def test_transition_session_writes_exactly_one_audit_row_on_success(
         SessionAnalysisStatus.SEALED,
         reason="full_scan_completed",
         source="seal_all_open",
-        task_log=task_log,
+        task_run=task_run,
     )
     _commit(pg_db)
 
@@ -210,11 +210,11 @@ def test_transition_session_writes_exactly_one_audit_row_on_success(
     assert row.to_status == "sealed"
     assert row.reason == "full_scan_completed"
     assert row.source == "seal_all_open"
-    assert row.task_log_id == task_log.id
+    assert row.task_run_id == task_run.id
 
     # Backward-compat: the inline detail_json embed is still updated.
-    pg_db.refresh(task_log)
-    assert task_log.detail_json["transition"] == {
+    pg_db.refresh(task_run)
+    assert task_run.detail_json["transition"] == {
         "from": "open",
         "to": "sealed",
         "reason": "full_scan_completed",
@@ -230,7 +230,7 @@ def test_transition_session_lost_race_writes_no_audit_row(
     is the gate; the audit write is gated on the same condition."""
     source = _seed_source(pg_db)
     session = _seed_session(pg_db, source, SessionAnalysisStatus.OPEN)
-    task_log = _seed_task_log(pg_db)
+    task_run = _seed_task_run(pg_db)
 
     # Drive the session into ``sealed`` behind the helper's back, then
     # ask the helper to do ``open -> sealed``: the ``from_status``
@@ -245,7 +245,7 @@ def test_transition_session_lost_race_writes_no_audit_row(
         SessionAnalysisStatus.SEALED,
         reason="stale_retry",
         source="unit_test",
-        task_log=task_log,
+        task_run=task_run,
     )
     _commit(pg_db)
 
@@ -254,20 +254,20 @@ def test_transition_session_lost_race_writes_no_audit_row(
 
 
 # ---------------------------------------------------------------------------
-# transition_task_log — applied CAS writes exactly one audit row
+# transition_task_run — applied CAS writes exactly one audit row
 # ---------------------------------------------------------------------------
 
 
-def test_transition_task_log_writes_audit_row_on_success(
+def test_transition_task_run_writes_audit_row_on_success(
     pg_db: Session,
 ) -> None:
-    """A successful ``transition_task_log`` CAS writes exactly one
-    audit row correlated with the ``TaskLog`` that just transitioned."""
-    task_log = _seed_task_log(pg_db, status=TaskStatus.PENDING)
+    """A successful ``transition_task_run`` CAS writes exactly one
+    audit row correlated with the ``TaskRun`` that just transitioned."""
+    task_run = _seed_task_run(pg_db, status=TaskStatus.PENDING)
 
-    result = transition_task_log(
+    result = transition_task_run(
         pg_db,
-        task_log.id,
+        task_run.id,
         TaskStatus.PENDING,
         TaskStatus.RUNNING,
         reason="start",
@@ -279,30 +279,30 @@ def test_transition_task_log_writes_audit_row_on_success(
     rows = pg_db.query(PipelineTransitionLog).all()
     assert len(rows) == 1
     row = rows[0]
-    assert row.aggregate_type == AGGREGATE_TYPE_TASK_LOG
-    assert row.aggregate_id == task_log.id
+    assert row.aggregate_type == AGGREGATE_TYPE_TASK_RUN
+    assert row.aggregate_id == task_run.id
     assert row.from_status == "pending"
     assert row.to_status == "running"
     assert row.reason == "start"
     assert row.source == "unit_test"
-    assert row.task_log_id == task_log.id
+    assert row.task_run_id == task_run.id
 
 
-def test_transition_task_log_lost_race_writes_no_audit_row(
+def test_transition_task_run_lost_race_writes_no_audit_row(
     pg_db: Session,
 ) -> None:
-    """A ``transition_task_log`` whose ``from_status`` filter does
+    """A ``transition_task_run`` whose ``from_status`` filter does
     not match (or the row is already in another state / missing)
     writes no audit row."""
-    task_log = _seed_task_log(pg_db, status=TaskStatus.RUNNING)
+    task_run = _seed_task_run(pg_db, status=TaskStatus.RUNNING)
     # Drive the row into ``success`` behind the helper's back; the
     # CAS filter ``status == 'running'`` then matches zero rows.
-    task_log.status = TaskStatus.SUCCESS
+    task_run.status = TaskStatus.SUCCESS
     pg_db.flush()
 
-    result = transition_task_log(
+    result = transition_task_run(
         pg_db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SUCCESS,
         reason="stale_retry",
@@ -349,14 +349,14 @@ def test_illegal_session_transition_raises_and_writes_no_audit(
 def test_illegal_task_transition_raises_and_writes_no_audit(
     pg_db: Session,
 ) -> None:
-    """An illegal ``TaskLog`` transition raises
+    """An illegal ``TaskRun`` transition raises
     :class:`PipelineTransitionConflict` before any database work."""
-    task_log = _seed_task_log(pg_db, status=TaskStatus.SUCCESS)
+    task_run = _seed_task_run(pg_db, status=TaskStatus.SUCCESS)
 
     with pytest.raises(PipelineTransitionConflict):
-        transition_task_log(
+        transition_task_run(
             pg_db,
-            task_log.id,
+            task_run.id,
             TaskStatus.SUCCESS,
             TaskStatus.PENDING,
             reason="illegal",
@@ -365,8 +365,8 @@ def test_illegal_task_transition_raises_and_writes_no_audit(
     _commit(pg_db)
 
     assert pg_db.query(PipelineTransitionLog).count() == 0
-    pg_db.refresh(task_log)
-    assert task_log.status == TaskStatus.SUCCESS
+    pg_db.refresh(task_run)
+    assert task_run.status == TaskStatus.SUCCESS
 
 
 # ---------------------------------------------------------------------------
@@ -377,14 +377,14 @@ def test_illegal_task_transition_raises_and_writes_no_audit(
 def test_transition_audit_has_all_fields_populated(pg_db: Session) -> None:
     """Every required field of the audit row is populated after a
     successful CAS, and the optionals (``reason``,
-    ``task_log_id``) reflect the call-site values; the row's
+    ``task_run_id``) reflect the call-site values; the row's
     ``id`` is server-assigned (not None) and ``occurred_at`` is
     populated by the ``NOW()`` default."""
     source = _seed_source(pg_db)
     session = _seed_session(pg_db, source, SessionAnalysisStatus.OPEN)
 
-    # ``task_log=None`` exercises the no-driving-TaskLog branch on
-    # ``transition_session``: the audit row records ``task_log_id``
+    # ``task_run=None`` exercises the no-driving-TaskRun branch on
+    # ``transition_session``: the audit row records ``task_run_id``
     # as NULL but everything else is populated.
     result = transition_session(
         pg_db,
@@ -393,7 +393,7 @@ def test_transition_audit_has_all_fields_populated(pg_db: Session) -> None:
         SessionAnalysisStatus.SEALED,
         reason="seal_with_no_driver",
         source="seal_all_open",
-        task_log=None,
+        task_run=None,
     )
     _commit(pg_db)
 
@@ -406,5 +406,5 @@ def test_transition_audit_has_all_fields_populated(pg_db: Session) -> None:
     assert row.to_status == "sealed"
     assert row.reason == "seal_with_no_driver"
     assert row.source == "seal_all_open"
-    assert row.task_log_id is None
+    assert row.task_run_id is None
     assert row.occurred_at is not None

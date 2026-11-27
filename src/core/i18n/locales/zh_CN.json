@@ -28,10 +28,10 @@
   "dashboard.alert.video_source_error.action": "去检查视频源",
   "dashboard.alert.daily_summary_error.title": "日报任务异常",
   "dashboard.alert.daily_summary_error.desc": "最近一次日报生成失败，建议检查日志并重试",
-  "dashboard.alert.daily_summary_error.action": "查看任务日志",
+  "dashboard.alert.daily_summary_error.action": "查看任务运行记录",
   "dashboard.alert.analysis_task_error.title": "分析任务异常",
   "dashboard.alert.analysis_task_error.desc": "最近24小时有 {count} 个分析任务失败",
-  "dashboard.alert.analysis_task_error.action": "查看任务日志",
+  "dashboard.alert.analysis_task_error.action": "查看任务运行记录",
 
   "dashboard.event.unnamed": "未命名事件",
 
@@ -85,7 +85,7 @@
   "session.is_open": "Session is open and cannot be analyzed yet",
   "session.state_changed": "Session state changed before re-analysis; please retry",
 
-  "task.log_not_found": "Task log not found",
+  "task.run_not_found": "Task run not found",
   "task.cannot_delete_active": "Running or pending task cannot be deleted",
   "task.only_active_can_stop": "Only pending or running tasks can be stopped",
   "task.stop_failed": "Failed to stop task: {error}",

@@ -8,7 +8,7 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration.tasks.use_case_retry import RetryResult, retry_task
@@ -23,7 +23,7 @@ def _mock_dispatcher() -> MagicMock:
 
 
 def test_retry_rejects_non_retryable_status(pg_db: Session) -> None:
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
@@ -53,13 +53,13 @@ def test_retry_detects_duplicate_active_task(pg_db: Session) -> None:
     pg_db.flush()
 
     dedupe_key = f"session_build|{source.id}|hot"
-    failed = TaskLog(
+    failed = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source.id,
         status=TaskStatus.FAILED,
         detail_json={"scan_mode": "hot", "dedupe_key": dedupe_key},
     )
-    running = TaskLog(
+    running = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source.id,
         status=TaskStatus.RUNNING,
@@ -89,7 +89,7 @@ def test_retry_session_build(pg_db: Session) -> None:
     pg_db.add(source)
     pg_db.flush()
 
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source.id,
         status=TaskStatus.FAILED,
@@ -130,7 +130,7 @@ def test_retry_session_analysis_resets_to_sealed(pg_db: Session) -> None:
     pg_db.add(session)
     pg_db.flush()
 
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session.id,
         status=TaskStatus.FAILED,
@@ -150,7 +150,7 @@ def test_retry_session_analysis_resets_to_sealed(pg_db: Session) -> None:
 
 
 def test_retry_daily_summary(pg_db: Session) -> None:
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.DAILY_SUMMARY_GENERATION,
         task_target_id=None,
         status=TaskStatus.FAILED,
@@ -168,7 +168,7 @@ def test_retry_daily_summary(pg_db: Session) -> None:
 
 
 def test_retry_unsupported_task_type(pg_db: Session) -> None:
-    log = TaskLog(
+    log = TaskRun(
         task_type="unknown_task_type",
         task_target_id=None,
         status=TaskStatus.FAILED,

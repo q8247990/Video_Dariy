@@ -37,17 +37,17 @@ from src.core.time_utils import _as_utc
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent
 from src.models.pipeline_transition_log import PipelineTransitionLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.services.dispatch.cancel import (
     TaskCancellationRequested,
     ensure_task_not_cancelled,
-    get_task_log_for_update,
+    get_task_run_for_update,
     is_task_cancel_requested,
 )
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from src.services.dispatch.dedupe import (
     build_dedupe_key,
     ensure_dict_detail,
@@ -56,16 +56,16 @@ from src.services.dispatch.dedupe import (
 )
 from src.services.dispatch.deferred import supersede_active_hot_scan
 from src.services.dispatch.finalize import (
-    finalize_cancelled_task_log,
-    finalize_task_log,
+    finalize_cancelled_task_run,
+    finalize_task_run,
 )
 from src.services.dispatch.lease import renew_task_lease
-from src.services.dispatch.worker_bind import bind_or_create_running_task_log
+from src.services.dispatch.worker_bind import bind_or_create_running_task_run
 from src.services.maintenance.hot_scheduling import dispatch_hot_builds
-from src.services.maintenance.retention import cleanup_old_task_logs
+from src.services.maintenance.retention import cleanup_old_task_runs
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import recover_orphan_pending_tasks
-from src.services.pipeline_state import TASK_LOG_ALLOWED_TRANSITIONS, finalize_task_log_cas
+from src.services.pipeline_state import TASK_RUN_ALLOWED_TRANSITIONS, finalize_task_run_cas
 from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
 from tests.support.bootstrap import bootstrap_for_tests
 
@@ -105,7 +105,7 @@ def _bind_fake_dispatcher(monkeypatch: pytest.MonkeyPatch) -> FakeTaskDispatcher
 def test_dedupe_claim_returns_existing_active(db_session: Session) -> None:
     """``find_duplicate_active_task`` returns the existing PENDING row, not a new one."""
     db = db_session
-    pending, created = create_pending_task_log(
+    pending, created = create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
@@ -168,7 +168,7 @@ def test_build_dedupe_key_daily_summary_uses_target_date() -> None:
 def test_is_singleton_task_running_scan_mode_filter(db_session: Session) -> None:
     """``is_singleton_task_running`` honours the scan_mode filter."""
     db = db_session
-    create_pending_task_log(
+    create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
@@ -185,9 +185,9 @@ def test_is_singleton_task_running_scan_mode_filter(db_session: Session) -> None
 
 
 def test_worker_bind_creates_running_row_when_nothing_active(db_session: Session) -> None:
-    """``bind_or_create_running_task_log`` INSERTs a new RUNNING row when none exists."""
+    """``bind_or_create_running_task_run`` INSERTs a new RUNNING row when none exists."""
     db = db_session
-    bound = bind_or_create_running_task_log(
+    bound = bind_or_create_running_task_run(
         db,
         queue_task_id="queue-fresh-1",
         task_type=TaskType.SESSION_BUILD,
@@ -204,7 +204,7 @@ def test_worker_bind_creates_running_row_when_nothing_active(db_session: Session
 def test_worker_bind_rebinds_running_row_for_redelivered_message(db_session: Session) -> None:
     """A redelivered broker message for an already-RUNNING row rebinds in place."""
     db = db_session
-    pending, _ = create_pending_task_log(
+    pending, _ = create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
@@ -213,7 +213,7 @@ def test_worker_bind_rebinds_running_row_for_redelivered_message(db_session: Ses
     pending.queue_task_id = "queue-redeliver-1"
     db.commit()
 
-    first = bind_or_create_running_task_log(
+    first = bind_or_create_running_task_run(
         db,
         queue_task_id="queue-redeliver-1",
         task_type=TaskType.SESSION_BUILD,
@@ -223,7 +223,7 @@ def test_worker_bind_rebinds_running_row_for_redelivered_message(db_session: Ses
     db.commit()
     assert first is not None
 
-    second = bind_or_create_running_task_log(
+    second = bind_or_create_running_task_run(
         db,
         queue_task_id="queue-redeliver-1",
         task_type=TaskType.SESSION_BUILD,
@@ -238,7 +238,7 @@ def test_worker_bind_rebinds_running_row_for_redelivered_message(db_session: Ses
 def test_worker_bind_creates_running_when_pending_exists(db_session: Session) -> None:
     """A pending row with the matching dedupe-key is bound into RUNNING in place."""
     db = db_session
-    pending, created = create_pending_task_log(
+    pending, created = create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
@@ -247,7 +247,7 @@ def test_worker_bind_creates_running_when_pending_exists(db_session: Session) ->
     assert created is True
     db.commit()
 
-    bound = bind_or_create_running_task_log(
+    bound = bind_or_create_running_task_run(
         db,
         queue_task_id="queue-supersede-1",
         task_type=TaskType.SESSION_BUILD,
@@ -269,63 +269,63 @@ def test_lease_renew_pushes_expires_forward(db_session: Session) -> None:
     """``renew_task_lease`` extends ``lease_expires_at`` for the owning RUNNING row."""
     db = db_session
     original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         lease_owner="queue-lease-1",
         lease_expires_at=original_expiry,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    applied = renew_task_lease(db, task_log.id, lease_owner="queue-lease-1")
+    applied = renew_task_lease(db, task_run.id, lease_owner="queue-lease-1")
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
     assert applied is True
-    assert task_log.lease_expires_at is not None
-    assert _as_utc(task_log.lease_expires_at) > _as_utc(original_expiry)
+    assert task_run.lease_expires_at is not None
+    assert _as_utc(task_run.lease_expires_at) > _as_utc(original_expiry)
 
 
 def test_lease_renew_is_noop_on_non_running(db_session: Session) -> None:
     """``renew_task_lease`` returns False and touches nothing on terminal rows."""
     db = db_session
     original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.TIMEOUT,
         lease_owner="queue-lease-2",
         lease_expires_at=original_expiry,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    applied = renew_task_lease(db, task_log.id, lease_owner="queue-lease-2")
-    db.refresh(task_log)
+    applied = renew_task_lease(db, task_run.id, lease_owner="queue-lease-2")
+    db.refresh(task_run)
     assert applied is False
-    assert _as_utc(task_log.lease_expires_at) == _as_utc(original_expiry)
+    assert _as_utc(task_run.lease_expires_at) == _as_utc(original_expiry)
 
 
 def test_lease_renew_is_noop_for_wrong_owner(db_session: Session) -> None:
     """A RUNNING row owned by another worker fails the lease gate (take-over)."""
     db = db_session
     original_expiry = datetime.now(timezone.utc) - timedelta(hours=1)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         lease_owner="queue-owner-active",
         lease_expires_at=original_expiry,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    applied = renew_task_lease(db, task_log.id, lease_owner="queue-owner-zombie")
-    db.refresh(task_log)
+    applied = renew_task_lease(db, task_run.id, lease_owner="queue-owner-zombie")
+    db.refresh(task_run)
     assert applied is False
-    assert _as_utc(task_log.lease_expires_at) == _as_utc(original_expiry)
-    assert task_log.lease_owner == "queue-owner-active"
+    assert _as_utc(task_run.lease_expires_at) == _as_utc(original_expiry)
+    assert task_run.lease_owner == "queue-owner-active"
 
 
 # ===========================================================================
@@ -334,63 +334,63 @@ def test_lease_renew_is_noop_for_wrong_owner(db_session: Session) -> None:
 
 
 def test_finalize_terminal_stamp(db_session: Session) -> None:
-    """``finalize_task_log`` stamps ``finished_at`` and merges detail_json."""
+    """``finalize_task_run`` stamps ``finished_at`` and merges detail_json."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         detail_json={"scan_mode": "hot"},
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    finalize_task_log(
+    finalize_task_run(
         db,
-        task_log,
+        task_run,
         TaskStatus.SUCCESS,
         message="done",
         detail_json={"extra": "info"},
     )
     db.commit()
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.SUCCESS
-    assert task_log.message == "done"
-    assert task_log.finished_at is not None
-    assert task_log.detail_json["scan_mode"] == "hot"
-    assert task_log.detail_json["extra"] == "info"
-    assert task_log.detail_json["transition"]["to"] == "success"
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.SUCCESS
+    assert task_run.message == "done"
+    assert task_run.finished_at is not None
+    assert task_run.detail_json["scan_mode"] == "hot"
+    assert task_run.detail_json["extra"] == "info"
+    assert task_run.detail_json["transition"]["to"] == "success"
 
 
-def _count_task_log_transitions(db: Session, task_log_id: int, *, to_status: str) -> int:
+def _count_task_run_transitions(db: Session, task_run_id: int, *, to_status: str) -> int:
     return (
         db.query(PipelineTransitionLog)
         .filter(
-            PipelineTransitionLog.aggregate_type == "TaskLog",
-            PipelineTransitionLog.aggregate_id == task_log_id,
+            PipelineTransitionLog.aggregate_type == "TaskRun",
+            PipelineTransitionLog.aggregate_id == task_run_id,
             PipelineTransitionLog.to_status == to_status,
         )
         .count()
     )
 
 
-def test_finalize_task_log_cas_applies_stamp_and_audit(db_session: Session) -> None:
-    """``finalize_task_log_cas`` stamps status/finished_at/message/detail and
+def test_finalize_task_run_cas_applies_stamp_and_audit(db_session: Session) -> None:
+    """``finalize_task_run_cas`` stamps status/finished_at/message/detail and
     writes exactly one audit row when the CAS matches."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         lease_owner="queue-cas-1",
         detail_json={"priority": "hot"},
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    result = finalize_task_log_cas(
+    result = finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.FAILED,
         reason="analysis_failed",
@@ -400,22 +400,22 @@ def test_finalize_task_log_cas_applies_stamp_and_audit(db_session: Session) -> N
         lease_owner="queue-cas-1",
     )
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
 
     assert result.applied is True
-    assert task_log.status == TaskStatus.FAILED
-    assert task_log.message == "boom"
-    assert task_log.finished_at is not None
-    assert task_log.detail_json["priority"] == "hot"
-    assert task_log.detail_json["error_type"] == "RuntimeError"
-    assert _count_task_log_transitions(db, task_log.id, to_status="failed") == 1
+    assert task_run.status == TaskStatus.FAILED
+    assert task_run.message == "boom"
+    assert task_run.finished_at is not None
+    assert task_run.detail_json["priority"] == "hot"
+    assert task_run.detail_json["error_type"] == "RuntimeError"
+    assert _count_task_run_transitions(db, task_run.id, to_status="failed") == 1
 
 
-def test_finalize_task_log_cas_lost_race_writes_nothing(db_session: Session) -> None:
+def test_finalize_task_run_cas_lost_race_writes_nothing(db_session: Session) -> None:
     """A stale worker's CAS (row already TIMEOUT) reports not-applied, stamps
     nothing and leaves the append-only audit free of the fake edge."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=1,
         status=TaskStatus.TIMEOUT,
@@ -424,13 +424,13 @@ def test_finalize_task_log_cas_lost_race_writes_nothing(db_session: Session) -> 
         finished_at=datetime.now(timezone.utc) - timedelta(minutes=5),
         detail_json={"priority": "hot"},
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    finished_before = task_log.finished_at
+    finished_before = task_run.finished_at
 
-    result = finalize_task_log_cas(
+    result = finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SUCCESS,
         reason="analysis_completed",
@@ -440,31 +440,31 @@ def test_finalize_task_log_cas_lost_race_writes_nothing(db_session: Session) -> 
         lease_owner="queue-cas-2",
     )
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
 
     assert result.applied is False
-    assert task_log.status == TaskStatus.TIMEOUT
-    assert task_log.message == "heartbeat already finalized me"
-    assert task_log.finished_at == finished_before
-    assert "events_created" not in (task_log.detail_json or {})
-    assert _count_task_log_transitions(db, task_log.id, to_status="success") == 0
+    assert task_run.status == TaskStatus.TIMEOUT
+    assert task_run.message == "heartbeat already finalized me"
+    assert task_run.finished_at == finished_before
+    assert "events_created" not in (task_run.detail_json or {})
+    assert _count_task_run_transitions(db, task_run.id, to_status="success") == 0
 
 
-def test_finalize_task_log_cas_wrong_owner_lost_race(db_session: Session) -> None:
+def test_finalize_task_run_cas_wrong_owner_lost_race(db_session: Session) -> None:
     """A still-RUNNING row owned by another worker also fails the lease gate."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         lease_owner="queue-active-worker",
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    result = finalize_task_log_cas(
+    result = finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SUCCESS,
         reason="analysis_completed",
@@ -472,30 +472,30 @@ def test_finalize_task_log_cas_wrong_owner_lost_race(db_session: Session) -> Non
         lease_owner="queue-zombie-worker",
     )
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
 
     assert result.applied is False
-    assert task_log.status == TaskStatus.RUNNING
-    assert task_log.finished_at is None
-    assert _count_task_log_transitions(db, task_log.id, to_status="success") == 0
+    assert task_run.status == TaskStatus.RUNNING
+    assert task_run.finished_at is None
+    assert _count_task_run_transitions(db, task_run.id, to_status="success") == 0
 
 
 def test_cancel_sets_cancel_requested(db_session: Session) -> None:
-    """``finalize_cancelled_task_log`` flips ``cancel_requested=True`` + status=CANCELLED."""
+    """``finalize_cancelled_task_run`` flips ``cancel_requested=True`` + status=CANCELLED."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    finalize_cancelled_task_log(db, task_log, message="cancelled by user")
+    finalize_cancelled_task_run(db, task_run, message="cancelled by user")
     db.commit()
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.CANCELLED
-    assert task_log.cancel_requested is True
-    assert task_log.message == "cancelled by user"
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.CANCELLED
+    assert task_run.cancel_requested is True
+    assert task_run.message == "cancelled by user"
 
 
 # ===========================================================================
@@ -506,38 +506,38 @@ def test_cancel_sets_cancel_requested(db_session: Session) -> None:
 def test_cancel_observation_raises_on_user_request(db_session: Session) -> None:
     """``ensure_task_not_cancelled`` raises when ``cancel_requested=True``."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         cancel_requested=True,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    assert is_task_cancel_requested(db, task_log.id) is True
+    assert is_task_cancel_requested(db, task_run.id) is True
     with pytest.raises(TaskCancellationRequested):
-        ensure_task_not_cancelled(db, task_log.id, default_message="user pressed stop")
+        ensure_task_not_cancelled(db, task_run.id, default_message="user pressed stop")
 
 
 def test_cancel_observation_passes_when_no_request(db_session: Session) -> None:
     """``ensure_task_not_cancelled`` is a no-op when no cancellation has been requested."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    assert is_task_cancel_requested(db, task_log.id) is False
-    ensure_task_not_cancelled(db, task_log.id)
+    assert is_task_cancel_requested(db, task_run.id) is False
+    ensure_task_not_cancelled(db, task_run.id)
 
 
-def test_get_task_log_for_update_returns_none_for_missing(db_session: Session) -> None:
-    """``get_task_log_for_update`` returns ``None`` for a missing row."""
+def test_get_task_run_for_update_returns_none_for_missing(db_session: Session) -> None:
+    """``get_task_run_for_update`` returns ``None`` for a missing row."""
     db = db_session
-    assert get_task_log_for_update(db, 999_999) is None
+    assert get_task_run_for_update(db, 999_999) is None
 
 
 # ===========================================================================
@@ -548,7 +548,7 @@ def test_get_task_log_for_update_returns_none_for_missing(db_session: Session) -
 def test_supersede_active_hot_scan_marks_cancelled(db_session: Session) -> None:
     """``supersede_active_hot_scan`` flips the in-flight HOT to CANCELLED with the flag."""
     db = db_session
-    hot_log, _ = create_pending_task_log(
+    hot_log, _ = create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
@@ -569,7 +569,7 @@ def test_supersede_active_hot_scan_marks_cancelled(db_session: Session) -> None:
 def test_supersede_terminal_hot_is_noop(db_session: Session) -> None:
     """A HOT row that already terminalized is left untouched (CAS does not apply)."""
     db = db_session
-    hot_log = TaskLog(
+    hot_log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.SUCCESS,
@@ -583,7 +583,7 @@ def test_supersede_terminal_hot_is_noop(db_session: Session) -> None:
     db.refresh(hot_log)
     assert hot_log.status == TaskStatus.SUCCESS
     assert hot_log.cancel_requested is False
-    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 0
+    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 0
 
 
 def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
@@ -594,11 +594,11 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     Pins the Patch-B contract end to end: exactly one write stamps
     CANCELLED + cancel_requested + finished_at + detail (one audit row); the
     delayed worker's RUNNING→SUCCESS CAS loses; and the FULL claim's
-    ``create_pending_task_log`` succeeds immediately because the CAS already
+    ``create_pending_task_run`` succeeds immediately because the CAS already
     released the ``source_scan`` dedupe slot.
     """
     db = db_session
-    hot_log = TaskLog(
+    hot_log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=7,
         status=TaskStatus.RUNNING,
@@ -621,10 +621,10 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     assert hot_log.detail_json["superseded_by"] == "full_scan_request"
     assert hot_log.detail_json["scan_mode"] == "hot"
     # Single CAS → exactly one append-only audit edge for the supersession.
-    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 1
+    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 1
 
     # The delayed worker's terminal write loses: the row is no longer RUNNING.
-    stale = finalize_task_log_cas(
+    stale = finalize_task_run_cas(
         db,
         hot_log.id,
         TaskStatus.RUNNING,
@@ -636,10 +636,10 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     assert stale.applied is False
     db.refresh(hot_log)
     assert hot_log.status == TaskStatus.CANCELLED
-    assert _count_task_log_transitions(db, hot_log.id, to_status="cancelled") == 1
+    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 1
 
     # Same transaction: the FULL claim succeeds because the dedupe slot is free.
-    full_log, created = create_pending_task_log(
+    full_log, created = create_pending_task_run(
         db,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=7,
@@ -651,27 +651,27 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
 
 
 def test_supersede_cancellation_transitions_are_allowed() -> None:
-    """``TASK_LOG_ALLOWED_TRANSITIONS`` admits both supersede edges (no new states)."""
-    assert (TaskStatus.PENDING, TaskStatus.CANCELLED) in TASK_LOG_ALLOWED_TRANSITIONS
-    assert (TaskStatus.RUNNING, TaskStatus.CANCELLED) in TASK_LOG_ALLOWED_TRANSITIONS
+    """``TASK_RUN_ALLOWED_TRANSITIONS`` admits both supersede edges (no new states)."""
+    assert (TaskStatus.PENDING, TaskStatus.CANCELLED) in TASK_RUN_ALLOWED_TRANSITIONS
+    assert (TaskStatus.RUNNING, TaskStatus.CANCELLED) in TASK_RUN_ALLOWED_TRANSITIONS
 
 
-def test_finalize_task_log_cas_stamps_cancel_requested_in_same_update(db_session: Session) -> None:
+def test_finalize_task_run_cas_stamps_cancel_requested_in_same_update(db_session: Session) -> None:
     """``cancel_requested`` rides the single conditional UPDATE and syncs only on apply."""
     db = db_session
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
         lease_owner="queue-cancel-1",
         detail_json={"scan_mode": "hot"},
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
-    result = finalize_task_log_cas(
+    result = finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.CANCELLED,
         reason="user_cancel",
@@ -681,12 +681,12 @@ def test_finalize_task_log_cas_stamps_cancel_requested_in_same_update(db_session
         lease_owner="queue-cancel-1",
     )
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
     assert result.applied is True
-    assert task_log.status == TaskStatus.CANCELLED
-    assert task_log.cancel_requested is True
-    assert task_log.finished_at is not None
-    assert _count_task_log_transitions(db, task_log.id, to_status="cancelled") == 1
+    assert task_run.status == TaskStatus.CANCELLED
+    assert task_run.cancel_requested is True
+    assert task_run.finished_at is not None
+    assert _count_task_run_transitions(db, task_run.id, to_status="cancelled") == 1
 
 
 # ===========================================================================
@@ -769,7 +769,7 @@ def test_recovery_policy_claims_expired_lease_run(
     """``recover_timed_out_tasks`` flips RUNNING rows whose lease expired to TIMEOUT."""
     db = db_session
     now = datetime.now(timezone.utc)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
@@ -777,15 +777,15 @@ def test_recovery_policy_claims_expired_lease_run(
         last_heartbeat_at=now - timedelta(hours=2),
         lease_expires_at=now - timedelta(hours=1),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     dispatcher = FakeTaskDispatcher()
     assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
     db.commit()
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.TIMEOUT
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.TIMEOUT
 
     # Idempotent: a second pass on the same now must do nothing.
     assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 0
@@ -795,7 +795,7 @@ def test_recovery_is_noop_when_lease_still_fresh(db_session: Session) -> None:
     """``recover_timed_out_tasks`` does not touch RUNNING rows whose lease is still valid."""
     db = db_session
     now = datetime.now(timezone.utc)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
@@ -803,12 +803,12 @@ def test_recovery_is_noop_when_lease_still_fresh(db_session: Session) -> None:
         last_heartbeat_at=now,
         lease_expires_at=now + timedelta(minutes=5),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
     assert recover_timed_out_tasks(db, now, dispatcher=FakeTaskDispatcher()) == 0
     db.commit()
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.RUNNING
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.RUNNING
 
 
 def test_daily_summary_callback_failure_rolls_back_only_its_row(
@@ -820,25 +820,25 @@ def test_daily_summary_callback_failure_rolls_back_only_its_row(
     The callback runs inside the row's SAVEPOINT: its exception must
     roll back the TIMEOUT flip too (attempt stays active, counter
     stays 0, sweep does not raise) so the next heartbeat retries the
-    whole row instead of stranding a TIMEOUT TaskLog over a live
+    whole row instead of stranding a TIMEOUT TaskRun over a live
     attempt.
     """
     db = db_session
     now = datetime.now(timezone.utc)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.DAILY_SUMMARY_GENERATION,
         status=TaskStatus.RUNNING,
         started_at=now - timedelta(hours=2),
         last_heartbeat_at=now - timedelta(hours=2),
         lease_expires_at=now - timedelta(hours=1),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.flush()
     attempt = DailySummaryGenerationAttempt(
         summary_date=date(2026, 11, 20),
         attempt_no=1,
         status="running",
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
         triggered_by="schedule",
         started_at=now - timedelta(hours=2),
         claimed_at=now - timedelta(hours=2),
@@ -848,7 +848,7 @@ def test_daily_summary_callback_failure_rolls_back_only_its_row(
 
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
 
-    def _raising_callback(task_log_id: int, outcome: str) -> None:
+    def _raising_callback(task_run_id: int, outcome: str) -> None:
         raise RuntimeError("simulated repository outage")
 
     dispatcher = FakeTaskDispatcher()
@@ -859,12 +859,12 @@ def test_daily_summary_callback_failure_rolls_back_only_its_row(
         == 0
     )
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
     db.refresh(attempt)
-    assert task_log.status == TaskStatus.RUNNING
+    assert task_run.status == TaskStatus.RUNNING
     assert attempt.status == "running"
 
-    # The next healthy sweep recovers the whole row (TaskLog + attempt).
+    # The next healthy sweep recovers the whole row (TaskRun + attempt).
     terminalized: list[tuple[int, str]] = []
 
     assert (
@@ -877,9 +877,9 @@ def test_daily_summary_callback_failure_rolls_back_only_its_row(
         == 1
     )
     db.commit()
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.TIMEOUT
-    assert terminalized == [(int(task_log.id), "timed_out")]
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.TIMEOUT
+    assert terminalized == [(int(task_run.id), "timed_out")]
 
 
 # ===========================================================================
@@ -899,7 +899,7 @@ def test_orphan_pending_recovery_returns_deterministic_count(
     db = db_session
     now = datetime.now(timezone.utc)
     db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=1,
             status=TaskStatus.PENDING,
@@ -909,7 +909,7 @@ def test_orphan_pending_recovery_returns_deterministic_count(
         )
     )
     db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=2,
             status=TaskStatus.PENDING,
@@ -929,14 +929,14 @@ def test_orphan_pending_recovery_returns_deterministic_count(
 
 def _seed_outbox_row(
     db: Session,
-    task_log_id: int | None,
+    task_run_id: int | None,
     created_at: datetime,
     status: str = "published",
 ) -> OutboxEvent:
-    """Insert one ``outbox_event`` row bound to ``task_log_id`` (or orphaned)."""
+    """Insert one ``outbox_event`` row bound to ``task_run_id`` (or orphaned)."""
     outbox = OutboxEvent(
         event_id=uuid4(),
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         task_name="src.tasks.session_build.hot_scan_source",
         queue="analysis",
         args_json=[],
@@ -950,38 +950,38 @@ def _seed_outbox_row(
     return outbox
 
 
-def test_retention_deletes_old_outbox_and_task_log_without_fk_error(
+def test_retention_deletes_old_outbox_and_task_run_without_fk_error(
     db_session: Session,
 ) -> None:
-    """``cleanup_old_task_logs`` prunes the old published outbox row, then the task_log.
+    """``cleanup_old_task_runs`` prunes the old published outbox row, then the task_run.
 
     Regression spec for Issue 3: the old ``ON DELETE RESTRICT`` FK made the
     bulk ``DELETE`` raise ``ForeignKeyViolation`` on every hourly heartbeat.
     After migration ``20261124_0029`` (SET NULL) + outbox pre-pruning, the
     sweep succeeds, both rows are gone, and the return value counts only
-    the deleted ``task_log`` rows.
+    the deleted ``task_run`` rows.
     """
     db = db_session
     now = datetime.now(timezone.utc)
     old = now - timedelta(days=8)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.SUCCESS,
         created_at=old,
         finished_at=old,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.flush()
-    outbox = _seed_outbox_row(db, task_log.id, old)
+    outbox = _seed_outbox_row(db, task_run.id, old)
     db.commit()
-    task_log_id, outbox_id = task_log.id, outbox.id
+    task_run_id, outbox_id = task_run.id, outbox.id
 
-    deleted = cleanup_old_task_logs(db, now)
+    deleted = cleanup_old_task_runs(db, now)
     db.commit()
 
     assert deleted == 1
-    assert db.query(TaskLog).filter_by(id=task_log_id).first() is None
+    assert db.query(TaskRun).filter_by(id=task_run_id).first() is None
     assert db.query(OutboxEvent).filter_by(id=outbox_id).first() is None
 
 
@@ -991,14 +991,14 @@ def test_retention_keeps_recent_outbox_rows(db_session: Session) -> None:
     now = datetime.now(timezone.utc)
     old = now - timedelta(days=8)
     recent = now - timedelta(hours=1)
-    stale_log = TaskLog(
+    stale_log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.FAILED,
         created_at=old,
         finished_at=old,
     )
-    fresh_log = TaskLog(
+    fresh_log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=2,
         status=TaskStatus.SUCCESS,
@@ -1011,42 +1011,42 @@ def test_retention_keeps_recent_outbox_rows(db_session: Session) -> None:
     fresh_outbox = _seed_outbox_row(db, fresh_log.id, recent)
     db.commit()
 
-    deleted = cleanup_old_task_logs(db, now)
+    deleted = cleanup_old_task_runs(db, now)
     db.commit()
 
     assert deleted == 1
     db.refresh(fresh_outbox)
-    assert fresh_outbox.task_log_id == fresh_log.id
+    assert fresh_outbox.task_run_id == fresh_log.id
     assert db.query(OutboxEvent).filter_by(status="published").count() == 1
 
 
-def test_outbox_fk_nulls_task_log_link_on_run_delete(db_session: Session) -> None:
-    """Migration 20261124_0029: deleting the task_log NULLs ``outbox_event.task_log_id``.
+def test_outbox_fk_nulls_task_run_link_on_run_delete(db_session: Session) -> None:
+    """Migration 20261124_0029: deleting the task_run NULLs ``outbox_event.task_run_id``.
 
     The ledger row survives as a NULL-orphaned audit record instead of the
     DELETE raising under the retired RESTRICT FK.
     """
     db = db_session
     now = datetime.now(timezone.utc)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.SUCCESS,
         created_at=now,
         finished_at=now,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.flush()
-    outbox = _seed_outbox_row(db, task_log.id, now)
+    outbox = _seed_outbox_row(db, task_run.id, now)
     db.flush()
     outbox_id = outbox.id
 
-    db.delete(task_log)
+    db.delete(task_run)
     db.flush()
     db.expire_all()
 
     survivor = db.query(OutboxEvent).filter_by(id=outbox_id).one()
-    assert survivor.task_log_id is None
+    assert survivor.task_run_id is None
 
 
 # ===========================================================================
@@ -1086,7 +1086,7 @@ def test_recovery_finalizes_cancelled_expired_analysis_lease(
     )
     db.add(session)
     db.flush()
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session.id,
         status=TaskStatus.RUNNING,
@@ -1096,7 +1096,7 @@ def test_recovery_finalizes_cancelled_expired_analysis_lease(
         last_heartbeat_at=now - timedelta(hours=2),
         lease_expires_at=now - timedelta(hours=1),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
     revoke = MagicMock()
@@ -1104,13 +1104,13 @@ def test_recovery_finalizes_cancelled_expired_analysis_lease(
     dispatcher = FakeTaskDispatcher()
     assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
     db.commit()
-    db.refresh(task_log)
+    db.refresh(task_run)
     db.refresh(session)
 
     revoke.assert_called_once_with("queue-cancelled-zombie", terminate=True)
-    assert task_log.status == TaskStatus.CANCELLED
-    assert task_log.finished_at is not None
-    assert task_log.message == "Task cancelled after lease expiry (worker lost)"
+    assert task_run.status == TaskStatus.CANCELLED
+    assert task_run.finished_at is not None
+    assert task_run.message == "Task cancelled after lease expiry (worker lost)"
     assert session.analysis_status == SessionAnalysisStatus.SEALED
     # No resume dispatch may ever reach the broker for a cancelled run.
     assert dispatcher.dispatched_analyze_session == []
@@ -1125,7 +1125,7 @@ def test_recovery_spares_cancel_requested_row_with_live_lease(
     """``cancel_requested`` with a fresh lease stays RUNNING: the worker finalizes it itself."""
     db = db_session
     now = datetime.now(timezone.utc)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.RUNNING,
@@ -1134,13 +1134,13 @@ def test_recovery_spares_cancel_requested_row_with_live_lease(
         last_heartbeat_at=now,
         lease_expires_at=now + timedelta(minutes=5),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
 
     assert recover_timed_out_tasks(db, now, dispatcher=FakeTaskDispatcher()) == 0
-    db.refresh(task_log)
-    assert task_log.status == TaskStatus.RUNNING
-    assert task_log.finished_at is None
+    db.refresh(task_run)
+    assert task_run.status == TaskStatus.RUNNING
+    assert task_run.finished_at is None
 
 
 # ===========================================================================
@@ -1219,7 +1219,7 @@ def test_heartbeat_aggregates_results_no_branching(
         seed_db.flush()
 
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=1,
                 status=TaskStatus.RUNNING,
@@ -1230,7 +1230,7 @@ def test_heartbeat_aggregates_results_no_branching(
             )
         )
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=2,
                 status=TaskStatus.PENDING,
@@ -1240,7 +1240,7 @@ def test_heartbeat_aggregates_results_no_branching(
             )
         )
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=99,
                 status=TaskStatus.SUCCESS,
@@ -1304,7 +1304,7 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``heartbeat`` runs the per-tick sweeps unconditionally and gates the hourly
-    ``cleanup_old_task_logs`` + ``mark_missing_video_files`` stages on
+    ``cleanup_old_task_runs`` + ``mark_missing_video_files`` stages on
     ``now.minute == 0``.
 
     Real-DB rewrite: seeds an expired lease row, an orphan pending row,
@@ -1362,7 +1362,7 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
         seed_db.add(source)
         seed_db.flush()
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=1,
                 status=TaskStatus.RUNNING,
@@ -1373,7 +1373,7 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
             )
         )
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=2,
                 status=TaskStatus.PENDING,
@@ -1383,7 +1383,7 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
             )
         )
         seed_db.add(
-            TaskLog(
+            TaskRun(
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=99,
                 status=TaskStatus.SUCCESS,
@@ -1437,7 +1437,7 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
 ) -> None:
     """A failing hourly retention sweep cannot poison the heartbeat (Issue 3).
 
-    ``cleanup_old_task_logs`` is stubbed to delete a stale terminal row and
+    ``cleanup_old_task_runs`` is stubbed to delete a stale terminal row and
     then raise — the savepoint must roll the partial deletion back, the
     counter must stay at 0, ``mark_missing_video_files`` must still be
     attempted, the heartbeat must not raise, and the outer commit must
@@ -1484,7 +1484,7 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
             source_paused=False,
         )
         seed_db.add(source)
-        stale = TaskLog(
+        stale = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=99,
             status=TaskStatus.SUCCESS,
@@ -1498,7 +1498,7 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
         seed_db.close()
 
     def _failing_retention(db: Session, now: datetime) -> int:
-        db.query(TaskLog).filter(TaskLog.id == stale_id).delete(synchronize_session=False)
+        db.query(TaskRun).filter(TaskRun.id == stale_id).delete(synchronize_session=False)
         raise RuntimeError("simulated retention FK failure")
 
     missing_calls: list[int] = []
@@ -1507,7 +1507,7 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
         missing_calls.append(1)
         return 1
 
-    monkeypatch.setattr(heartbeat_orchestration, "cleanup_old_task_logs", _failing_retention)
+    monkeypatch.setattr(heartbeat_orchestration, "cleanup_old_task_runs", _failing_retention)
     monkeypatch.setattr(heartbeat_orchestration, "mark_missing_video_files", _counting_marker)
 
     result = heartbeat_module.heartbeat()
@@ -1525,6 +1525,6 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
         assert persisted.state_value["missing_marked"] == 1
         # The savepoint rollback restored the row the stub had deleted,
         # while the outer commit persisted the heartbeat counters.
-        assert verify_db.query(TaskLog).filter_by(id=stale_id).one() is not None
+        assert verify_db.query(TaskRun).filter_by(id=stale_id).one() is not None
     finally:
         verify_db.close()

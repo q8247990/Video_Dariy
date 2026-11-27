@@ -72,10 +72,10 @@ def has_generation_attempt_or_summary(db: Session, target_date: date) -> bool:
     ``POST /api/v1/tasks/summarize`` (a terminal attempt frees the
     partial unique index, so the manual claim succeeds).
 
-    ``task_log`` rows are deliberately NOT consulted: the partial
+    ``task_run`` rows are deliberately NOT consulted: the partial
     unique index on the active ``dedupe_key`` already serializes
     concurrent dispatches at INSERT time
-    (:func:`src.services.dispatch.claim.create_pending_task_log`).
+    (:func:`src.services.dispatch.claim.create_pending_task_run`).
     """
     exists_summary = (
         db.query(DailySummary.id).filter(DailySummary.summary_date == target_date).first()

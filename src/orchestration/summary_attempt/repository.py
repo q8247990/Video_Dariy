@@ -123,7 +123,7 @@ class DailySummaryAttemptRepository:
         summary_date: date,
         attempt_no: int,
         triggered_by: str | None,
-        task_log_id: int | None,
+        task_run_id: int | None,
     ) -> DailySummaryAttemptOutcome:
         """Attempt to claim a new active attempt for ``summary_date``.
 
@@ -145,8 +145,8 @@ class DailySummaryAttemptRepository:
                 transaction that performs the claim.
             triggered_by: ``"schedule"`` / ``"manual"`` / ``"retry"``,
                 or ``None`` when the trigger is unknown.
-            task_log_id: The correlated ``task_log.id``, or ``None``
-                for an ad-hoc run that has no TaskLog.
+            task_run_id: The correlated ``task_run.id``, or ``None``
+                for an ad-hoc run that has no TaskRun.
 
         Returns:
             :class:`DailySummaryAttemptOutcome`.
@@ -165,7 +165,7 @@ class DailySummaryAttemptRepository:
             "summary_date": summary_date,
             "attempt_no": attempt_no,
             "status": DailySummaryAttemptStatus.CLAIMED.value,
-            "task_log_id": task_log_id,
+            "task_run_id": task_run_id,
             "triggered_by": triggered_by,
             "started_at": now,
             "claimed_at": now,
@@ -250,7 +250,7 @@ class DailySummaryAttemptRepository:
         ``failure_reason`` is the caller's coarse classification
         (``llm_error`` / ``no_events`` / …); ``error_type`` is the
         exception class name and ``last_error`` the truncated message.
-        Keeping all three means the failure survives ``task_log``
+        Keeping all three means the failure survives ``task_run``
         cleanup, which is the whole point of this table.
         """
         return self._transition(
@@ -352,23 +352,23 @@ class DailySummaryAttemptRepository:
         )
         return self._db.execute(stmt).scalars().first()
 
-    def find_active_for_task_log(self, task_log_id: int) -> DailySummaryGenerationAttempt | None:
-        """Return the active attempt correlated to ``task_log_id``, if any.
+    def find_active_for_task_run(self, task_run_id: int) -> DailySummaryGenerationAttempt | None:
+        """Return the active attempt correlated to ``task_run_id``, if any.
 
         The recovery sweep's terminalization callback resolves a
-        ``task_log.id`` back to the attempt the crashed worker left in
+        ``task_run.id`` back to the attempt the crashed worker left in
         an active state (``claimed`` / ``queued`` / ``running``). The
         per-date partial unique index guarantees at most one *active*
         row per date, but two dates' attempts can share nothing, so a
-        ``task_log_id`` matches at most one active row by construction
-        (one TaskLog per dispatch). ``ORDER BY attempt_no DESC`` keeps
+        ``task_run_id`` matches at most one active row by construction
+        (one TaskRun per dispatch). ``ORDER BY attempt_no DESC`` keeps
         the read deterministic on a database whose index was dropped
         out of band.
         """
         stmt = (
             select(DailySummaryGenerationAttempt)
             .where(
-                DailySummaryGenerationAttempt.task_log_id == task_log_id,
+                DailySummaryGenerationAttempt.task_run_id == task_run_id,
                 DailySummaryGenerationAttempt.status.in_(
                     sorted(status.value for status in ACTIVE_STATUSES)
                 ),
@@ -427,9 +427,9 @@ class DailySummaryAttemptRepository:
         attempt already holds the ``summary_date`` slot (``RETURNING id``
         yields no row on conflict).
 
-        A conflict on any *other* constraint (e.g. the FK to ``task_log``)
+        A conflict on any *other* constraint (e.g. the FK to ``task_run``)
         is deliberately **not** caught here: swallowing it would make an
-        invalid ``task_log_id`` look like a lost race.
+        invalid ``task_run_id`` look like a lost race.
         """
         stmt = (
             postgresql_insert(DailySummaryGenerationAttempt)

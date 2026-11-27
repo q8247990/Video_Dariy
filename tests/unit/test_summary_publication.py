@@ -7,7 +7,7 @@ on a clean baseline without per-test ``create_all`` cost.
 
 They exercise :func:`publish_daily_summary` against the full model
 surface (``daily_summary``, ``daily_summary_generation_attempt``,
-``task_log``, ``task_delivery``) and verify the atomicity contract —
+``task_run``, ``task_delivery``) and verify the atomicity contract —
 the two writes (upsert summary + finalise attempt) share one
 transaction, so a ``rollback()`` leaves zero rows behind.
 
@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_delivery import TaskDelivery as DeliveryRow
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
 from src.orchestration.summary_publication import (
@@ -41,19 +41,19 @@ from src.orchestration.summary_publication import (
 # ---------------------------------------------------------------------------
 
 
-def _new_task_log(db: Session, *, task_type: str = "daily_summary_generation") -> TaskLog:
-    """Insert a minimal ``TaskLog`` and commit so it has a server-assigned id."""
-    task_log = TaskLog(task_type=task_type, status="running")
-    db.add(task_log)
+def _new_task_run(db: Session, *, task_type: str = "daily_summary_generation") -> TaskRun:
+    """Insert a minimal ``TaskRun`` and commit so it has a server-assigned id."""
+    task_run = TaskRun(task_type=task_type, status="running")
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _new_running_attempt(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     target: date,
     attempt_no: int = 1,
 ) -> DailySummaryGenerationAttempt:
@@ -63,7 +63,7 @@ def _new_running_attempt(
         summary_date=target,
         attempt_no=attempt_no,
         status=DailySummaryAttemptStatus.RUNNING.value,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         triggered_by="unit",
         started_at=now,
         claimed_at=now,
@@ -122,7 +122,7 @@ def _sample_content(
 def _cmd(
     db_session: Session,
     attempt: DailySummaryGenerationAttempt,
-    task_log_id: int,
+    task_run_id: int,
     *,
     content: dict[str, Any] | None = None,
 ) -> PublishDailySummaryCommand:
@@ -130,7 +130,7 @@ def _cmd(
     return PublishDailySummaryCommand(
         summary_date=attempt.summary_date,
         attempt_id=attempt.id,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         summary_content_json=content if content is not None else _sample_content(db_session),
     )
 
@@ -142,10 +142,10 @@ def _cmd(
 
 def test_publish_succeeds_atomically(pg_db: Session) -> None:
     """The atomic write produces one summary + one succeeded attempt."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
 
-    outcome = publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+    outcome = publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     pg_db.commit()
 
     assert outcome.summary_id > 0
@@ -166,15 +166,15 @@ def test_publish_succeeds_atomically(pg_db: Session) -> None:
     assert finalised_attempt.failure_reason is None
 
     assert pg_db.query(DeliveryRow).count() == 0
-    assert pg_db.query(TaskLog).count() == 1  # the attempt's bound log only
+    assert pg_db.query(TaskRun).count() == 1  # the attempt's bound log only
 
 
 def test_publish_upserts_existing_summary_for_same_date(pg_db: Session) -> None:
     """A second publish for the same date updates the row in place."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
 
-    first_outcome = publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+    first_outcome = publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     pg_db.commit()
     first_id = first_outcome.summary_id
     first_generated_at = (
@@ -188,7 +188,7 @@ def test_publish_upserts_existing_summary_for_same_date(pg_db: Session) -> None:
     # clicking "re-generate" after the first one succeeded.
     second_attempt = _new_running_attempt(
         pg_db,
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
         target=date(2026, 9, 2),
         attempt_no=2,
     )
@@ -198,7 +198,7 @@ def test_publish_upserts_existing_summary_for_same_date(pg_db: Session) -> None:
         _cmd(
             pg_db,
             second_attempt,
-            task_log.id,
+            task_run.id,
             content=new_content,
         ),
     )
@@ -218,8 +218,8 @@ def test_publish_upserts_existing_summary_for_same_date(pg_db: Session) -> None:
 
 def test_publish_with_empty_events_count_still_succeeds(pg_db: Session) -> None:
     """Empty-event day still upserts the summary via the stable fallback."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
     content = _sample_content(pg_db, events_count=0)
     content["overall_summary"] = ""  # trigger the stable fallback path
 
@@ -228,7 +228,7 @@ def test_publish_with_empty_events_count_still_succeeds(pg_db: Session) -> None:
         _cmd(
             pg_db,
             attempt,
-            task_log.id,
+            task_run.id,
             content=content,
         ),
     )
@@ -247,14 +247,14 @@ def test_publish_with_empty_events_count_still_succeeds(pg_db: Session) -> None:
 
 def test_publish_rejects_attempt_in_terminal_failure_state(pg_db: Session) -> None:
     """An already-cancelled attempt raises and leaves no summary."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
     attempt_repo = DailySummaryAttemptRepository(pg_db)
     assert attempt_repo.mark_cancelled(attempt.id, last_error="unit cancel") is not None
     pg_db.commit()
 
     with pytest.raises(AttemptNotInValidStateError) as excinfo:
-        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     assert "cancelled" in str(excinfo.value)
     assert excinfo.value.payload["current_status"] == "cancelled"
 
@@ -266,14 +266,14 @@ def test_publish_rejects_attempt_in_terminal_failure_state(pg_db: Session) -> No
 
 def test_publish_rejects_attempt_in_superseded_state(pg_db: Session) -> None:
     """An attempt already marked ``superseded`` cannot transition to ``succeeded``."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
     attempt_repo = DailySummaryAttemptRepository(pg_db)
     assert attempt_repo.mark_superseded(attempt.id) is not None
     pg_db.commit()
 
     with pytest.raises(AttemptNotInValidStateError) as excinfo:
-        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     assert excinfo.value.payload["current_status"] == "superseded"
     assert pg_db.query(DailySummary).count() == 0
 
@@ -285,16 +285,16 @@ def test_publish_rejects_attempt_already_succeeded(pg_db: Session) -> None:
     edge, so re-running the use case after success must raise rather
     than silently overwrite the previous result.
     """
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
 
-    publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+    publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     pg_db.commit()
 
     # After the first call the attempt is in ``succeeded``; a second
     # call must reject.
     with pytest.raises(AttemptNotInValidStateError) as excinfo:
-        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_log.id))
+        publish_daily_summary(pg_db, _cmd(pg_db, attempt, task_run.id))
     assert excinfo.value.payload["current_status"] == "succeeded"
 
 
@@ -306,7 +306,7 @@ def test_publish_rejects_missing_attempt(pg_db: Session) -> None:
             PublishDailySummaryCommand(
                 summary_date=date(2026, 9, 2),
                 attempt_id=99999,
-                task_log_id=1,
+                task_run_id=1,
                 summary_content_json=_sample_content(pg_db),
             ),
         )
@@ -334,12 +334,12 @@ def test_publish_rollback_leaves_no_summary_or_attempt(
     writes vanish (the use case guarantee) rather than asserting a
     "setup stays / publish disappears" split.
     """
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
 
     publish_daily_summary(
         pg_db,
-        _cmd(pg_db, attempt, task_log.id),
+        _cmd(pg_db, attempt, task_run.id),
     )
     assert pg_db.query(DailySummary).count() == 1
 
@@ -349,21 +349,21 @@ def test_publish_rollback_leaves_no_summary_or_attempt(
     assert pg_db.query(DailySummary).count() == 0
     assert pg_db.query(DeliveryRow).count() == 0
     assert pg_db.query(DailySummaryGenerationAttempt).count() == 0
-    assert pg_db.query(TaskLog).count() == 0
+    assert pg_db.query(TaskRun).count() == 0
 
 
-def test_publish_value_error_when_task_log_id_mismatches_attempt(
+def test_publish_value_error_when_task_run_id_mismatches_attempt(
     pg_db: Session,
 ) -> None:
-    """The use case refuses a command whose ``task_log_id`` does not match."""
-    task_log = _new_task_log(pg_db)
-    attempt = _new_running_attempt(pg_db, task_log_id=task_log.id, target=date(2026, 9, 2))
-    bogus_task_log_id = task_log.id + 999
+    """The use case refuses a command whose ``task_run_id`` does not match."""
+    task_run = _new_task_run(pg_db)
+    attempt = _new_running_attempt(pg_db, task_run_id=task_run.id, target=date(2026, 9, 2))
+    bogus_task_run_id = task_run.id + 999
 
-    with pytest.raises(ValueError, match="task_log_id"):
+    with pytest.raises(ValueError, match="task_run_id"):
         publish_daily_summary(
             pg_db,
-            _cmd(pg_db, attempt, bogus_task_log_id, content={"provider_id": None}),
+            _cmd(pg_db, attempt, bogus_task_run_id, content={"provider_id": None}),
         )
     pg_db.rollback()
 

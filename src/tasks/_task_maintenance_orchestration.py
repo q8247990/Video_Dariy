@@ -32,7 +32,7 @@ from src.services.dispatch.outbox import (
     retry_failed_deliveries,
 )
 from src.services.maintenance import (
-    cleanup_old_task_logs,
+    cleanup_old_task_runs,
     dispatch_hot_builds,
     mark_missing_video_files,
     recover_orphan_pending_tasks,
@@ -49,11 +49,11 @@ logger = logging.getLogger(__name__)
 def make_daily_summary_terminal_callback(db: Any) -> DailySummaryTerminalCallback:
     """Build the lease-sweep → attempt-terminalization bridge.
 
-    The recovery policy (services layer) owns the ``TaskLog`` flip; the
+    The recovery policy (services layer) owns the ``TaskRun`` flip; the
     correlated ``DailySummaryGenerationAttempt`` lives behind the
     application-layer repository the services layer must not import.
     This closure is what the heartbeat injects: it resolves the
-    terminalized ``task_log_id`` to the active attempt (if any — a row
+    terminalized ``task_run_id`` to the active attempt (if any — a row
     can die before its claim commits) and drives it to ``timed_out`` /
     ``cancelled`` through the repository's guarded transitions. Runs
     inside the sweep's per-row SAVEPOINT on the heartbeat's session;
@@ -61,24 +61,24 @@ def make_daily_summary_terminal_callback(db: Any) -> DailySummaryTerminalCallbac
     """
 
     def on_daily_summary_terminal(
-        task_log_id: int,
+        task_run_id: int,
         outcome: DailySummaryTerminalOutcome,
     ) -> None:
         repo = DailySummaryAttemptRepository(db)
-        attempt = repo.find_active_for_task_log(task_log_id)
+        attempt = repo.find_active_for_task_run(task_run_id)
         if attempt is None:
             return
         if outcome == "timed_out":
             repo.mark_timed_out(
                 int(attempt.id),
                 last_error=(
-                    f"Recovery sweep terminalized task_log_id={task_log_id} before it reported"
+                    f"Recovery sweep terminalized task_run_id={task_run_id} before it reported"
                 ),
             )
         else:
             repo.mark_cancelled(
                 int(attempt.id),
-                last_error=f"Recovery sweep cancelled task_log_id={task_log_id} after lease expiry",
+                last_error=f"Recovery sweep cancelled task_run_id={task_run_id} after lease expiry",
             )
 
     return on_daily_summary_terminal
@@ -149,7 +149,7 @@ def run_heartbeat() -> dict[str, int]:
                     # attempted even when retention fails.
                     try:
                         with db.begin_nested():
-                            logs_deleted = cleanup_old_task_logs(db, now)
+                            logs_deleted = cleanup_old_task_runs(db, now)
                     except Exception:
                         logger.exception("Retention cleanup failed; heartbeat continues")
                         logs_deleted = 0
@@ -175,7 +175,7 @@ def run_heartbeat() -> dict[str, int]:
                 logger.exception("Heartbeat failed")
                 raise
             # Intents collected during this sweep must reach the broker only
-            # after the TaskLog/TaskDelivery rows above are committed.
+            # after the TaskRun/TaskDelivery rows above are committed.
             settled = flush_task_deliveries(db, staged)
     counters["redelivered"] += settled
     return counters

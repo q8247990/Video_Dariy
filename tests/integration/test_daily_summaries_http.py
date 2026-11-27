@@ -42,11 +42,11 @@ from src.core.pipeline_constants import (
     TaskType,
 )
 from src.models.daily_summary import DailySummary
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
 from tests.support.bootstrap import bootstrap_for_tests
 
@@ -222,7 +222,7 @@ def test_generate_all_daily_summaries_reports_skipped_dates_when_active_task_exi
         pg_db, session_end=datetime(2026, 3, 12, 9, 20, 0), source_name="src-skip-12"
     )
     pg_db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             status=TaskStatus.RUNNING,
             detail_json={"target_date": "2026-03-10"},
@@ -397,16 +397,16 @@ def test_daily_summaries_list_item_field_set(
 
 
 class PersistingDailySummaryDispatcher(FakeTaskDispatcher):
-    """Fake dispatcher that also persists the TaskLog the real adapter would.
+    """Fake dispatcher that also persists the TaskRun the real adapter would.
 
-    The production ``CeleryTaskDispatcher`` writes a PENDING ``TaskLog``
-    (via ``create_pending_task_log``) before enqueuing. Persisting that
+    The production ``CeleryTaskDispatcher`` writes a PENDING ``TaskRun``
+    (via ``create_pending_task_run``) before enqueuing. Persisting that
     row here lets the endpoint's active-task dedupe check observe real
     database state on a second call, without touching the broker.
     """
 
     def dispatch_generate_daily_summary(self, db: Any, command: Any) -> str | None:
-        create_pending_task_log(
+        create_pending_task_run(
             db,
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             task_target_id=None,
@@ -451,8 +451,8 @@ def test_generate_all_daily_summaries_dedupe_keeps_single_attempt_row(
             assert second_payload["data"]["skipped_dates"] == ["2026-03-10"]
 
             task_rows = (
-                pg_db.query(TaskLog)
-                .filter(TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION)
+                pg_db.query(TaskRun)
+                .filter(TaskRun.task_type == TaskType.DAILY_SUMMARY_GENERATION)
                 .all()
             )
             assert len(task_rows) == 1

@@ -40,7 +40,7 @@ from src.core.provider_key_crypto import ProviderKeyDecryptionError
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
@@ -414,7 +414,7 @@ def test_analyze_session_changed_input_invalidates_stale_checkpoints(
             duration_seconds=60,
             file_paths=("/tmp/mock.mp4",),
         )
-        claim = ClaimGuards(task_log_id=0, analysis_run_id="run", lease_owner=None)
+        claim = ClaimGuards(task_run_id=0, analysis_run_id="run", lease_owner=None)
         updated = get_or_create_checkpoint(
             db,
             session_id=session_id,
@@ -436,7 +436,7 @@ def test_analyze_session_cancelled_mid_run_partial_not_served(
 ) -> None:
     """A cancel that arrives during the LLM call is honoured by
     :func:`ensure_task_not_cancelled`. The scripted gateway's per-call
-    side effect flips ``TaskLog.cancel_requested=True`` *after* the
+    side effect flips ``TaskRun.cancel_requested=True`` *after* the
     second LLM call so the next fence raises
     :class:`TaskCancellationRequested`.
     """
@@ -458,14 +458,14 @@ def test_analyze_session_cancelled_mid_run_partial_not_served(
         # Use a one-off session so we don't hold a connection while the
         # gateway call is in flight.
         with pg_db_factory() as flip_db:
-            task_log = (
-                flip_db.query(TaskLog)
-                .filter(TaskLog.task_target_id == session_id)
-                .order_by(TaskLog.id.desc())
+            task_run = (
+                flip_db.query(TaskRun)
+                .filter(TaskRun.task_target_id == session_id)
+                .order_by(TaskRun.id.desc())
                 .first()
             )
-            assert task_log is not None
-            task_log.cancel_requested = True
+            assert task_run is not None
+            task_run.cancel_requested = True
             flip_db.commit()
 
     factory.install_gateway(ScriptedVisionGateway(responses=[], on_call=_on_call))
@@ -701,13 +701,13 @@ def test_analyze_session_deadlock_retries_with_exponential_backoff(
 
     verify_db = session_factory()
     try:
-        task_log = verify_db.query(TaskLog).filter(TaskLog.task_target_id == session_id).one()
+        task_run = verify_db.query(TaskRun).filter(TaskRun.task_target_id == session_id).one()
         session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
         events = verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).all()
 
         assert retry_calls == [1]
-        assert task_log.retry_count == 1
-        assert "Deadlock detected, retry 1/3 in 1s" in (task_log.message or "")
+        assert task_run.retry_count == 1
+        assert "Deadlock detected, retry 1/3 in 1s" in (task_run.message or "")
         assert session.analysis_status == "sealed"
         assert len(events) == 1
         assert events[0].summary == "keep me"
@@ -735,11 +735,11 @@ def test_analyze_session_skips_when_already_analyzing(pg_db_factory: SessionFact
 
     verify_db = session_factory()
     try:
-        task_log = verify_db.query(TaskLog).filter(TaskLog.task_target_id == session_id).one()
+        task_run = verify_db.query(TaskRun).filter(TaskRun.task_target_id == session_id).one()
         session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
         events = verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).all()
-        assert task_log.status == TaskStatus.SKIPPED
-        assert task_log.message == f"Skipped session {session_id}, already analyzing"
+        assert task_run.status == TaskStatus.SKIPPED
+        assert task_run.message == f"Skipped session {session_id}, already analyzing"
         assert session.analysis_status == "analyzing"
         assert len(events) == 1
         assert events[0].summary == "keep me"
@@ -754,7 +754,7 @@ def test_analyze_session_honors_cancel_requested(pg_db_factory: SessionFactory) 
         _seed_provider(db)
         source_id, session_id = _seed_source_and_session(db)
         _seed_old_event(db, source_id, session_id, description="keep me")
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type="session_analysis",
             task_target_id=session_id,
             queue_task_id="cancel-task-id",
@@ -762,7 +762,7 @@ def test_analyze_session_honors_cancel_requested(pg_db_factory: SessionFactory) 
             cancel_requested=True,
             detail_json={"priority": "hot", "dedupe_key": f"session_analysis|{session_id}"},
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
     finally:
         db.close()
@@ -779,11 +779,11 @@ def test_analyze_session_honors_cancel_requested(pg_db_factory: SessionFactory) 
 
     verify_db = session_factory()
     try:
-        task_log = verify_db.query(TaskLog).filter(TaskLog.task_target_id == session_id).one()
+        task_run = verify_db.query(TaskRun).filter(TaskRun.task_target_id == session_id).one()
         session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
         events = verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).all()
-        assert task_log.status == TaskStatus.CANCELLED
-        assert task_log.cancel_requested is True
+        assert task_run.status == TaskStatus.CANCELLED
+        assert task_run.cancel_requested is True
         assert session.analysis_status == "sealed"
         assert len(events) == 1
         assert events[0].summary == "keep me"
@@ -791,11 +791,11 @@ def test_analyze_session_honors_cancel_requested(pg_db_factory: SessionFactory) 
         verify_db.close()
 
 
-def test_provider_build_failure_finalizes_task_log_failed(
+def test_provider_build_failure_finalizes_task_run_failed(
     pg_db_factory: SessionFactory,
 ) -> None:
     """A failure during provider-client build (e.g. API-key decryption) must
-    finalize the TaskLog to FAILED, not strand it a stranded "running" row
+    finalize the TaskRun to FAILED, not strand it a stranded "running" row
     with no ``finished_at``/``message``.
     """
 
@@ -823,18 +823,18 @@ def test_provider_build_failure_finalizes_task_log_failed(
 
     verify_db = session_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
+        task_run = (
+            verify_db.query(TaskRun)
             .filter(
-                TaskLog.task_target_id == session_id,
-                TaskLog.task_type == "session_analysis",
+                TaskRun.task_target_id == session_id,
+                TaskRun.task_type == "session_analysis",
             )
             .one()
         )
         session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
-        assert task_log.status == TaskStatus.FAILED
-        assert task_log.finished_at is not None
-        assert task_log.message is not None
+        assert task_run.status == TaskStatus.FAILED
+        assert task_run.finished_at is not None
+        assert task_run.message is not None
         assert session.analysis_status == "failed"
     finally:
         verify_db.close()

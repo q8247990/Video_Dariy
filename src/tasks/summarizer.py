@@ -3,7 +3,7 @@
 Owns the two Celery task decorators; the dispatch guard / claim +
 evidence / LLM phase / publish + finalize logic lives in
 :mod:`src.tasks._summarizer_orchestration`. ``generate_daily_summary_task``
-binds the ``TaskLog`` and handles the top-level commit and
+binds the ``TaskRun`` and handles the top-level commit and
 ``TaskCancellationRequested`` envelope.
 
 This module deliberately exposes **only** the two tasks: the Celery
@@ -28,9 +28,9 @@ from src.orchestration.container_holder import get_container
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.services.dispatch import (
     TaskCancellationRequested,
-    bind_or_create_running_task_log,
-    finalize_cancelled_task_log,
-    get_task_log_for_update,
+    bind_or_create_running_task_run,
+    finalize_cancelled_task_run,
+    get_task_run_for_update,
 )
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 from src.services.home_timezone import home_now
@@ -75,16 +75,16 @@ def generate_daily_summary_task(self: Any, target_date_str: str | None = None) -
             zone = get_home_timezone(db)
             target_date = home_now(zone).date() - timedelta(days=1)
 
-        task_log = bind_or_create_running_task_log(
+        task_run = bind_or_create_running_task_run(
             db,
             queue_task_id=queue_task_id or None,
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             task_target_id=None,
             detail_json={"target_date": str(target_date)},
         )
-        if task_log is None:
+        if task_run is None:
             logger.warning(
-                "Stale daily summary message %s for %s; task log already finalized, skipping",
+                "Stale daily summary message %s for %s; task run already finalized, skipping",
                 queue_task_id,
                 target_date,
             )
@@ -98,7 +98,7 @@ def generate_daily_summary_task(self: Any, target_date_str: str | None = None) -
                     target_date=target_date,
                     queue_task_id=queue_task_id,
                     container=container,
-                    task_log=task_log,
+                    task_run=task_run,
                 )
             except TaskCancellationRequested as exc:
                 logger.info("Daily summary task cancelled for %s", target_date)
@@ -106,21 +106,21 @@ def generate_daily_summary_task(self: Any, target_date_str: str | None = None) -
                 # Cancellation only terminates this attempt. A previously published
                 # summary for the same date must survive so a user can cancel a
                 # retry without losing already-visible content.
-                refreshed = get_task_log_for_update(db, task_log.id)
+                refreshed = get_task_run_for_update(db, task_run.id)
                 if refreshed is not None:
-                    finalize_cancelled_task_log(
+                    finalize_cancelled_task_run(
                         db,
                         refreshed,
                         str(exc),
                         {"target_date": str(target_date), "cancelled": True},
                     )
-                # A committed active attempt correlated to this TaskLog
+                # A committed active attempt correlated to this TaskRun
                 # (claim already flushed + committed by an earlier stage)
                 # must reach a terminal status in the SAME transaction:
                 # otherwise the date slot stays reserved and the
                 # watchdog sweep is the only recovery.
                 attempt_repo = DailySummaryAttemptRepository(db)
-                active_attempt = attempt_repo.find_active_for_task_log(int(task_log.id))
+                active_attempt = attempt_repo.find_active_for_task_run(int(task_run.id))
                 if active_attempt is not None:
                     attempt_repo.mark_cancelled(
                         int(active_attempt.id),

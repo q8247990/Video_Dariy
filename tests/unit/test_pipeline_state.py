@@ -4,16 +4,16 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.services.analysis.claim import claim_session_for_analysis
 from src.services.pipeline_state import (
     SESSION_ALLOWED_TRANSITIONS,
-    TASK_LOG_ALLOWED_TRANSITIONS,
+    TASK_RUN_ALLOWED_TRANSITIONS,
     PipelineTransitionConflict,
     transition_session,
-    transition_task_log,
+    transition_task_run,
 )
 
 
@@ -62,24 +62,24 @@ def test_transition_session_applies_every_legal_edge(
 
 @pytest.mark.parametrize(
     ("from_status", "to_status"),
-    sorted(TASK_LOG_ALLOWED_TRANSITIONS, key=lambda edge: (edge[0].value, edge[1].value)),
+    sorted(TASK_RUN_ALLOWED_TRANSITIONS, key=lambda edge: (edge[0].value, edge[1].value)),
 )
-def test_transition_task_log_applies_every_legal_edge(
+def test_transition_task_run_applies_every_legal_edge(
     from_status: TaskStatus, to_status: TaskStatus, pg_db: Session
 ) -> None:
-    task_log = TaskLog(task_type=TaskType.SESSION_ANALYSIS, status=from_status)
-    pg_db.add(task_log)
+    task_run = TaskRun(task_type=TaskType.SESSION_ANALYSIS, status=from_status)
+    pg_db.add(task_run)
     pg_db.commit()
 
-    result = transition_task_log(
-        pg_db, task_log.id, from_status, to_status, reason="test", source="test"
+    result = transition_task_run(
+        pg_db, task_run.id, from_status, to_status, reason="test", source="test"
     )
     pg_db.commit()
 
-    pg_db.refresh(task_log)
+    pg_db.refresh(task_run)
     assert result.applied is True
-    assert task_log.status == to_status
-    assert task_log.detail_json["transition"]["source"] == "test"
+    assert task_run.status == to_status
+    assert task_run.detail_json["transition"]["source"] == "test"
 
 
 def test_transition_session_rejects_open_to_analyzing(pg_db: Session) -> None:
@@ -125,12 +125,12 @@ def test_atomic_claim_allows_exactly_one_owner(pg_db: Session) -> None:
 
 def test_stale_retry_and_completion_after_cancellation_are_noops(pg_db: Session) -> None:
     session = _seed_session(pg_db, SessionAnalysisStatus.SEALED)
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         status=TaskStatus.CANCELLED,
         cancel_requested=True,
     )
-    pg_db.add(task_log)
+    pg_db.add(task_run)
     pg_db.commit()
 
     stale_retry = transition_session(
@@ -148,7 +148,7 @@ def test_stale_retry_and_completion_after_cancellation_are_noops(pg_db: Session)
         SessionAnalysisStatus.SUCCESS,
         reason="completion",
         source="test",
-        task_log=task_log,
+        task_run=task_run,
     )
 
     assert stale_retry.applied is False

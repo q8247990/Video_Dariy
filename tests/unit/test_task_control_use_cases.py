@@ -1,19 +1,19 @@
-"""Use-case unit tests for the stop / retry task-log endpoints.
+"""Use-case unit tests for the stop / retry task-run endpoints.
 
-These tests cover the ``stop_task_log_use_case`` and
-``retry_task_log_use_case`` orchestration directly, complementing the
+These tests cover the ``stop_task_run_use_case`` and
+``retry_task_run_use_case`` orchestration directly, complementing the
 HTTP-level contract tests under ``tests/integration/test_tasks_http.py``.
 The endpoint behaviour (status codes, JSON shape, auth) is asserted at
 the HTTP layer; here we focus on the use-case outcomes the endpoint
 relies on:
 
-* ``stop_task_log_use_case`` flips ``cancel_requested``, leaves the row
+* ``stop_task_run_use_case`` flips ``cancel_requested``, leaves the row
   status alone for ``RUNNING`` / flips to ``CANCELLED`` for ``PENDING``,
   records a user-facing message, and never mutates the target session.
-* ``retry_task_log_use_case`` rejects duplicates with the conflicting
+* ``retry_task_run_use_case`` rejects duplicates with the conflicting
   task's id, and resets a failed analysis session back to ``SEALED``
   before dispatching a fresh analyze command.
-* ``stop_task_log_use_case`` surfaces broker errors as ``5001`` and does
+* ``stop_task_run_use_case`` surfaces broker errors as ``5001`` and does
   **not** mutate the row when the revoke call raises.
 
 All paths use the port-level fakes shipped in
@@ -33,15 +33,15 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.tasks import retry_task_log_use_case, stop_task_log_use_case
+from src.orchestration.tasks import retry_task_run_use_case, stop_task_run_use_case
 from tests.fakes.bootstrap_fakes import FakeTaskControl, FakeTaskDispatcher
 from tests.support.bootstrap import bootstrap_for_tests
 
 # ---------------------------------------------------------------------------
-# stop_task_log_use_case
+# stop_task_run_use_case
 # ---------------------------------------------------------------------------
 
 
@@ -68,7 +68,7 @@ def test_stop_running_analysis_marks_cancel_requested_without_resetting_session(
     )
     pg_db.add(session)
     pg_db.flush()
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session.id,
         queue_task_id="task-1",
@@ -79,11 +79,11 @@ def test_stop_running_analysis_marks_cancel_requested_without_resetting_session(
 
     container = bootstrap_for_tests()
 
-    resp = stop_task_log_use_case(db=pg_db, task_log_id=log.id, locale="zh-CN", container=container)
+    resp = stop_task_run_use_case(db=pg_db, task_run_id=log.id, locale="zh-CN", container=container)
 
     assert resp.error_code == 0
     assert resp.payload is not None
-    assert resp.payload["task_log_id"] == log.id
+    assert resp.payload["task_run_id"] == log.id
     assert resp.payload["status"] == TaskStatus.RUNNING.value
     assert resp.payload["cancel_requested"] is True
 
@@ -96,8 +96,8 @@ def test_stop_running_analysis_marks_cancel_requested_without_resetting_session(
     assert session.analysis_status == SessionAnalysisStatus.ANALYZING
 
 
-def test_stop_task_log_returns_4004_when_not_active(pg_db: Session) -> None:
-    log = TaskLog(
+def test_stop_task_run_returns_4004_when_not_active(pg_db: Session) -> None:
+    log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         status=TaskStatus.SUCCESS,
@@ -107,17 +107,17 @@ def test_stop_task_log_returns_4004_when_not_active(pg_db: Session) -> None:
 
     container = bootstrap_for_tests()
 
-    resp = stop_task_log_use_case(db=pg_db, task_log_id=log.id, locale="zh-CN", container=container)
+    resp = stop_task_run_use_case(db=pg_db, task_run_id=log.id, locale="zh-CN", container=container)
 
     assert resp.error_code == 4004
     assert resp.payload is None
 
 
-def test_stop_task_log_returns_5001_on_revoke_error(pg_db: Session) -> None:
+def test_stop_task_run_returns_5001_on_revoke_error(pg_db: Session) -> None:
     """When the broker revoke raises, the use case surfaces 5001 without
     touching the row."""
 
-    log = TaskLog(
+    log = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=1,
         queue_task_id="bad-task",
@@ -135,7 +135,7 @@ def test_stop_task_log_returns_5001_on_revoke_error(pg_db: Session) -> None:
 
     container = bootstrap_for_tests(task_control=_ExplodingTaskControl())  # type: ignore[arg-type]
 
-    resp = stop_task_log_use_case(db=pg_db, task_log_id=log.id, locale="zh-CN", container=container)
+    resp = stop_task_run_use_case(db=pg_db, task_run_id=log.id, locale="zh-CN", container=container)
 
     assert resp.error_code == 5001
     assert "broker unreachable" in resp.error_message
@@ -147,11 +147,11 @@ def test_stop_task_log_returns_5001_on_revoke_error(pg_db: Session) -> None:
 
 
 # ---------------------------------------------------------------------------
-# retry_task_log_use_case
+# retry_task_run_use_case
 # ---------------------------------------------------------------------------
 
 
-def test_retry_task_log_rejects_duplicate_running(pg_db: Session) -> None:
+def test_retry_task_run_rejects_duplicate_running(pg_db: Session) -> None:
     source = VideoSource(
         source_name="门口",
         camera_name="cam2",
@@ -165,13 +165,13 @@ def test_retry_task_log_rejects_duplicate_running(pg_db: Session) -> None:
     pg_db.flush()
     dedupe_key = f"session_build|{source.id}|hot"
 
-    failed = TaskLog(
+    failed = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source.id,
         status=TaskStatus.FAILED,
         detail_json={"scan_mode": "hot", "dedupe_key": dedupe_key},
     )
-    running = TaskLog(
+    running = TaskRun(
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source.id,
         status=TaskStatus.RUNNING,
@@ -183,8 +183,8 @@ def test_retry_task_log_rejects_duplicate_running(pg_db: Session) -> None:
 
     container = bootstrap_for_tests()
 
-    resp = retry_task_log_use_case(
-        db=pg_db, task_log_id=failed.id, locale="zh-CN", container=container
+    resp = retry_task_run_use_case(
+        db=pg_db, task_run_id=failed.id, locale="zh-CN", container=container
     )
 
     assert resp.error_code == 4004
@@ -216,7 +216,7 @@ def test_retry_analysis_task_resets_failed_session_to_sealed(pg_db: Session) -> 
     pg_db.add(session)
     pg_db.flush()
 
-    failed = TaskLog(
+    failed = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session.id,
         status=TaskStatus.FAILED,
@@ -229,8 +229,8 @@ def test_retry_analysis_task_resets_failed_session_to_sealed(pg_db: Session) -> 
     fake_dispatcher.set_next_return("analysis-task-1")
     container = bootstrap_for_tests(dispatcher=fake_dispatcher)
 
-    resp = retry_task_log_use_case(
-        db=pg_db, task_log_id=failed.id, locale="zh-CN", container=container
+    resp = retry_task_run_use_case(
+        db=pg_db, task_run_id=failed.id, locale="zh-CN", container=container
     )
 
     assert resp.error_code == 0

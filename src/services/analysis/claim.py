@@ -17,7 +17,7 @@ from src.core.pipeline_constants import (
     TaskType,
 )
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.services.analysis.contracts import (
@@ -25,8 +25,8 @@ from src.services.analysis.contracts import (
     POSTGRES_RETRYABLE_SQLSTATES,
 )
 from src.services.analysis.execute import ClaimGuards
-from src.services.dispatch import bind_or_create_running_task_log
-from src.services.pipeline_state import finalize_task_log_cas, transition_session
+from src.services.dispatch import bind_or_create_running_task_run
+from src.services.pipeline_state import finalize_task_run_cas, transition_session
 
 # --- claim.py ---
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class ClaimContext:
     Carries the fencing guards used by every subsequent write
     (checkpoint / event_record / session update).
 
-    ``lease_owner`` mirrors :attr:`TaskLog.lease_owner` and is typed as
+    ``lease_owner`` mirrors :attr:`TaskRun.lease_owner` and is typed as
     ``str | None`` for the same reason: a manually-bound pending row
     (e.g. from the heartbeat without a Celery queue_task_id) can have
     ``lease_owner=None``. In production the analyzer task always
@@ -49,13 +49,13 @@ class ClaimContext:
 
     session: VideoSession
     source: VideoSource
-    task_log: TaskLog
+    task_run: TaskRun
     analysis_run_id: str
     lease_owner: str | None
 
     def to_guards(self) -> ClaimGuards:
         return ClaimGuards(
-            task_log_id=self.task_log.id,
+            task_run_id=self.task_run.id,
             analysis_run_id=self.analysis_run_id,
             lease_owner=self.lease_owner,
         )
@@ -166,24 +166,24 @@ def claim_session_for_analysis(
     queue_task_id: str | None,
     analysis_run_id: str,
 ) -> tuple[ClaimContext | None, SkipOutcome | None]:
-    """Bind a TaskLog, take the lease, transition the session to ANALYZING.
+    """Bind a TaskRun, take the lease, transition the session to ANALYZING.
 
     Returns either a :class:`ClaimContext` (success) or a
-    :class:`SkipOutcome` (the slim task should finalize the TaskLog
+    :class:`SkipOutcome` (the slim task should finalize the TaskRun
     as SKIPPED and return). A ``None`` tuple with ``None`` outcome
-    means the queue message itself is stale (terminal TaskLog row
+    means the queue message itself is stale (terminal TaskRun row
     already exists for this queue_task_id).
     """
-    task_log = bind_or_create_running_task_log(
+    task_run = bind_or_create_running_task_run(
         db,
         queue_task_id=queue_task_id or None,
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session_id,
         detail_json={"priority": priority},
     )
-    if task_log is None:
+    if task_run is None:
         logger.warning(
-            "Stale analysis message %s for session %s; task log already finalized, skipping",
+            "Stale analysis message %s for session %s; task run already finalized, skipping",
             queue_task_id,
             session_id,
         )
@@ -206,7 +206,7 @@ def claim_session_for_analysis(
         raise ValueError(f"Video source {session.source_id} not found")
 
     return _build_claim_context(
-        db, session=session, source=source, task_log=task_log, analysis_run_id=analysis_run_id
+        db, session=session, source=source, task_run=task_run, analysis_run_id=analysis_run_id
     )
 
 
@@ -216,27 +216,27 @@ def _build_claim_context(
     *,
     session: VideoSession,
     source: VideoSource,
-    task_log: TaskLog,
+    task_run: TaskRun,
     analysis_run_id: str,
 ) -> tuple[ClaimContext, None]:
     """Stamp ``analysis_run_id`` into ``detail_json`` and capture the guards.
 
-    The TaskLog row itself is the ownership fact every later write is
+    The TaskRun row itself is the ownership fact every later write is
     gated on (``status = RUNNING`` + ``lease_owner``); the run id is
     mirrored into ``detail_json`` purely for post-mortem traceability.
     The mutation is committed immediately so a crash after this point
     still leaves the row attributable to this run.
     """
-    detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
+    detail = task_run.detail_json if isinstance(task_run.detail_json, dict) else {}
     detail["analysis_run_id"] = analysis_run_id
-    task_log.detail_json = detail
-    flag_modified(task_log, "detail_json")
+    task_run.detail_json = detail
+    flag_modified(task_run, "detail_json")
     db.commit()
-    lease_owner = task_log.lease_owner
+    lease_owner = task_run.lease_owner
     return ClaimContext(
         session=session,
         source=source,
-        task_log=task_log,
+        task_run=task_run,
         analysis_run_id=analysis_run_id,
         lease_owner=lease_owner,
     ), None
@@ -246,14 +246,14 @@ def _build_claim_context(
 def finalize_skip(
     db: Session,
     *,
-    task_log: TaskLog,
+    task_run: TaskRun,
     session_id: int,
     outcome: SkipOutcome,
     priority: str,
 ) -> dict[str, Any]:
-    """Mark the TaskLog as SKIPPED and return the slim task's response dict.
+    """Mark the TaskRun as SKIPPED and return the slim task's response dict.
 
-    Finalize is one CAS — no transition_task_log + finalize_task_log
+    Finalize is one CAS — no transition_task_run + finalize_task_run
     pair anymore. ``RUNNING -> SKIPPED`` is gated on this worker's own
     ``lease_owner``; a lost CAS writes nothing and just yields the skip
     response.
@@ -267,16 +267,16 @@ def finalize_skip(
     if outcome.current_status is not None:
         detail["current_status"] = outcome.current_status
 
-    finalize_task_log_cas(
+    finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SKIPPED,
         reason="analysis_skipped",
         source="skip_analysis_task",
         message=outcome.detail_message,
         detail_json=detail,
-        lease_owner=task_log.lease_owner,
+        lease_owner=task_run.lease_owner,
     )
     db.commit()
     return {"events_created": 0, "skipped": True, "reason": outcome.reason}

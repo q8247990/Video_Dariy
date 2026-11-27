@@ -19,17 +19,17 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration.tasks import (
-    RetryTaskLogResult,
-    StopTaskLogResult,
-    retry_task_log_use_case,
-    stop_task_log_use_case,
+    RetryTaskRunResult,
+    StopTaskRunResult,
+    retry_task_run_use_case,
+    stop_task_run_use_case,
 )
 from src.schemas.response import BaseResponse, PaginatedResponse
-from src.schemas.task_log import TaskLogResponse
+from src.schemas.task_run import TaskRunResponse
 from src.services.dispatch import is_singleton_task_running
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 from src.services.pipeline_state import transition_session
@@ -38,8 +38,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("/logs", response_model=PaginatedResponse[TaskLogResponse])
-def get_task_logs(
+@router.get("/runs", response_model=PaginatedResponse[TaskRunResponse])
+def get_task_runs(
     db: DB,
     current_user: CurrentUser,
     page: int = Query(default=1, ge=1),
@@ -47,21 +47,21 @@ def get_task_logs(
     task_type: str | None = None,
     status: str | None = None,
 ) -> Any:
-    query = db.query(TaskLog)
+    query = db.query(TaskRun)
     if task_type:
-        query = query.filter(TaskLog.task_type == task_type)
+        query = query.filter(TaskRun.task_type == task_type)
     if status:
-        query = query.filter(TaskLog.status == status)
+        query = query.filter(TaskRun.status == status)
 
-    query = query.order_by(TaskLog.created_at.desc())
-    return paginate(query, page=page, page_size=page_size, schema=TaskLogResponse)
+    query = query.order_by(TaskRun.created_at.desc())
+    return paginate(query, page=page, page_size=page_size, schema=TaskRunResponse)
 
 
-@router.delete("/logs/{id}", response_model=BaseResponse[dict])
-def delete_task_log(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    row = db.query(TaskLog).filter(TaskLog.id == id).first()
+@router.delete("/runs/{id}", response_model=BaseResponse[dict])
+def delete_task_run(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
+    row = db.query(TaskRun).filter(TaskRun.id == id).first()
     if not row:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("task.log_not_found", locale))
+        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("task.run_not_found", locale))
 
     if row.status in {TaskStatus.PENDING, TaskStatus.RUNNING}:
         return BaseResponse(
@@ -73,17 +73,17 @@ def delete_task_log(db: DB, current_user: CurrentUser, locale: Locale, id: int) 
     return BaseResponse(data={})
 
 
-@router.post("/logs/{id}/stop", response_model=BaseResponse[dict])
-def stop_task_log(
+@router.post("/runs/{id}/stop", response_model=BaseResponse[dict])
+def stop_task_run(
     db: DB,
     current_user: CurrentUser,
     locale: Locale,
     container: ContainerDep,
     id: int,
 ) -> Any:
-    result: StopTaskLogResult = stop_task_log_use_case(
+    result: StopTaskRunResult = stop_task_run_use_case(
         db=db,
-        task_log_id=id,
+        task_run_id=id,
         locale=locale,
         container=container,
     )
@@ -93,8 +93,8 @@ def stop_task_log(
     return BaseResponse(data=result.payload)
 
 
-@router.post("/logs/{id}/retry", response_model=BaseResponse[dict])
-def retry_task_log(
+@router.post("/runs/{id}/retry", response_model=BaseResponse[dict])
+def retry_task_run(
     db: DB,
     current_user: CurrentUser,
     locale: Locale,
@@ -102,9 +102,9 @@ def retry_task_log(
     id: int,
 ) -> Any:
     with pending_deliveries() as deliveries:
-        result: RetryTaskLogResult = retry_task_log_use_case(
+        result: RetryTaskRunResult = retry_task_run_use_case(
             db=db,
-            task_log_id=id,
+            task_run_id=id,
             locale=locale,
             container=container,
         )

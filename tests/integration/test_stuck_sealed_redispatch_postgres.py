@@ -3,12 +3,12 @@
 Regression coverage for the split-commit failure where a build's seal
 transition committed but the analyzer dispatch never landed (worker
 death between the two commits, or a swallowed dispatch error). Such a
-session sits in ``SEALED`` with no ``session_analysis`` TaskLog and no
+session sits in ``SEALED`` with no ``session_analysis`` TaskRun and no
 mechanism would ever re-dispatch it.
 
 The fix rides the existing hot build (heartbeat-driven, every ~60s per
 source): the build re-dispatches ``SEALED`` sessions that carry no
-``session_analysis`` TaskLog at all, inside the same transaction that
+``session_analysis`` TaskRun at all, inside the same transaction that
 commits the build itself (seal + handoff are now atomic).
 
 These tests run the real :func:`run_hot_build` orchestration with the
@@ -28,10 +28,10 @@ from sqlalchemy.orm import Session, sessionmaker
 import src.models  # noqa: F401 — registers every model on Base.metadata
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from src.services.session_build.persistence import find_stuck_sealed_sessions
 from src.tasks.session_build import run_full_build, run_hot_build
 
@@ -52,7 +52,7 @@ def _reset_emitted_event_ids() -> None:
 def _truncate_session_build_tables(postgres_migrated_engine: Engine) -> None:
     with postgres_migrated_engine.begin() as conn:
         conn.execute(sql_text("TRUNCATE TABLE task_delivery RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session_file_rel RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
@@ -102,9 +102,9 @@ def _seed_session(
     return int(session.id)
 
 
-def _seed_analysis_task_log(db: Session, session_id: int, status: str) -> None:
+def _seed_analysis_task_run(db: Session, session_id: int, status: str) -> None:
     db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session_id,
             dedupe_key=f"session_analysis|{session_id}",
@@ -115,33 +115,33 @@ def _seed_analysis_task_log(db: Session, session_id: int, status: str) -> None:
     db.commit()
 
 
-def _analysis_task_logs(db: Session, session_id: int) -> list[TaskLog]:
+def _analysis_task_runs(db: Session, session_id: int) -> list[TaskRun]:
     return (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-            TaskLog.task_target_id == session_id,
+            TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+            TaskRun.task_target_id == session_id,
         )
         .all()
     )
 
 
-def _build_task_log(db: Session, source_id: int) -> TaskLog:
+def _build_task_run(db: Session, source_id: int) -> TaskRun:
     return (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.task_type == TaskType.SESSION_BUILD,
-            TaskLog.task_target_id == source_id,
+            TaskRun.task_type == TaskType.SESSION_BUILD,
+            TaskRun.task_target_id == source_id,
         )
         .one()
     )
 
 
 def _analysis_outboxes(db: Session, session_id: int) -> list[TaskDelivery]:
-    task_log_ids = [log.id for log in _analysis_task_logs(db, session_id)]
+    task_run_ids = [log.id for log in _analysis_task_runs(db, session_id)]
     return (
-        db.query(TaskDelivery).filter(TaskDelivery.task_log_id.in_(task_log_ids)).all()
-        if task_log_ids
+        db.query(TaskDelivery).filter(TaskDelivery.task_run_id.in_(task_run_ids)).all()
+        if task_run_ids
         else []
     )
 
@@ -167,7 +167,7 @@ def _record(start_time: datetime, suffix: str) -> dict[str, Any]:
 def test_pg_hot_build_redispatches_stuck_sealed_session(
     postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A SEALED session with no analysis TaskLog is re-dispatched by the next hot build."""
+    """A SEALED session with no analysis TaskRun is re-dispatched by the next hot build."""
     monkeypatch.setattr(
         "src.adapters.xiaomi_parser.XiaomiDirectoryParser.scan_directory",
         lambda self, min_time, max_time, cancel_check: [],
@@ -181,7 +181,7 @@ def test_pg_hot_build_redispatches_stuck_sealed_session(
         result = run_hot_build(db, source_id=source_id, queue_task_id="")
 
         assert result["analysis_redispatched"] == 1
-        logs = _analysis_task_logs(db, stuck_id)
+        logs = _analysis_task_runs(db, stuck_id)
         assert len(logs) == 1
         assert logs[0].status == TaskStatus.PENDING
         outboxes = _analysis_outboxes(db, stuck_id)
@@ -189,10 +189,10 @@ def test_pg_hot_build_redispatches_stuck_sealed_session(
         assert outboxes[0].queue == "analysis_hot"
 
         build_log = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == source_id,
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == source_id,
             )
             .one()
         )
@@ -234,19 +234,19 @@ def test_pg_hot_build_skips_sealed_session_with_active_analysis_task(
         source_id = _seed_source(db)
         base = datetime(2026, 3, 15, 9, 0, 0, tzinfo=timezone.utc)
         queued_id = _seed_session(db, source_id, start_time=base, status="sealed")
-        _seed_analysis_task_log(db, queued_id, TaskStatus.PENDING)
+        _seed_analysis_task_run(db, queued_id, TaskStatus.PENDING)
 
         result = run_hot_build(db, source_id=source_id, queue_task_id="")
 
         assert result["analysis_redispatched"] == 0
-        assert len(_analysis_task_logs(db, queued_id)) == 1
+        assert len(_analysis_task_runs(db, queued_id)) == 1
         assert len(_analysis_outboxes(db, queued_id)) == 0
 
 
 def test_pg_hot_build_skips_recovery_exhausted_session(
     postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A SEALED session with a terminal TaskLog (recovery budget exhausted) is not auto-retried."""
+    """A SEALED session with a terminal TaskRun (recovery budget exhausted) is not auto-retried."""
     monkeypatch.setattr(
         "src.adapters.xiaomi_parser.XiaomiDirectoryParser.scan_directory",
         lambda self, min_time, max_time, cancel_check: [],
@@ -256,12 +256,12 @@ def test_pg_hot_build_skips_recovery_exhausted_session(
         source_id = _seed_source(db)
         base = datetime(2026, 3, 15, 9, 0, 0, tzinfo=timezone.utc)
         exhausted_id = _seed_session(db, source_id, start_time=base, status="sealed")
-        _seed_analysis_task_log(db, exhausted_id, TaskStatus.TIMEOUT)
+        _seed_analysis_task_run(db, exhausted_id, TaskStatus.TIMEOUT)
 
         result = run_hot_build(db, source_id=source_id, queue_task_id="")
 
         assert result["analysis_redispatched"] == 0
-        assert len(_analysis_task_logs(db, exhausted_id)) == 1
+        assert len(_analysis_task_runs(db, exhausted_id)) == 1
 
 
 def test_pg_hot_build_seals_new_and_redispatches_stuck_without_duplicates(
@@ -296,15 +296,15 @@ def test_pg_hot_build_seals_new_and_redispatches_stuck_without_duplicates(
         assert result["analysis_dispatched"] == 2
 
         for session_id in [*fresh_ids, stuck_id]:
-            logs = _analysis_task_logs(db, session_id)
+            logs = _analysis_task_runs(db, session_id)
             assert len(logs) == 1, f"session {session_id} dispatched {len(logs)} times"
             assert len(_analysis_outboxes(db, session_id)) == 1
 
         build_log = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == source_id,
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == source_id,
             )
             .one()
         )
@@ -312,11 +312,11 @@ def test_pg_hot_build_seals_new_and_redispatches_stuck_without_duplicates(
 
 
 # ---------------------------------------------------------------------------
-# Skipped builds finalize their TaskLog (paused / no_directories)
+# Skipped builds finalize their TaskRun (paused / no_directories)
 # ---------------------------------------------------------------------------
 
 
-def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
+def test_pg_hot_build_paused_source_finalizes_task_run_skipped(
     postgres_migrated_engine: Engine,
 ) -> None:
     """A paused source frees the ``source_scan`` dedupe slot the same tick.
@@ -324,7 +324,7 @@ def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
     Without the skipped-path finalize the row would hold the slot until the
     FULL/HOT timeout window (hours to days). The skipped envelope shape is
     unchanged (``{"skipped", "reason"}``); the
-    build TaskLog must land SKIPPED with stamps, releasing the slot so the
+    build TaskRun must land SKIPPED with stamps, releasing the slot so the
     next heartbeat claim creates a fresh row immediately.
     """
     factory = _session_factory(postgres_migrated_engine)
@@ -346,7 +346,7 @@ def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
         result = run_hot_build(db, source_id=source_id, queue_task_id="")
 
         assert result == {"skipped": True, "reason": "paused"}
-        build_log = _build_task_log(db, source_id)
+        build_log = _build_task_run(db, source_id)
         assert build_log.status == TaskStatus.SKIPPED
         assert build_log.finished_at is not None
         assert "paused" in (build_log.message or "")
@@ -354,7 +354,7 @@ def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
         assert build_log.detail_json["reason"] == "paused"
         assert build_log.detail_json["scan_mode"] == "hot"
 
-        fresh, created = create_pending_task_log(
+        fresh, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=source_id,
@@ -365,7 +365,7 @@ def test_pg_hot_build_paused_source_finalizes_task_log_skipped(
         db.commit()
 
 
-def test_pg_full_build_empty_directory_finalizes_task_log_skipped(
+def test_pg_full_build_empty_directory_finalizes_task_run_skipped(
     postgres_migrated_engine: Engine,
     tmp_path,
 ) -> None:
@@ -390,13 +390,13 @@ def test_pg_full_build_empty_directory_finalizes_task_log_skipped(
         result = run_full_build(db, source_id=source_id, queue_task_id="")
 
         assert result == {"skipped": True, "reason": "no_directories"}
-        build_log = _build_task_log(db, source_id)
+        build_log = _build_task_run(db, source_id)
         assert build_log.status == TaskStatus.SKIPPED
         assert build_log.finished_at is not None
         assert build_log.detail_json["reason"] == "no_directories"
         assert build_log.detail_json["scan_mode"] == "full"
 
-        fresh, created = create_pending_task_log(
+        fresh, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=source_id,
@@ -413,7 +413,7 @@ def test_pg_full_build_empty_directory_finalizes_task_log_skipped(
 
 
 def test_pg_find_stuck_sealed_sessions_predicate(postgres_migrated_engine: Engine) -> None:
-    """Only SEALED sessions without any session_analysis TaskLog are reported stuck."""
+    """Only SEALED sessions without any session_analysis TaskRun are reported stuck."""
     factory = _session_factory(postgres_migrated_engine)
     with factory() as db:
         source_id = _seed_source(db)
@@ -422,11 +422,11 @@ def test_pg_find_stuck_sealed_sessions_predicate(postgres_migrated_engine: Engin
 
         stuck = _seed_session(db, source_id, start_time=base, status="sealed")
         queued = _seed_session(db, source_id, start_time=base + timedelta(hours=1), status="sealed")
-        _seed_analysis_task_log(db, queued, TaskStatus.PENDING)
+        _seed_analysis_task_run(db, queued, TaskStatus.PENDING)
         exhausted = _seed_session(
             db, source_id, start_time=base + timedelta(hours=2), status="sealed"
         )
-        _seed_analysis_task_log(db, exhausted, TaskStatus.TIMEOUT)
+        _seed_analysis_task_run(db, exhausted, TaskStatus.TIMEOUT)
         open_id = _seed_session(db, source_id, start_time=base + timedelta(hours=3), status="open")
         analyzing_id = _seed_session(
             db, source_id, start_time=base + timedelta(hours=4), status="analyzing"

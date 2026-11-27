@@ -12,8 +12,8 @@ cannot:
 - The partial unique index predicate references the three active
   statuses (``claimed`` / ``queued`` / ``running``).
 - The ``CHECK`` constraint on ``status`` rejects unknown values.
-- The foreign key to ``task_log`` is nullable and ``ON DELETE SET
-  NULL`` (deleting a ``task_log`` nulls the attempt's correlation id
+- The foreign key to ``task_run`` is nullable and ``ON DELETE SET
+  NULL`` (deleting a ``task_run`` nulls the attempt's correlation id
   rather than cascading or blocking).
 - After a terminal status, the next ``claim`` inserts a fresh row with
   ``attempt_no = previous + 1``.
@@ -32,7 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 
 pytestmark = pytest.mark.postgres
@@ -45,28 +45,28 @@ pytestmark = pytest.mark.postgres
 
 @pytest.fixture(autouse=True)
 def _truncate_attempt_tables(postgres_migrated_engine: Engine) -> None:
-    """Truncate ``daily_summary_generation_attempt`` and ``task_log`` before each test.
+    """Truncate ``daily_summary_generation_attempt`` and ``task_run`` before each test.
 
     ``postgres_migrated_engine`` is session-scoped so all PG tests in
     this run share one schema; rows left by an earlier test would
     poison the assertions of later tests. The FK is ``ON DELETE SET
-    NULL`` for ``daily_summary_generation_attempt.task_log_id`` so
-    ``task_log`` can be truncated safely after the attempt rows.
+    NULL`` for ``daily_summary_generation_attempt.task_run_id`` so
+    ``task_run`` can be truncated safely after the attempt rows.
     """
     with postgres_migrated_engine.begin() as conn:
         conn.execute(
             sql_text("TRUNCATE TABLE daily_summary_generation_attempt RESTART IDENTITY CASCADE")
         )
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
 
 
-def _new_task_log(db: Session) -> TaskLog:
-    """Insert a ``TaskLog`` and commit so it has a server-assigned ``id``."""
-    task_log = TaskLog(task_type="summary_attempt.pg", status="pending")
-    db.add(task_log)
+def _new_task_run(db: Session) -> TaskRun:
+    """Insert a ``TaskRun`` and commit so it has a server-assigned ``id``."""
+    task_run = TaskRun(task_type="summary_attempt.pg", status="pending")
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _commit(db: Session) -> None:
@@ -99,7 +99,7 @@ def test_concurrent_claim_same_date_only_one_active(
             summary_date=target_date,
             attempt_no=1,
             triggered_by="schedule",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session_a)
 
@@ -107,7 +107,7 @@ def test_concurrent_claim_same_date_only_one_active(
             summary_date=target_date,
             attempt_no=2,
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session_b)
 
@@ -189,35 +189,35 @@ def test_check_constraint_rejects_unknown_status(
         session.close()
 
 
-def test_fk_to_task_log_nullable_and_set_null_on_delete(
+def test_fk_to_task_run_nullable_and_set_null_on_delete(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """The FK to ``task_log`` is nullable, and ``ON DELETE SET NULL``
-    means deleting the parent ``task_log`` nulls the attempt's
-    ``task_log_id`` rather than cascading the attempt row away."""
+    """The FK to ``task_run`` is nullable, and ``ON DELETE SET NULL``
+    means deleting the parent ``task_run`` nulls the attempt's
+    ``task_run_id`` rather than cascading the attempt row away."""
     session = Session(postgres_migrated_engine)
     try:
-        task_log = _new_task_log(session)
+        task_run = _new_task_run(session)
         repo = DailySummaryAttemptRepository(session)
         outcome = repo.claim(
             summary_date=date(2026, 9, 1),
             attempt_no=1,
             triggered_by="schedule",
-            task_log_id=task_log.id,
+            task_run_id=task_run.id,
         )
         _commit(session)
         attempt_id = outcome.attempt.id
-        task_log_id = task_log.id
+        task_run_id = task_run.id
     finally:
         session.close()
 
-    # Now delete the task_log; the attempt must survive with
-    # task_log_id NULL.
+    # Now delete the task_run; the attempt must survive with
+    # task_run_id NULL.
     session = Session(postgres_migrated_engine)
     try:
         session.execute(
-            sql_text("DELETE FROM task_log WHERE id = :id"),
-            {"id": task_log_id},
+            sql_text("DELETE FROM task_run WHERE id = :id"),
+            {"id": task_run_id},
         )
         session.commit()
     finally:
@@ -230,14 +230,14 @@ def test_fk_to_task_log_nullable_and_set_null_on_delete(
             .filter(DailySummaryGenerationAttempt.id == attempt_id)
             .one()
         )
-        assert attempt.task_log_id is None
+        assert attempt.task_run_id is None
     finally:
         verify.close()
 
 
-def test_fk_to_task_log_allows_null(postgres_migrated_engine: Engine) -> None:
-    """An attempt row with ``task_log_id=None`` is accepted: the FK
-    is nullable, so ad-hoc runs without a TaskLog are valid."""
+def test_fk_to_task_run_allows_null(postgres_migrated_engine: Engine) -> None:
+    """An attempt row with ``task_run_id=None`` is accepted: the FK
+    is nullable, so ad-hoc runs without a TaskRun are valid."""
     session = Session(postgres_migrated_engine)
     try:
         repo = DailySummaryAttemptRepository(session)
@@ -245,12 +245,12 @@ def test_fk_to_task_log_allows_null(postgres_migrated_engine: Engine) -> None:
             summary_date=date(2026, 9, 1),
             attempt_no=1,
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         session.commit()
 
         assert outcome.created is True
-        assert outcome.attempt.task_log_id is None
+        assert outcome.attempt.task_run_id is None
     finally:
         session.close()
 
@@ -276,7 +276,7 @@ def test_retry_after_succeeded_creates_attempt_no_2(
             summary_date=target_date,
             attempt_no=1,
             triggered_by="schedule",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session)
 
@@ -289,7 +289,7 @@ def test_retry_after_succeeded_creates_attempt_no_2(
             summary_date=target_date,
             attempt_no=2,
             triggered_by="retry",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session)
 
@@ -323,7 +323,7 @@ def test_audit_query_returns_attempts_in_ordered_sequence(
             summary_date=target_date,
             attempt_no=1,
             triggered_by="schedule",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session)
         repo.mark_running(first.attempt.id)
@@ -335,7 +335,7 @@ def test_audit_query_returns_attempts_in_ordered_sequence(
             summary_date=target_date,
             attempt_no=2,
             triggered_by="retry",
-            task_log_id=None,
+            task_run_id=None,
         )
         _commit(session)
         cancelled = repo.mark_cancelled(second.attempt.id, last_error="user")

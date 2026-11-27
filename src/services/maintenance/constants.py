@@ -29,7 +29,7 @@ Behavioural notes:
   Stays above ``ANALYSIS_LEASE_SECONDS`` (300).
 * ``ANALYSIS_RECOVERY_MAX_ATTEMPTS`` — sourced from
   :data:`src.core.config.settings` so operators can tune it via env.
-* ``CLEANUP_DAYS = 7`` — the TaskLog retention window. The
+* ``CLEANUP_DAYS = 7`` — the TaskRun retention window. The
   ``pipeline_transition_log`` and ``daily_summary_attempt`` audit
   rows outlive this window because their FKs are
   ``ON DELETE SET NULL`` rather than ``CASCADE`` / ``RESTRICT``.
@@ -48,7 +48,7 @@ ANALYSIS_RETRY_GRACE_SECONDS: int = 60
 
 
 def cleanup_threshold(now: datetime) -> datetime:
-    """Return the wall-clock instant older than which terminal TaskLogs are deleted.
+    """Return the wall-clock instant older than which terminal TaskRuns are deleted.
 
     Helper exposed as a function (rather than a constant) so tests can
     pin ``now`` deterministically.

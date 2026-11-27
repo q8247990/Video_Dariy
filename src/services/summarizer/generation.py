@@ -379,7 +379,7 @@ def generate_serial_summary_payload(
     Returns ``(overall_summary, subject_sections, attention_items,
     prompt_chars_total, parse_retried)``. ``prompt_chars_total``
     accumulates the per-subject + rollup user-prompt lengths so the
-    caller can write them to the ``task_log`` detail.
+    caller can write them to the ``task_run`` detail.
 
     An empty day never reaches the model: the honest data-missing fallback
     is returned with zero LLM calls (and therefore no ``LLMUsageLog`` row).

@@ -8,7 +8,7 @@ verbatim. The application-level DTO
 shape used by use cases and tests; this module is the SQLAlchemy
 mapping that the repository and the Alembic migration consume.
 
-Why a dedicated persistence model lives next to ``TaskLog`` rather than
+Why a dedicated persistence model lives next to ``TaskRun`` rather than
 in the application layer:
 
 - the Alembic migration must use ``JSONB`` / partial indexes / ``FOR
@@ -35,8 +35,8 @@ Column            Type                  Notes
 ================  ====================  ===================================
 ``id``            BIGSERIAL PK          surrogate; opaque to callers
 ``event_id``      UUID                  global UNIQUE; broker ``task_id``
-``task_log_id``   BIGINT FK → task_log  NULLABLE; UNIQUE (PostgreSQL allows multiple NULLs)
-``dedupe_key``    TEXT NULL             mirror of ``task_log.dedupe_key``
+``task_run_id``   BIGINT FK → task_run  NULLABLE; UNIQUE (PostgreSQL allows multiple NULLs)
+``dedupe_key``    TEXT NULL             mirror of ``task_run.dedupe_key``
 ``task_name``     TEXT                  registered Celery task dotted path
 ``queue``         TEXT                  Celery queue name
 ``args_json``     JSONB                 JSON-safe list
@@ -56,8 +56,8 @@ Index / constraint plan (per ADR §2, "Index / constraint plan"):
 
 1. ``PRIMARY KEY (id)`` — surrogate.
 2. ``UNIQUE (event_id)`` — global idempotency.
-3. ``UNIQUE (task_log_id)`` — one outbox row per business run.
-4. **Partial unique** ``(task_log_id) WHERE status='pending'`` —
+3. ``UNIQUE (task_run_id)`` — one outbox row per business run.
+4. **Partial unique** ``(task_run_id) WHERE status='pending'`` —
    concurrency safety net; second concurrent ``INSERT … ON CONFLICT
    DO NOTHING`` returns no row.
 5. ``INDEX (status, next_attempt_at) WHERE status='pending'`` —
@@ -65,9 +65,9 @@ Index / constraint plan (per ADR §2, "Index / constraint plan"):
 6. ``INDEX (status) WHERE status='failed'`` — failure-scan index.
 7. ``INDEX (status, published_at) WHERE status='published'`` —
    retention cleanup hot path.
-8. ``FOREIGN KEY (task_log_id) REFERENCES task_log(id) ON DELETE
+8. ``FOREIGN KEY (task_run_id) REFERENCES task_run(id) ON DELETE
    SET NULL`` — retention may delete the terminal run without
-   blocking on the outbox row; ``task_log_id`` is NULLABLE so the
+   blocking on the outbox row; ``task_run_id`` is NULLABLE so the
    ledger survives as an orphanable audit trail.
 
 Alembic-side the partial indexes are emitted with the explicit
@@ -97,7 +97,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.models.base import Base
 
 #: Literal predicate of the partial unique index
-#: ``uq_outbox_event_pending_task_log``. Used verbatim as the
+#: ``uq_outbox_event_pending_task_run``. Used verbatim as the
 #: ``ON CONFLICT … WHERE`` arbiter in the outbox enqueue INSERT.
 #:
 #: **Must stay plain SQL with literal constants — no bind parameters.**
@@ -107,8 +107,8 @@ from src.models.base import Base
 #: transaction), which raises ``InvalidColumnReference: there is no
 #: unique or exclusion constraint matching the ON CONFLICT
 #: specification``. See ``ACTIVE_DEDUPE_INDEX_PREDICATE`` in
-#: ``src.models.task_log`` for the identical constraint.
-PENDING_INDEX_PREDICATE = "status = 'pending' AND task_log_id IS NOT NULL"
+#: ``src.models.task_run`` for the identical constraint.
+PENDING_INDEX_PREDICATE = "status = 'pending' AND task_run_id IS NOT NULL"
 
 
 class OutboxEvent(Base):
@@ -136,9 +136,9 @@ class OutboxEvent(Base):
         nullable=False,
         unique=True,
     )
-    task_log_id: Mapped[int | None] = mapped_column(
+    task_run_id: Mapped[int | None] = mapped_column(
         BigInteger,
-        ForeignKey("task_log.id", ondelete="SET NULL"),
+        ForeignKey("task_run.id", ondelete="SET NULL"),
         nullable=True,
         unique=True,
     )
@@ -186,15 +186,15 @@ class OutboxEvent(Base):
             name="ck_outbox_event_status",
         ),
         # -- Concurrency safety net (ADR §2, item 4) -----------------
-        # Partial unique on ``task_log_id`` while the row is pending.
+        # Partial unique on ``task_run_id`` while the row is pending.
         # The ``IS NOT NULL`` predicate excludes NULL links (rows
-        # whose task_log was retention-deleted) so multiple orphans
+        # whose task_run was retention-deleted) so multiple orphans
         # never collide on the index; it also keeps the predicate
         # byte-identical to the ``ON CONFLICT`` arbiter in the
         # enqueue INSERT.
         Index(
-            "uq_outbox_event_pending_task_log",
-            "task_log_id",
+            "uq_outbox_event_pending_task_run",
+            "task_run_id",
             unique=True,
             postgresql_where=text(PENDING_INDEX_PREDICATE),
         ),

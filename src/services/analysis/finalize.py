@@ -15,12 +15,12 @@ from src.core.pipeline_constants import (
 from src.models.event_record import EventRecord
 from src.models.home_profile import HomeProfile
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.schemas.home_profile import FocusPointItem, coerce_focus_points
 from src.services.analysis.execute import ClaimGuards
 from src.services.attention import attention_keys_for_db, is_attention_event
-from src.services.pipeline_state import finalize_task_log_cas, transition_session
+from src.services.pipeline_state import finalize_task_run_cas, transition_session
 from src.services.video_analysis.mapper import build_event_record_from_recognized_event
 from src.services.video_analysis.schemas import RecognitionResultDTO
 
@@ -181,7 +181,7 @@ def finalize_session_success(
     *,
     claim: ClaimGuards,
     session: VideoSession,
-    task_log: TaskLog,
+    task_run: TaskRun,
     analysis_run_id: str,
     file_count: int,
     sub_chunk_count: int,
@@ -192,7 +192,7 @@ def finalize_session_success(
     deadline_prompts: list[str] | None = None,
     replace_session_events_fn: Any = None,
 ) -> dict[str, Any]:
-    """Terminalize the TaskLog first, then fold checkpoints / events / session.
+    """Terminalize the TaskRun first, then fold checkpoints / events / session.
 
     Ordering is the fencing contract: the checkpoint reads are pure,
     then ONE CAS (``RUNNING -> SUCCESS`` gated on this worker's own
@@ -202,7 +202,7 @@ def finalize_session_success(
     Only after the row is ours do events replace and the session
     ``ANALYZING -> SUCCESS`` CAS run. Everything sits in one
     transaction: if the session CAS loses, the caller's rollback
-    discards the TaskLog stamps too, so a half-finalized run is
+    discards the TaskRun stamps too, so a half-finalized run is
     unobservable.
     """
     del deadline_prompts
@@ -212,9 +212,9 @@ def finalize_session_success(
     # stale otherwise).
     db.expire(session)
     structured_results, events_to_persist = completed_results_for_run(db, session, analysis_run_id)
-    finalized = finalize_task_log_cas(
+    finalized = finalize_task_run_cas(
         db,
-        task_log.id,
+        task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SUCCESS,
         reason="analysis_completed",
@@ -235,7 +235,7 @@ def finalize_session_success(
         lease_owner=claim.lease_owner,
     )
     if not finalized.applied:
-        return _skip_response(session.id, "task_log_fencing_conflict", priority)
+        return _skip_response(session.id, "task_run_fencing_conflict", priority)
 
     merge_session_fields(
         session, structured_results, events_to_persist, attention_keys=attention_keys_for_db(db)
@@ -250,16 +250,16 @@ def finalize_session_success(
         SessionAnalysisStatus.SUCCESS,
         reason="analysis_completed",
         source="analyze_session_task",
-        task_log=task_log,
+        task_run=task_run,
     )
     if not completed.applied:
         return _skip_response(session.id, "completion_transition_conflict", priority)
 
     session.last_analyzed_at = datetime.now(timezone.utc)
-    task_log_detail = task_log.detail_json
-    merged_detail = dict(task_log_detail) if isinstance(task_log_detail, dict) else {}
+    task_run_detail = task_run.detail_json
+    merged_detail = dict(task_run_detail) if isinstance(task_run_detail, dict) else {}
     merged_detail.update({"events_replaced_deleted": replaced_deleted_count})
-    task_log.detail_json = merged_detail
+    task_run.detail_json = merged_detail
     db.commit()
     return {
         "events_created": len(events_to_persist),
@@ -283,14 +283,14 @@ def _skip_response(session_id: int, reason: str, priority: str) -> dict[str, Any
 def cancel_session(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     session_id: int,
     priority: str,
     last_chunk_index: int | None,
     last_sub_chunk_index: int | None,
     message: str,
 ) -> dict[str, Any]:
-    """Roll an interrupted run back to SEALED and finalize the TaskLog as CANCELLED.
+    """Roll an interrupted run back to SEALED and finalize the TaskRun as CANCELLED.
 
     Gate first, then mutate: the single CAS ``RUNNING -> CANCELLED``
     claims the row. If the row is already terminal (a recovery beat us
@@ -300,12 +300,12 @@ def cancel_session(
     this gate — a user cancel must succeed for any still-RUNNING row,
     regardless of which worker holds the lease.
     """
-    task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).first()
-    if task_log is None:
-        raise RuntimeError(f"TaskLog {task_log_id} disappeared during cancel")
-    finalized = finalize_task_log_cas(
+    task_run = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
+    if task_run is None:
+        raise RuntimeError(f"TaskRun {task_run_id} disappeared during cancel")
+    finalized = finalize_task_run_cas(
         db,
-        task_log_id,
+        task_run_id,
         TaskStatus.RUNNING,
         TaskStatus.CANCELLED,
         reason="analysis_cancelled",
@@ -321,8 +321,8 @@ def cancel_session(
     )
     if not finalized.applied:
         logger.info(
-            "Cancel for task_log=%s skipped: row already terminal (session %s left to its owner)",
-            task_log_id,
+            "Cancel for task_run=%s skipped: row already terminal (session %s left to its owner)",
+            task_run_id,
             session_id,
         )
         return {
@@ -331,7 +331,7 @@ def cancel_session(
             "chunk_index": last_chunk_index,
             "sub_chunk_index": last_sub_chunk_index,
         }
-    task_log.cancel_requested = True
+    task_run.cancel_requested = True
     session = db.query(VideoSession).filter(VideoSession.id == session_id).one()
     db.refresh(session)
     if session.analysis_status == SessionAnalysisStatus.ANALYZING.value:
@@ -342,7 +342,7 @@ def cancel_session(
             SessionAnalysisStatus.SEALED,
             reason="analysis_cancelled",
             source="analyze_session_task",
-            task_log=task_log,
+            task_run=task_run,
             force=True,
         )
     db.commit()
@@ -359,7 +359,7 @@ def record_partial_failure_transition(
     db: Session,
     *,
     session: VideoSession,
-    task_log: TaskLog,
+    task_run: TaskRun,
 ) -> None:
     """Mark the session PARTIAL after at least one sub-chunk committed."""
     transition_session(
@@ -369,7 +369,7 @@ def record_partial_failure_transition(
         SessionAnalysisStatus.PARTIAL,
         reason="analysis_failed",
         source="analyze_session_task",
-        task_log=task_log,
+        task_run=task_run,
     )
 
 
@@ -378,7 +378,7 @@ def record_failed_transition(
     db: Session,
     *,
     session: VideoSession,
-    task_log: TaskLog,
+    task_run: TaskRun,
 ) -> None:
     """Mark the session FAILED when no sub-chunk committed."""
     transition_session(
@@ -388,7 +388,7 @@ def record_failed_transition(
         SessionAnalysisStatus.FAILED,
         reason="analysis_failed",
         source="analyze_session_task",
-        task_log=task_log,
+        task_run=task_run,
     )
 
 

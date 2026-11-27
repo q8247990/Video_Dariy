@@ -29,7 +29,7 @@ class AttemptRepositoryPort(Protocol):
         summary_date: date,
         attempt_no: int,
         triggered_by: str | None,
-        task_log_id: int | None,
+        task_run_id: int | None,
     ) -> ClaimedAttempt: ...
 
     def find_active_for_date(self, summary_date: date) -> AttemptRecord | None: ...

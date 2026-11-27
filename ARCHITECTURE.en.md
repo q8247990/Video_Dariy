@@ -167,7 +167,7 @@ Core entities:
 - `EventRecord`: Structured event identified by AI
 - `DailySummary`: Daily report
 - `LLMProvider`: Model service configuration and capability flags
-- `TaskLog`: Async task log and status
+- `TaskRun`: Async task run and status
 - `HomeProfile` / `HomeEntityProfile`: Family profile
 - `SystemConfig`: System-level configuration
 - `AppRuntimeState`: Runtime protection state, e.g., daily report dispatch guard
@@ -306,7 +306,7 @@ Analysis and checkpoint/resume semantics:
 
 Additional mechanisms:
 
-- Task log binding and status persistence; detail_json records sub-chunk planning and execution results
+- Task run binding and status persistence; detail_json records sub-chunk planning and execution results
 - Token quota checking and token usage recording
 - Deadlock retry and analysis status rollback
 - On failure, the raw model response summary fragments are preserved for debugging
@@ -400,9 +400,9 @@ Model descriptions:
   - A structured event recording time, action, subject, attention flag, offset, etc.
 - `DailySummary`
   - Structured daily summary result
-- `TaskLog`
+- `TaskRun`
   - Records task status, target, message, retries, and queue task ID (business run lifecycle)
-- `OutboxEvent` (transactional outbox, 1:1 with `TaskLog`)
+- `OutboxEvent` (transactional outbox, 1:1 with `TaskRun`)
   - Records the publish intent: Celery task name, queue, payload, status
     (pending/publishing/published/failed), retries and lease
   - The standalone publisher uses its `event_id` as the broker `task_id` (ADR 0011)
@@ -410,8 +410,8 @@ Model descriptions:
   - Append-only record of each daily-summary generation attempt per `summary_date`
     (including failure/timeout reasons)
 - `PipelineTransitionLog`
-  - Append-only audit of the pipeline state machine (`VideoSession` / `TaskLog`); survives
-    the 7-day `TaskLog` cleanup
+  - Append-only audit of the pipeline state machine (`VideoSession` / `TaskRun`); survives
+    the 7-day `TaskRun` cleanup
 - `SessionAnalysisCheckpoint`
   - Analysis checkpoint-resume and progress; source of the `/metrics` checkpoint progress
 - `AppRuntimeState`
@@ -524,7 +524,7 @@ Development and deployment toolchain conventions:
 - Session management → `sessions`
 - Event management → `events`
 - Daily report management → `daily-summaries`
-- Task center → `tasks/logs`
+- Task center → `tasks/runs`
 - LLM Provider → `providers`
 - Family profile → `home-profile`
 - System configuration → `system-config`
@@ -536,7 +536,7 @@ Development and deployment toolchain conventions:
 ### 9.1 Idempotency and Deduplication
 
 - Video files are deduplicated by `file_path_hash`
-- Tasks are protected from duplicate dispatch via `TaskLog + dedupe_key + singleton guard`
+- Tasks are protected from duplicate dispatch via `TaskRun + dedupe_key + singleton guard`
 - Daily reports use `summary_date` unique constraint for upsert
 
 ### 9.2 State Machine
@@ -550,12 +550,12 @@ Session analysis states (`analysis_status`) include:
 - `success`
 - `failed`
 
-`pipeline_state.py` centralizes legal `VideoSession` and `TaskLog` transitions and writes
-an append-only `PipelineTransitionLog` audit. Scan builds and task logs retain their own state sets.
+`pipeline_state.py` centralizes legal `VideoSession` and `TaskRun` transitions and writes
+an append-only `PipelineTransitionLog` audit. Scan builds and task runs retain their own state sets.
 
 The initial `analysis_status` is `open` (not `pending`; `pending` was only a stale column default,
 normalised to `open` by migration `20260928_0027`). The same migration adds DB CHECK constraints on
-`video_session.analysis_status` and `task_log.status`, so an illegal state cannot be written.
+`video_session.analysis_status` and `task_run.status`, so an illegal state cannot be written.
 
 ### 9.3 Media Lifecycle and Source Deletion (FK Policy)
 
@@ -577,7 +577,7 @@ policy and is blocked on retained event history.
 ### 9.4 Dispatch and Source-Scan Serialization + Lease Recovery
 
 - Only one active scan task of a given type is allowed per video source
-  (`TaskLog + dedupe_key + singleton guard`), preventing concurrent scans of the same
+  (`TaskRun + dedupe_key + singleton guard`), preventing concurrent scans of the same
   directory at the dispatch level.
 - Analysis tasks enter the `analysis_hot` / `analysis_full` queues by priority;
   the `vision-worker` process (supervised inside the backend container) consumes them
@@ -639,7 +639,7 @@ Common commands:
 python3 -m pytest tests/unit -q         # unit tests (DB cases use real PostgreSQL)
 python3 -m pytest -m postgres           # integration tests; also require real PostgreSQL (DATABASE_URL)
 python3 -m alembic upgrade head
-python3 -m alembic heads                # expect 20261125_0030
+python3 -m alembic heads                # expect 20261127_0031
 ruff check .
 ruff format --check src tests
 ```

@@ -31,7 +31,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.summary_attempt import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
@@ -53,12 +53,12 @@ from src.orchestration.summary_attempt.repository import (
 # ---------------------------------------------------------------------------
 
 
-def _make_task_log(db: Session) -> TaskLog:
-    """Insert a minimal ``TaskLog`` and flush so it has a server-assigned ``id``."""
-    task_log = TaskLog(task_type="summary_attempt.unit", status="pending")
-    db.add(task_log)
+def _make_task_run(db: Session) -> TaskRun:
+    """Insert a minimal ``TaskRun`` and flush so it has a server-assigned ``id``."""
+    task_run = TaskRun(task_type="summary_attempt.unit", status="pending")
+    db.add(task_run)
     db.flush()
-    return task_log
+    return task_run
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +76,7 @@ def test_claim_creates_first_attempt_no_one(pg_db: Session) -> None:
         summary_date=target_date,
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -85,7 +85,7 @@ def test_claim_creates_first_attempt_no_one(pg_db: Session) -> None:
     assert outcome.attempt.attempt_no == 1
     assert outcome.attempt.status == DailySummaryAttemptStatus.CLAIMED.value
     assert outcome.attempt.triggered_by == "schedule"
-    assert outcome.attempt.task_log_id is None
+    assert outcome.attempt.task_run_id is None
     assert outcome.attempt.claimed_at is not None
     assert outcome.attempt.finished_at is None
 
@@ -105,7 +105,7 @@ def test_claim_with_existing_active_returns_created_false(pg_db: Session) -> Non
         summary_date=target_date,
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -113,7 +113,7 @@ def test_claim_with_existing_active_returns_created_false(pg_db: Session) -> Non
         summary_date=target_date,
         attempt_no=2,
         triggered_by="manual",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -135,7 +135,7 @@ def test_claim_rejects_non_positive_attempt_no(pg_db: Session) -> None:
             summary_date=date(2026, 9, 1),
             attempt_no=0,
             triggered_by=None,
-            task_log_id=None,
+            task_run_id=None,
         )
     assert pg_db.query(DailySummaryGenerationAttempt).count() == 0
 
@@ -156,7 +156,7 @@ def test_claim_after_supersede_allows_new_attempt(pg_db: Session) -> None:
         summary_date=target_date,
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -169,7 +169,7 @@ def test_claim_after_supersede_allows_new_attempt(pg_db: Session) -> None:
         summary_date=target_date,
         attempt_no=2,
         triggered_by="manual",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -192,7 +192,7 @@ def test_claim_after_failed_allows_new_attempt(pg_db: Session) -> None:
         summary_date=target_date,
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -210,7 +210,7 @@ def test_claim_after_failed_allows_new_attempt(pg_db: Session) -> None:
         summary_date=target_date,
         attempt_no=2,
         triggered_by="retry",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -326,7 +326,7 @@ def test_mark_succeeded_sets_finished_at(pg_db: Session) -> None:
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -351,7 +351,7 @@ def test_mark_succeeded_illegal_source_returns_none(pg_db: Session) -> None:
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -373,7 +373,7 @@ def test_mark_failed_records_error_type_and_reason(pg_db: Session) -> None:
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -404,7 +404,7 @@ def test_mark_cancelled_records_cancellation(pg_db: Session) -> None:
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="manual",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -432,7 +432,7 @@ def test_mark_timed_out_distinct_from_failed(pg_db: Session) -> None:
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 
@@ -475,7 +475,7 @@ def test_next_attempt_no_returns_max_plus_one_or_one(pg_db: Session) -> None:
             summary_date=target_date,
             attempt_no=repo.next_attempt_no(target_date),
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         repo.mark_superseded(_last_attempt_id(pg_db))
         pg_db.commit()
@@ -514,7 +514,7 @@ def test_find_active_returns_only_active_statuses(pg_db: Session) -> None:
             summary_date=day,
             attempt_no=1,
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         attempt_id = _last_attempt_id(pg_db)
         _drive_to(pg_db, attempt_id, status)
@@ -525,7 +525,7 @@ def test_find_active_returns_only_active_statuses(pg_db: Session) -> None:
             summary_date=day,
             attempt_no=1,
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         attempt_id = _last_attempt_id(pg_db)
         _drive_to(pg_db, attempt_id, status)
@@ -565,7 +565,7 @@ def test_find_terminal_returns_only_terminal_statuses(pg_db: Session) -> None:
             summary_date=target_date,
             attempt_no=index,
             triggered_by="manual",
-            task_log_id=None,
+            task_run_id=None,
         )
         attempt_id = _last_attempt_id(pg_db)
         _drive_to(pg_db, attempt_id, status)
@@ -591,7 +591,7 @@ def test_running_records_events_count_and_input_token_estimate(pg_db: Session) -
         summary_date=date(2026, 9, 1),
         attempt_no=1,
         triggered_by="schedule",
-        task_log_id=None,
+        task_run_id=None,
     )
     pg_db.commit()
 

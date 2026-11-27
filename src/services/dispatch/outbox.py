@@ -1,14 +1,14 @@
 """Broker delivery for dispatch intents (replaces the outbox publisher).
 
 The dispatcher records one :class:`~src.models.task_delivery.TaskDelivery`
-row per ``TaskLog`` inside the caller's transaction and pre-assigns the
-broker ``task_id`` to ``TaskLog.queue_task_id``. After the caller commits,
+row per ``TaskRun`` inside the caller's transaction and pre-assigns the
+broker ``task_id`` to ``TaskRun.queue_task_id``. After the caller commits,
 :func:`flush_task_deliveries` sends the recorded intents; the heartbeat
 retries rows whose last attempt failed via
 :func:`retry_failed_deliveries`.
 
 Pending intents are collected as :class:`DeliveryIntent` handles (just the
-``task_log_id``), not as ORM instances: a ``TaskDelivery`` is bound to the
+``task_run_id``), not as ORM instances: a ``TaskDelivery`` is bound to the
 session that recorded it, and task handlers routinely commit and close that
 session before flushing in a fresh one. The flush re-loads each intent row
 from the session it is given, so a collected handle stays valid across the
@@ -17,7 +17,7 @@ session boundary.
 Delivery semantics stay **at-least-once**: a crash between commit and
 ``send_task`` leaves the intent row behind, and the retry sweep re-sends it
 with the same ``task_id`` so the consumer-side
-``bind_or_create_running_task_log`` idempotency seam collapses the
+``bind_or_create_running_task_run`` idempotency seam collapses the
 duplicate.
 """
 
@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from src.core.celery_app import celery_app
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.services.dispatch.payload import ensure_json_safe
 from src.services.dispatch.task_command import TaskCommand
 
@@ -62,12 +62,12 @@ class DeliveryIntent:
     recorded it. A handler that commits and closes that session before
     flushing must not touch the instance (commit expires it and ``close``
     detaches it, so attribute access raises ``DetachedInstanceError``). The
-    handle keeps only the unique ``task_log_id`` so
+    handle keeps only the unique ``task_run_id`` so
     :func:`flush_task_deliveries` can re-load the row from whichever session
     it runs in.
     """
 
-    task_log_id: int
+    task_run_id: int
 
 
 _PENDING: "ContextVar[list[DeliveryIntent] | None]" = ContextVar("pending_deliveries", default=None)
@@ -98,7 +98,7 @@ def track_delivery(delivery: TaskDelivery) -> None:
     """Register ``delivery`` with the active :func:`pending_deliveries` block."""
     active = _PENDING.get()
     if active is not None:
-        active.append(DeliveryIntent(task_log_id=int(delivery.task_log_id)))
+        active.append(DeliveryIntent(task_run_id=int(delivery.task_run_id)))
 
 
 def new_task_id() -> str:
@@ -108,23 +108,23 @@ def new_task_id() -> str:
 
 def record_delivery(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     command: TaskCommand,
     *,
     task_id: str,
 ) -> TaskDelivery:
-    """Stage the delivery of ``command`` for ``task_log`` in the caller's tx."""
+    """Stage the delivery of ``command`` for ``task_run`` in the caller's tx."""
     ensure_json_safe({"args": list(command.args), "kwargs": dict(command.kwargs or {})})
     delivery = TaskDelivery(
-        task_log_id=int(task_log.id),
+        task_run_id=int(task_run.id),
         task_name=command.task_name,
         queue=command.queue,
         args_json=list(command.args),
         kwargs_json=dict(command.kwargs or {}),
         attempt_count=0,
     )
-    task_log.queue_task_id = task_id
-    task_log.message = "Queued (delivery recorded)"
+    task_run.queue_task_id = task_id
+    task_run.message = "Queued (delivery recorded)"
     db.add(delivery)
     track_delivery(delivery)
     return delivery
@@ -145,8 +145,8 @@ def _failure_result(delivery: TaskDelivery, exc: Exception) -> bool:
     delivery.attempt_count = int(delivery.attempt_count or 0) + 1
     delivery.last_error = f"{type(exc).__name__}: {exc}"[:1024]
     logger.warning(
-        "Task delivery failed task_log_id=%s task_name=%s attempt=%s error=%s",
-        delivery.task_log_id,
+        "Task delivery failed task_run_id=%s task_name=%s attempt=%s error=%s",
+        delivery.task_run_id,
         delivery.task_name,
         delivery.attempt_count,
         delivery.last_error,
@@ -158,7 +158,7 @@ def flush_task_deliveries(db: Session, deliveries: Iterable[DeliveryIntent]) -> 
     """Send ``deliveries`` and drop the intent rows the broker accepted.
 
     Call **after** the caller committed the surrounding transaction. Each
-    intent is re-loaded from ``db`` by ``task_log_id`` (``FOR UPDATE SKIP
+    intent is re-loaded from ``db`` by ``task_run_id`` (``FOR UPDATE SKIP
     LOCKED``, matching :func:`retry_failed_deliveries`), so a handle recorded
     in an already closed session stays usable and a concurrent heartbeat
     sweep is never raced into a stale delete. An intent whose row is already
@@ -174,7 +174,7 @@ def flush_task_deliveries(db: Session, deliveries: Iterable[DeliveryIntent]) -> 
         delivery = (
             db.execute(
                 select(TaskDelivery)
-                .where(TaskDelivery.task_log_id == intent.task_log_id)
+                .where(TaskDelivery.task_run_id == intent.task_run_id)
                 .with_for_update(skip_locked=True)
             )
             .scalars()
@@ -182,8 +182,8 @@ def flush_task_deliveries(db: Session, deliveries: Iterable[DeliveryIntent]) -> 
         )
         if delivery is None:
             continue
-        task_log = db.get(TaskLog, delivery.task_log_id)
-        task_id = str(task_log.queue_task_id) if task_log is not None else None
+        task_run = db.get(TaskRun, delivery.task_run_id)
+        task_id = str(task_run.queue_task_id) if task_run is not None else None
         if task_id is None:
             task_id = new_task_id()
         try:
@@ -219,16 +219,16 @@ def retry_failed_deliveries(db: Session, *, limit: int = 100) -> int:
     for delivery in stale:
         if int(delivery.attempt_count or 0) >= MAX_DELIVERY_ATTEMPTS:
             logger.error(
-                "Task delivery abandoned task_log_id=%s task_name=%s attempts=%s error=%s",
-                delivery.task_log_id,
+                "Task delivery abandoned task_run_id=%s task_name=%s attempts=%s error=%s",
+                delivery.task_run_id,
                 delivery.task_name,
                 delivery.attempt_count,
                 delivery.last_error,
             )
             db.delete(delivery)
             continue
-        task_log = db.get(TaskLog, delivery.task_log_id)
-        task_id = str(task_log.queue_task_id) if task_log is not None else None
+        task_run = db.get(TaskRun, delivery.task_run_id)
+        task_id = str(task_run.queue_task_id) if task_run is not None else None
         try:
             send_delivery(delivery, task_id or new_task_id())
         except Exception as exc:
@@ -305,12 +305,12 @@ def _outbox_id_column() -> Any:
     return OutboxEvent.id
 
 
-def task_id_for(task_log: TaskLog) -> str:
-    """Return the broker ``task_id`` already assigned to ``task_log``."""
-    if task_log.queue_task_id:
-        return str(task_log.queue_task_id)
+def task_id_for(task_run: TaskRun) -> str:
+    """Return the broker ``task_id`` already assigned to ``task_run``."""
+    if task_run.queue_task_id:
+        return str(task_run.queue_task_id)
     task_id = new_task_id()
-    task_log.queue_task_id = task_id
+    task_run.queue_task_id = task_id
     return task_id
 
 

@@ -3,9 +3,9 @@
 This package owns the SQLAlchemy bridge that persists every
 successful ``pipeline_state`` CAS transition as an
 append-only row in :class:`src.models.pipeline_transition_log.PipelineTransitionLog`.
-The history table exists because ``task_log`` is pruned after 7
-days (``src.services.maintenance.cleanup_old_task_logs``) and
-``detail_json`` lives on the very ``TaskLog`` row whose mutation made
+The history table exists because ``task_run`` is pruned after 7
+days (``src.services.maintenance.cleanup_old_task_runs``) and
+``detail_json`` lives on the very ``TaskRun`` row whose mutation made
 the row interesting — both of those concerns disappear if the audit
 lives on a separate table with a nullable correlation FK.
 
@@ -25,13 +25,13 @@ Submodules
 from __future__ import annotations
 
 from src.orchestration.transition_log.repository import (
-    AGGREGATE_TYPE_TASK_LOG,
+    AGGREGATE_TYPE_TASK_RUN,
     AGGREGATE_TYPE_VIDEO_SESSION,
     record,
 )
 
 __all__ = [
-    "AGGREGATE_TYPE_TASK_LOG",
+    "AGGREGATE_TYPE_TASK_RUN",
     "AGGREGATE_TYPE_VIDEO_SESSION",
     "record",
 ]

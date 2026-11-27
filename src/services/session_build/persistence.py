@@ -26,7 +26,7 @@ The reducer encodes two kinds of append actions in
 
 The function returns the
 ``(sessions_created, sessions_updated)`` counters the slim
-Celery task logs in its final ``TaskLog`` detail. The session
+Celery task runs in its final ``TaskRun`` detail. The session
 ``session_end_time`` ``max(...)`` widen and
 ``total_duration_seconds`` recompute is applied here, not in
 the reducer (the reducer is pure).
@@ -48,7 +48,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -95,24 +95,24 @@ def find_stuck_sealed_sessions(db: Session, source_id: int) -> list[VideoSession
     A session whose seal committed but whose analyzer dispatch never
     landed (worker death between the two commits, or a swallowed
     dispatch error) sits in ``SEALED`` with **no** ``session_analysis``
-    ``TaskLog`` row at all. The next build re-dispatches these so the
+    ``TaskRun`` row at all. The next build re-dispatches these so the
     handoff self-heals.
 
-    The "no TaskLog at all" predicate is deliberate: a session that
+    The "no TaskRun at all" predicate is deliberate: a session that
     exhausted its recovery budget is also ``SEALED`` but carries a
-    terminal ``TaskLog`` (TIMEOUT), so it is excluded here and left
+    terminal ``TaskRun`` (TIMEOUT), so it is excluded here and left
     for manual retry instead of being auto-re-dispatched in a loop.
     """
-    # A session without the task_log table has nothing to cross-reference;
+    # A session without the task_run table has nothing to cross-reference;
     # report no stuck sessions.
-    if db.bind is None or not inspect(db.bind).has_table(TaskLog.__tablename__):
+    if db.bind is None or not inspect(db.bind).has_table(TaskRun.__tablename__):
         return []
 
     analysis_log_exists = (
-        db.query(TaskLog.id)
+        db.query(TaskRun.id)
         .filter(
-            TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-            TaskLog.task_target_id == VideoSession.id,
+            TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+            TaskRun.task_target_id == VideoSession.id,
         )
         .exists()
     )

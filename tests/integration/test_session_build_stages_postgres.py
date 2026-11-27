@@ -20,7 +20,7 @@ PG-specific behaviour the unit tests in
   both workers race on the same source.
 * sealed session dispatch: a sealed session ends up as
   exactly one outbox ``analyze_session`` event row bound to
-  the right ``TaskLog`` row (no ``send_task`` round-trip —
+  the right ``TaskRun`` row (no ``send_task`` round-trip —
   the partial unique index enforces one active dispatcher
   per session).
 * cancel / missing-file paths: each stage's transaction
@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import src.models  # noqa: F401 — registers every model on Base.metadata
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -67,7 +67,7 @@ def _truncate_session_build_tables(postgres_migrated_engine: Engine) -> None:
     """Wipe every table the session-build pipeline touches (FK-safe order)."""
     with postgres_migrated_engine.begin() as conn:
         conn.execute(sql_text("TRUNCATE TABLE task_delivery RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session_file_rel RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
@@ -289,13 +289,13 @@ def test_pg_sealed_session_dispatches_exactly_one_outbox_analyze_command(
     postgres_migrated_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A sealed session becomes one ``TaskDelivery`` row + one pending ``TaskLog``.
+    """A sealed session becomes one ``TaskDelivery`` row + one pending ``TaskRun``.
 
     Driving through the public :func:`run_hot_build` orchestration
     entry exercises the full seal+dispatch atomic path. The outbox
     dispatcher port writes the ``TaskDelivery`` inside the same
-    transaction as the ``TaskLog``; the partial unique index on
-    ``task_log.dedupe_key`` enforces one active analyzer per
+    transaction as the ``TaskRun``; the partial unique index on
+    ``task_run.dedupe_key`` enforces one active analyzer per
     session. Each pre-seeded stuck-sealed session is redispatched
     exactly once via the stuck-sealed self-heal.
     """
@@ -325,11 +325,11 @@ def test_pg_sealed_session_dispatches_exactly_one_outbox_analyze_command(
             .count()
         )
         pending_logs = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-                TaskLog.task_target_id.in_(seeded_ids),
-                TaskLog.status == TaskStatus.PENDING,
+                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+                TaskRun.task_target_id.in_(seeded_ids),
+                TaskRun.status == TaskStatus.PENDING,
             )
             .count()
         )
@@ -341,17 +341,17 @@ def test_pg_dispatcher_partial_unique_index_rejects_second_analyze(
     postgres_migrated_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two build dispatches for the same sealed session yield one ``TaskLog``.
+    """Two build dispatches for the same sealed session yield one ``TaskRun``.
 
-    The dispatcher port's ``create_pending_task_log`` relies on
+    The dispatcher port's ``create_pending_task_run`` relies on
     the partial unique index; the second dispatch short-circuits
     to the existing row (``created=False``) so the analyzer isn't
     enqueued twice. Driving through the public
     :func:`run_hot_build` orchestration entry twice (each call
     atomically seals + dispatches via outbox) confirms exactly
-    one pending ``TaskLog`` for the target session: the second
+    one pending ``TaskRun`` for the target session: the second
     call's stuck-sealed redispatch finds no stuck sessions (the
-    ``session_analysis`` ``TaskLog`` already exists from the
+    ``session_analysis`` ``TaskRun`` already exists from the
     first call), so ``_dispatch_analysis_for_sealed`` is invoked
     with an empty envelope and the partial unique index never
     sees a second active row.
@@ -374,7 +374,7 @@ def test_pg_dispatcher_partial_unique_index_rejects_second_analyze(
     # First call dispatches via stuck-sealed self-heal: 1 redispatch.
     assert first_result["analysis_redispatched"] == 1
     # Second call finds no stuck-sealed sessions (the
-    # ``session_analysis`` ``TaskLog`` already exists from the
+    # ``session_analysis`` ``TaskRun`` already exists from the
     # first call), so neither ``analysis_dispatched`` nor
     # ``analysis_redispatched`` count anything.
     assert second_result.get("skipped") is True or (
@@ -384,11 +384,11 @@ def test_pg_dispatcher_partial_unique_index_rejects_second_analyze(
 
     with factory() as db:
         pending_logs_for_session = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-                TaskLog.task_target_id == session_id,
-                TaskLog.status == TaskStatus.PENDING,
+                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+                TaskRun.task_target_id == session_id,
+                TaskRun.status == TaskStatus.PENDING,
             )
             .count()
         )
@@ -545,7 +545,7 @@ def test_pg_outbox_partial_unique_index_serializes_sealed_session_dispatch(
 
     The outbox dispatcher writes the
     ``TaskDelivery(task_name='src.tasks.analyzer.analyze_session_task')``
-    row inside the same transaction as the ``TaskLog``; the
+    row inside the same transaction as the ``TaskRun``; the
     partial unique index serialises peer workers to a single
     active row. Driving two concurrent :func:`run_hot_build`
     invocations (each atomically seals + dispatches via outbox)

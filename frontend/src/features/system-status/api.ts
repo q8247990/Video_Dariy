@@ -3,7 +3,7 @@ import { getHomeProfile } from '../home-profile/api'
 import { getOnboardingStatus } from '../onboarding/api'
 import { getProviders } from '../providers/api'
 import { getSystemConfig } from '../system-config/api'
-import { getTaskLogs } from '../tasks/api'
+import { getTaskRuns } from '../tasks/api'
 import { getVideoSourceStatusesBatch, getVideoSources } from '../video-sources/api'
 import type { VideoSourceStatus } from '../../types/api'
 
@@ -29,7 +29,7 @@ export type SystemStatusOverview = {
   providers: Awaited<ReturnType<typeof getProviders>>['list']
   homeProfile: Awaited<ReturnType<typeof getHomeProfile>>
   systemConfig: Awaited<ReturnType<typeof getSystemConfig>>
-  taskLogs: Awaited<ReturnType<typeof getTaskLogs>>['list']
+  taskRuns: Awaited<ReturnType<typeof getTaskRuns>>['list']
   videoPipelineHealth: VideoPipelineHealth
   alertSources: AlertSource[]
 }
@@ -37,7 +37,7 @@ export type SystemStatusOverview = {
 export async function fetchSystemStatusOverview(
   queryClient: QueryClient,
 ): Promise<SystemStatusOverview> {
-  const [onboarding, videoSourceData, providerData, homeProfile, systemConfig, taskLogData] =
+  const [onboarding, videoSourceData, providerData, homeProfile, systemConfig, taskRunData] =
     await Promise.all([
       queryClient.fetchQuery({
         queryKey: ['onboarding-status'],
@@ -53,7 +53,7 @@ export async function fetchSystemStatusOverview(
         queryKey: ['system-config'],
         queryFn: getSystemConfig,
       }),
-      getTaskLogs({ page: 1, pageSize: 50, taskType: '', status: '' }),
+      getTaskRuns({ page: 1, pageSize: 50, taskType: '', status: '' }),
     ])
 
   const enabledVideoSources = videoSourceData.list.filter((item) => item.enabled)
@@ -100,7 +100,7 @@ export async function fetchSystemStatusOverview(
     providers: providerData.list,
     homeProfile,
     systemConfig,
-    taskLogs: taskLogData.list,
+    taskRuns: taskRunData.list,
     videoPipelineHealth: {
       sourceCount: statusList.length,
       attentionSourceCount: alertSources.length,

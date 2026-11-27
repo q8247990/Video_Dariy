@@ -1,10 +1,10 @@
 """Worker-bind helpers: state mutation + superseded-pending cancellation.
 
 Internal helpers used by the
-:func:`src.services.dispatch.worker_bind.bind_or_create_running_task_log`
+:func:`src.services.dispatch.worker_bind.bind_or_create_running_task_run`
 orchestrator. Split out so the orchestrator module stays free of
 state-mutation concerns and each helper is independently
-unit-testable against a minimal TaskLog table.
+unit-testable against a minimal TaskRun table.
 """
 
 from __future__ import annotations
@@ -15,14 +15,14 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskStatus
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.services.dispatch.dedupe import ensure_dict_detail
 from src.services.pipeline_state import apply_task_status
 
 
 def apply_running_state(
     db: Session,
-    target: TaskLog,
+    target: TaskRun,
     *,
     detail_payload: dict[str, Any],
     task_type: str,
@@ -31,7 +31,7 @@ def apply_running_state(
     queue_task_id: str | None,
     now: datetime,
     lease_seconds: int,
-) -> TaskLog:
+) -> TaskRun:
     """Mutate ``target`` into the RUNNING state with a fresh lease.
 
     Preserves ``started_at`` when the row already had one (rebind of a
@@ -70,20 +70,20 @@ def mark_superseded_pending(
     dedupe_key: str,
     now: datetime,
 ) -> None:
-    """Flip every other PENDING TaskLog that shares the dedupe-key to CANCELLED.
+    """Flip every other PENDING TaskRun that shares the dedupe-key to CANCELLED.
 
     Only pending candidates are touched (the active ``bind_id`` is always
     RUNNING by the time we get here). The status flip is an in-place
     attribute set; the caller owns the commit.
     """
     candidates = (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.id != bind_id,
-            TaskLog.task_type == task_type,
-            TaskLog.status == TaskStatus.PENDING,
+            TaskRun.id != bind_id,
+            TaskRun.task_type == task_type,
+            TaskRun.status == TaskStatus.PENDING,
         )
-        .order_by(TaskLog.id.desc())
+        .order_by(TaskRun.id.desc())
         .all()
     )
     for item in candidates:

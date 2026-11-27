@@ -90,7 +90,7 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     # Tasks may handle SoftTimeLimitExceeded and persist retryable state before
     # the hard kill. Redis has no native dead-letter queue; exhausted retries
-    # remain in TaskLog for the existing maintenance/retry workflow.
+    # remain in TaskRun for the existing maintenance/retry workflow.
     task_soft_time_limit=3300,
     task_time_limit=3600,
     beat_schedule={

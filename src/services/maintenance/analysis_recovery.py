@@ -38,8 +38,8 @@ production ``CeleryTaskDispatcher`` to materialise the fresh
 are deliberately distinct: the recovered ``TIMEOUT`` row records "this
 lease expired", the dispatcher's row materialises the new
 ``PENDING`` run. The worker-side
-``bind_or_create_running_task_log`` short-circuits stale messages
-(the matched task_log is terminal) and binds the dispatcher's
+``bind_or_create_running_task_run`` short-circuits stale messages
+(the matched task_run is terminal) and binds the dispatcher's
 row to the new ``PENDING`` candidate.
 """
 
@@ -57,17 +57,17 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.ports.task_dispatcher import TaskDispatcherPort
-from src.services.pipeline_state import transition_session, transition_task_log
+from src.services.pipeline_state import transition_session, transition_task_run
 
 logger = logging.getLogger(__name__)
 
 
 def resume_lost_analysis(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     now: datetime,
     *,
     dispatcher: TaskDispatcherPort,
@@ -87,21 +87,21 @@ def resume_lost_analysis(
     and ``tests/integration/test_task_maintenance_postgres.py`` PG
     concurrency case are the load-bearing specs.
     """
-    if task_log.task_type != TaskType.SESSION_ANALYSIS:
+    if task_run.task_type != TaskType.SESSION_ANALYSIS:
         return False
     if (
-        task_log.task_target_id is None
-        or task_log.cancel_requested
-        or task_log.status not in ("running", "pending")
+        task_run.task_target_id is None
+        or task_run.cancel_requested
+        or task_run.status not in ("running", "pending")
     ):
         return False
-    pre_timeout_status = TaskStatus(str(task_log.status))
-    next_attempt = task_log.recovery_attempt + 1
-    session = db.query(VideoSession).filter(VideoSession.id == task_log.task_target_id).first()
+    pre_timeout_status = TaskStatus(str(task_run.status))
+    next_attempt = task_run.recovery_attempt + 1
+    session = db.query(VideoSession).filter(VideoSession.id == task_run.task_target_id).first()
     if next_attempt > settings.ANALYSIS_RECOVERY_MAX_ATTEMPTS:
-        claimed = transition_task_log(
+        claimed = transition_task_run(
             db,
-            task_log.id,
+            task_run.id,
             pre_timeout_status,
             TaskStatus.TIMEOUT,
             reason="analysis_recovery_limit_reached",
@@ -109,9 +109,9 @@ def resume_lost_analysis(
         )
         if not claimed.applied:
             return False
-        task_log.finished_at = now
-        task_log.message = f"Automatic recovery limit reached for session {task_log.task_target_id}"
-        task_log.recovery_attempt = next_attempt
+        task_run.finished_at = now
+        task_run.message = f"Automatic recovery limit reached for session {task_run.task_target_id}"
+        task_run.recovery_attempt = next_attempt
         if session is not None and session.analysis_status == SessionAnalysisStatus.ANALYZING:
             transition_session(
                 db,
@@ -120,13 +120,13 @@ def resume_lost_analysis(
                 SessionAnalysisStatus.SEALED,
                 reason="analysis_recovery_limit_reached",
                 source="resume_lost_analysis",
-                task_log=task_log,
+                task_run=task_run,
             )
         return True
 
-    claimed = transition_task_log(
+    claimed = transition_task_run(
         db,
-        task_log.id,
+        task_run.id,
         pre_timeout_status,
         TaskStatus.TIMEOUT,
         reason="analysis_lease_expired",
@@ -134,9 +134,9 @@ def resume_lost_analysis(
     )
     if not claimed.applied:
         return False
-    task_log.finished_at = now
-    task_log.message = f"Analysis worker lease expired; automatic recovery {next_attempt} scheduled"
-    task_log.recovery_attempt = next_attempt
+    task_run.finished_at = now
+    task_run.message = f"Analysis worker lease expired; automatic recovery {next_attempt} scheduled"
+    task_run.recovery_attempt = next_attempt
     if session is not None and session.analysis_status == SessionAnalysisStatus.ANALYZING:
         transition_session(
             db,
@@ -145,15 +145,15 @@ def resume_lost_analysis(
             SessionAnalysisStatus.SEALED,
             reason="analysis_lease_expired",
             source="resume_lost_analysis",
-            task_log=task_log,
+            task_run=task_run,
         )
     priority = "hot"
-    if isinstance(task_log.detail_json, dict):
-        priority = str(task_log.detail_json.get("priority") or priority)
+    if isinstance(task_run.detail_json, dict):
+        priority = str(task_run.detail_json.get("priority") or priority)
     dispatcher.dispatch_analyze_session(
         db,
         AnalyzeSessionCommand(
-            session_id=task_log.task_target_id,
+            session_id=task_run.task_target_id,
             priority=priority,
             recovery_attempt=next_attempt,
         ),

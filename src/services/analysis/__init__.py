@@ -7,7 +7,7 @@ One module per stage keeps the analyzer readable:
 ``plan``
     Build the per-file work plan and the deterministic run id.
 ``claim``
-    Bind the task log, take the lease, and mark failures.
+    Bind the task run, take the lease, and mark failures.
 ``execute``
     Resolve the provider, run one vision call, persist the checkpoint.
 ``finalize``

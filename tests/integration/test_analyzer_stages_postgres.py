@@ -45,7 +45,7 @@ from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -93,7 +93,7 @@ def _truncate_analysis_tables(postgres_migrated_engine: Engine) -> None:
         )
         conn.execute(sql_text("TRUNCATE TABLE event_record RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_source RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE llm_provider RESTART IDENTITY CASCADE"))
@@ -333,8 +333,8 @@ def test_multi_chunk_midway_failure_resumes_remaining_chunks(
 # ---------------------------------------------------------------------------
 
 
-def _build_guards(task_log: TaskLog) -> Any:
-    """Build a :class:`ClaimGuards` from a real TaskLog row's detail_json.
+def _build_guards(task_run: TaskRun) -> Any:
+    """Build a :class:`ClaimGuards` from a real TaskRun row's detail_json.
 
     Kept narrow: the integration test that drives the fencing scenario
     is allowed to construct guards from a DB row because that is the
@@ -346,23 +346,23 @@ def _build_guards(task_log: TaskLog) -> Any:
     """
     from src.services.analysis.execute import ClaimGuards
 
-    detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
+    detail = task_run.detail_json if isinstance(task_run.detail_json, dict) else {}
     return ClaimGuards(
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
         analysis_run_id=str(detail.get("analysis_run_id") or "pg-run"),
-        lease_owner=task_log.lease_owner,
+        lease_owner=task_run.lease_owner,
     )
 
 
-def _bind_running_task_log(
+def _bind_running_task_run(
     db: Session,
     *,
     session_id: int,
     queue_task_id: str,
-) -> TaskLog:
-    """Create + commit a RUNNING TaskLog mirror of what the claim stage produces."""
+) -> TaskRun:
+    """Create + commit a RUNNING TaskRun mirror of what the claim stage produces."""
 
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session_id,
         queue_task_id=queue_task_id,
@@ -374,10 +374,10 @@ def _bind_running_task_log(
             "analysis_run_id": "pg-run",
         },
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 @pytest.mark.postgres
@@ -385,29 +385,29 @@ def test_recovery_worker_takes_over_then_old_worker_commit_rejected(
     postgres_migrated_engine: Engine,
 ) -> None:
     """A first worker hands off the session to a recovery worker (the old
-    TaskLog row is terminalized to TIMEOUT and a fresh RUNNING row is
+    TaskRun row is terminalized to TIMEOUT and a fresh RUNNING row is
     dispatched). The first worker's claim context can no longer pass the
     status gate, so any :func:`write_sub_chunk_checkpoint` against the
     seeded checkpoint raises :class:`LateWorkerFencingError` and no
-    :class:`EventRecord` is created. The test seeds the TaskLog + claim
+    :class:`EventRecord` is created. The test seeds the TaskRun + claim
     context directly because the recovery take-over scenario is a
     specific fencing shape that the public claim path cannot produce in
-    a single run; the test stays at the TaskLog / checkpoint boundary
+    a single run; the test stays at the TaskRun / checkpoint boundary
     rather than reaching into private claim internals.
     """
 
     session_id: int
-    task_log_id: int
+    task_run_id: int
     checkpoint_id: int
 
     with Session(postgres_migrated_engine) as db:
         source = _new_source(db)
         video_session = _new_session(db, source)
         session_id = video_session.id
-        task_log = _bind_running_task_log(db, session_id=session_id, queue_task_id="q-old")
-        task_log_id = task_log.id
+        task_run = _bind_running_task_run(db, session_id=session_id, queue_task_id="q-old")
+        task_run_id = task_run.id
 
-        stale_guards = _build_guards(task_log)
+        stale_guards = _build_guards(task_run)
 
         plans = [
             SubChunkPlan(
@@ -432,9 +432,9 @@ def test_recovery_worker_takes_over_then_old_worker_commit_rejected(
     # PENDING->RUNNING row takes over; the zombie's own guards still
     # match the values it captured, so only the row's status fences it.
     with Session(postgres_migrated_engine) as db:
-        task_log = db.query(TaskLog).filter_by(id=task_log_id).one()
-        task_log.status = TaskStatus.TIMEOUT
-        recovery_row = TaskLog(
+        task_run = db.query(TaskRun).filter_by(id=task_run_id).one()
+        task_run.status = TaskStatus.TIMEOUT
+        recovery_row = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session_id,
             queue_task_id="q-recovery",
@@ -556,11 +556,11 @@ def test_deadlock_path_detected_and_converted_to_recovery(
         analyze_session_task.pop_request()
 
     with Session(postgres_migrated_engine) as verify:
-        task_log = verify.query(TaskLog).filter_by(task_target_id=session_id).one()
+        task_run = verify.query(TaskRun).filter_by(task_target_id=session_id).one()
         video_session = verify.query(VideoSession).filter_by(id=session_id).one()
         assert retry_calls == [1]
-        assert task_log.retry_count == 1
-        assert "Deadlock detected, retry 1/3 in 1s" in (task_log.message or "")
+        assert task_run.retry_count == 1
+        assert "Deadlock detected, retry 1/3 in 1s" in (task_run.message or "")
         assert video_session.analysis_status == "sealed"
 
 
@@ -575,9 +575,9 @@ def test_cancelled_during_external_call_rolls_back_cleanly(
 ) -> None:
     """A cancel that arrives between the pre / post transaction pair
     must roll the session back to ``SEALED`` (not ``PARTIAL``) and
-    finalise the TaskLog as ``CANCELLED`` — the
+    finalise the TaskRun as ``CANCELLED`` — the
     ``force=True`` flag in :func:`transition_session` is required for
-    this system-initiated rollback even when the driving TaskLog has
+    this system-initiated rollback even when the driving TaskRun has
     ``cancel_requested=True``.
     """
 
@@ -593,14 +593,14 @@ def test_cancelled_during_external_call_rolls_back_cleanly(
         if call_index != 1:
             return
         with Session(postgres_migrated_engine) as flip_db:
-            task_log = (
-                flip_db.query(TaskLog)
-                .filter(TaskLog.task_target_id == side_effect_session_id)
-                .order_by(TaskLog.id.desc())
+            task_run = (
+                flip_db.query(TaskRun)
+                .filter(TaskRun.task_target_id == side_effect_session_id)
+                .order_by(TaskRun.id.desc())
                 .first()
             )
-            if task_log is not None:
-                task_log.cancel_requested = True
+            if task_run is not None:
+                task_run.cancel_requested = True
                 flip_db.commit()
 
     factory = _container.get_container().llm_factory
@@ -616,12 +616,12 @@ def test_cancelled_during_external_call_rolls_back_cleanly(
     assert result["cancelled"] is True
 
     with Session(postgres_migrated_engine) as verify:
-        task_log = verify.query(TaskLog).filter_by(task_target_id=session_id).one()
+        task_run = verify.query(TaskRun).filter_by(task_target_id=session_id).one()
         video_session = verify.query(VideoSession).filter_by(id=session_id).one()
         events = verify.query(EventRecord).filter_by(session_id=session_id).all()
         checkpoints = verify.query(SessionAnalysisCheckpoint).filter_by(session_id=session_id).all()
 
-        assert task_log.status == TaskStatus.CANCELLED
+        assert task_run.status == TaskStatus.CANCELLED
         assert video_session.analysis_status == "sealed"
         assert len(events) == 0
         # Only the checkpoints from before the cancel fired land; the
@@ -833,7 +833,7 @@ def test_image_mode_pins_image_payload_and_frame_plan_on_postgres(
     gateway pin the interleaved image payload (no ``video_url``,
     ``2*N + 1`` parts, ``data:image/jpeg;base64`` URLs, no
     ``media_io_kwargs``) and the pre-sampler ``frame_plan`` persisted in
-    ``TaskLog.detail_json`` with the post-sampler fill.
+    ``TaskRun.detail_json`` with the post-sampler fill.
     """
     video_file_path = tmp_path / "cam1.mp4"
     # Image mode reads the file only for the content signature (the frame
@@ -873,13 +873,13 @@ def test_image_mode_pins_image_payload_and_frame_plan_on_postgres(
     assert "media_io_kwargs" not in (call["extra_body"] or {})
 
     with Session(postgres_migrated_engine) as verify:
-        task_log = (
-            verify.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         assert frame_plan["context_size"] == IMAGE_MODE_MAX_MODEL_LEN
         assert frame_plan["max_model_len"] == IMAGE_MODE_MAX_MODEL_LEN
         assert frame_plan["tokens_assumption"] == "1440p_box_16x9"
@@ -943,16 +943,16 @@ def test_image_mode_sampler_failure_pins_zero_events_on_postgres(
         assert checkpoint.error_type == "SamplerUnavailable"
         video_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
         assert video_session.analysis_status == "partial"
-        task_log = (
-            verify.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        assert task_log.status == TaskStatus.FAILED
+        assert task_run.status == TaskStatus.FAILED
         # The pre-sampler detail survives the failure path with
         # sampler_ms still null.
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         assert frame_plan["sampler_ms"] is None
         assert "frame_source" not in frame_plan
         assert frame_plan["tokens_assumption"] == "1440p_box_16x9"
@@ -977,10 +977,10 @@ def test_image_mode_pre_sampler_claim_reaches_success_with_autoflush_off_on_post
     bug: the pre-sampler claim stored ``frames:pending``, the post-sample
     fingerprint reset only mutated the ORM object, and the fencing UPDATE in
     ``mark_checkpoint_processing`` matched 0 rows -> the worker exited as a
-    "late worker", leaving the TaskLog RUNNING forever with no LLM call.
+    "late worker", leaving the TaskRun RUNNING forever with no LLM call.
 
     Pin the full image-mode stage chain instead: pre-sampler claim -> fake
-    sampler frames -> checkpoint ``success`` -> event persisted -> TaskLog
+    sampler frames -> checkpoint ``success`` -> event persisted -> TaskRun
     terminal SUCCESS.
     """
 
@@ -1029,24 +1029,24 @@ def test_image_mode_pre_sampler_claim_reaches_success_with_autoflush_off_on_post
         assert verify.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 1
         video_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
         assert video_session.analysis_status == "success"
-        task_log = (
-            verify.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        assert task_log.status == TaskStatus.SUCCESS
-        assert task_log.finished_at is not None
-        assert task_log.detail_json["frame_plan"]["sampler_ms"] == 12
+        assert task_run.status == TaskStatus.SUCCESS
+        assert task_run.finished_at is not None
+        assert task_run.detail_json["frame_plan"]["sampler_ms"] == 12
 
 
 @pytest.mark.postgres
-def test_late_fencing_with_live_claim_finalizes_task_log_on_postgres(
+def test_late_fencing_with_live_claim_finalizes_task_run_on_postgres(
     postgres_migrated_engine: Engine,
     tmp_path: Path,
 ) -> None:
-    """A checkpoint-level fencing failure while our TaskLog lease is still
-    current must finalize the run, never leave the TaskLog RUNNING.
+    """A checkpoint-level fencing failure while our TaskRun lease is still
+    current must finalize the run, never leave the TaskRun RUNNING.
 
     The scripted gateway's ``on_call`` hook finalizes the checkpoint from a
     separate session after the worker's pre-stage commit (simulating a
@@ -1054,7 +1054,7 @@ def test_late_fencing_with_live_claim_finalizes_task_log_on_postgres(
     ``write_sub_chunk_checkpoint`` matches 0 rows and raises
     :class:`LateWorkerFencingError`; because ``enforce_fencing`` still passes,
     the orchestrator must route it through the standard failure handler
-    (TaskLog FAILED + ``detail_json["error_type"]``) instead of the old
+    (TaskRun FAILED + ``detail_json["error_type"]``) instead of the old
     "late worker" silent return.
     """
     video_file_path = tmp_path / "cam1.mp4"
@@ -1096,15 +1096,15 @@ def test_late_fencing_with_live_claim_finalizes_task_log_on_postgres(
 
     with Session(postgres_migrated_engine) as verify:
         assert verify.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-        task_log = (
-            verify.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        assert task_log.status == TaskStatus.FAILED
-        assert task_log.finished_at is not None
-        assert task_log.detail_json["error_type"] == "LateWorkerFencingError"
+        assert task_run.status == TaskStatus.FAILED
+        assert task_run.finished_at is not None
+        assert task_run.detail_json["error_type"] == "LateWorkerFencingError"
 
 
 @pytest.fixture(autouse=True)

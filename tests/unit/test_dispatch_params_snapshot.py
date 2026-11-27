@@ -14,21 +14,21 @@ from src.contracts.commands import (
 from src.core.celery_app import celery_app
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.services.maintenance.hot_scheduling import dispatch_hot_builds
 
 
 def _delivery_snapshot(db: Session, task_id: str | None) -> dict[str, Any]:
-    task_log = db.query(TaskLog).filter(TaskLog.queue_task_id == task_id).one()
-    delivery = db.query(TaskDelivery).filter(TaskDelivery.task_log_id == task_log.id).one()
+    task_run = db.query(TaskRun).filter(TaskRun.queue_task_id == task_id).one()
+    delivery = db.query(TaskDelivery).filter(TaskDelivery.task_run_id == task_run.id).one()
     return {
-        "task_type": task_log.task_type,
-        "task_target_id": task_log.task_target_id,
-        "status": task_log.status,
-        "dedupe_key": task_log.dedupe_key,
-        "recovery_attempt": task_log.recovery_attempt,
-        "detail_json": task_log.detail_json,
+        "task_type": task_run.task_type,
+        "task_target_id": task_run.task_target_id,
+        "status": task_run.status,
+        "dedupe_key": task_run.dedupe_key,
+        "recovery_attempt": task_run.recovery_attempt,
+        "detail_json": task_run.detail_json,
         "task_name": delivery.task_name,
         "queue": delivery.queue,
         "args": delivery.args_json,

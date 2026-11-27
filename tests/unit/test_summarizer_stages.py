@@ -36,7 +36,7 @@ from src.models.event_record import EventRecord
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.system_config import SystemConfig
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
@@ -191,18 +191,18 @@ def _add_event(
     db.commit()
 
 
-def _seed_task_log(db: Session) -> TaskLog:
-    task_log = TaskLog(task_type="daily_summary_generation", status="running")
-    db.add(task_log)
+def _seed_task_run(db: Session) -> TaskRun:
+    task_run = TaskRun(task_type="daily_summary_generation", status="running")
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _seed_running_attempt(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     target: date,
     attempt_no: int = 1,
 ) -> DailySummaryGenerationAttempt:
@@ -211,7 +211,7 @@ def _seed_running_attempt(
         summary_date=target,
         attempt_no=attempt_no,
         status=DailySummaryAttemptStatus.RUNNING.value,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         triggered_by="unit",
         started_at=now,
         claimed_at=now,
@@ -227,7 +227,7 @@ def _seed_running_attempt(
 def _seed_terminal_attempt(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     target: date,
     attempt_no: int = 1,
     status: str = DailySummaryAttemptStatus.FAILED.value,
@@ -237,7 +237,7 @@ def _seed_terminal_attempt(
         summary_date=target,
         attempt_no=attempt_no,
         status=status,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         triggered_by="unit",
         started_at=now,
         claimed_at=now,
@@ -384,8 +384,8 @@ def test_has_generation_attempt_or_summary_returns_true_on_active_attempt(
 ) -> None:
     """A live claim blocks the next scheduled dispatch (no double generation)."""
     target = date(2026, 3, 13)
-    task_log = _seed_task_log(pg_db)
-    _seed_running_attempt(pg_db, task_log_id=int(task_log.id), target=target)
+    task_run = _seed_task_run(pg_db)
+    _seed_running_attempt(pg_db, task_run_id=int(task_run.id), target=target)
     assert has_generation_attempt_or_summary(pg_db, target) is True
 
 
@@ -399,8 +399,8 @@ def test_has_generation_attempt_or_summary_returns_true_on_terminal_attempt(
     the partial unique index (see the PG suite).
     """
     target = date(2026, 3, 13)
-    task_log = _seed_task_log(pg_db)
-    _seed_terminal_attempt(pg_db, task_log_id=int(task_log.id), target=target)
+    task_run = _seed_task_run(pg_db)
+    _seed_terminal_attempt(pg_db, task_run_id=int(task_run.id), target=target)
     assert has_generation_attempt_or_summary(pg_db, target) is True
 
 
@@ -411,12 +411,12 @@ def test_has_generation_attempt_or_summary_returns_true_on_terminal_attempt(
 
 def test_claim_attempt_returns_active_row(pg_db: Session) -> None:
     repo = DailySummaryAttemptRepository(pg_db)
-    task_log = _seed_task_log(pg_db)
+    task_run = _seed_task_run(pg_db)
     outcome = claim_attempt(
         repo,
         summary_date=date(2026, 3, 13),
         triggered_by="unit",
-        task_log_id=int(task_log.id),
+        task_run_id=int(task_run.id),
     )
     assert outcome.created is True
     assert outcome.attempt.summary_date == date(2026, 3, 13)
@@ -425,18 +425,18 @@ def test_claim_attempt_returns_active_row(pg_db: Session) -> None:
 
 def test_claim_attempt_returns_existing_on_second_call(pg_db: Session) -> None:
     repo = DailySummaryAttemptRepository(pg_db)
-    task_log = _seed_task_log(pg_db)
+    task_run = _seed_task_run(pg_db)
     first = claim_attempt(
         repo,
         summary_date=date(2026, 3, 13),
         triggered_by="unit",
-        task_log_id=int(task_log.id),
+        task_run_id=int(task_run.id),
     )
     second = claim_attempt(
         repo,
         summary_date=date(2026, 3, 13),
         triggered_by="unit",
-        task_log_id=int(task_log.id),
+        task_run_id=int(task_run.id),
     )
     assert first.created is True
     assert second.created is False
@@ -448,8 +448,8 @@ def test_mark_running_then_failed_preserves_prior_summary(
 ) -> None:
     """Failure terminal transition does NOT touch ``daily_summary``."""
     repo = DailySummaryAttemptRepository(pg_db)
-    task_log = _seed_task_log(pg_db)
-    attempt = _seed_running_attempt(pg_db, task_log_id=int(task_log.id), target=date(2026, 3, 13))
+    task_run = _seed_task_run(pg_db)
+    attempt = _seed_running_attempt(pg_db, task_run_id=int(task_run.id), target=date(2026, 3, 13))
 
     pg_db.add(
         DailySummary(
@@ -478,8 +478,8 @@ def test_mark_running_then_failed_preserves_prior_summary(
 
 def test_mark_cancelled_preserves_prior_summary(pg_db: Session) -> None:
     repo = DailySummaryAttemptRepository(pg_db)
-    task_log = _seed_task_log(pg_db)
-    attempt = _seed_running_attempt(pg_db, task_log_id=int(task_log.id), target=date(2026, 3, 13))
+    task_run = _seed_task_run(pg_db)
+    attempt = _seed_running_attempt(pg_db, task_run_id=int(task_run.id), target=date(2026, 3, 13))
 
     pg_db.add(
         DailySummary(

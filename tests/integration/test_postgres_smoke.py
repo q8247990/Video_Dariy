@@ -45,7 +45,7 @@ def test_alembic_upgrade_head_on_throwaway_schema(postgres_migrated_engine: Engi
             "video_source",
             "video_session",
             "event_record",
-            "task_log",
+            "task_run",
             "daily_summary",
         )
         for expected in expected_tables:
@@ -60,7 +60,7 @@ def test_pre_remediation_seed_restore_and_verify(
             existing_session_count = session.execute(
                 text("SELECT count(*) FROM video_session")
             ).scalar_one()
-            session.execute(text("TRUNCATE TABLE video_source, task_log, daily_summary CASCADE"))
+            session.execute(text("TRUNCATE TABLE video_source, task_run, daily_summary CASCADE"))
             seed_pre_remediation(session)
             actual = verify_pre_remediation(session)
             assert actual == EXPECTED_ROW_COUNTS

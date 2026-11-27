@@ -1,7 +1,7 @@
 """Task retry orchestration.
 
 Retry is orchestration, not a pure business rule: it reads a
-``TaskLog`` row, re-validates the target aggregate, performs a state
+``TaskRun`` row, re-validates the target aggregate, performs a state
 transition when needed, and then hands a command to the async dispatcher.
 That is precisely the application layer's job, so the function now lives
 here and depends only on
@@ -39,7 +39,7 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.ports.task_dispatcher import TaskDispatcherPort
@@ -63,26 +63,26 @@ class RetryResult:
 
 def retry_task(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     dispatcher: TaskDispatcherPort,
 ) -> RetryResult:
-    if task_log.status not in {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.CANCELLED}:
+    if task_run.status not in {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.CANCELLED}:
         return RetryResult(
             success=False,
             error_code=4004,
             error_message="Only failed/timeout/cancelled tasks can be retried",
         )
 
-    detail = ensure_dict_detail(task_log.detail_json)
-    dedupe_key = task_log.dedupe_key or build_dedupe_key(
-        task_log.task_type,
-        task_log.task_target_id,
+    detail = ensure_dict_detail(task_run.detail_json)
+    dedupe_key = task_run.dedupe_key or build_dedupe_key(
+        task_run.task_type,
+        task_run.task_target_id,
         detail,
     )
     duplicate = find_duplicate_active_task(
         db,
-        task_log.task_type,
-        task_log.task_target_id,
+        task_run.task_type,
+        task_run.task_target_id,
         dedupe_key,
     )
     if duplicate:
@@ -93,11 +93,11 @@ def retry_task(
             task_id=duplicate.queue_task_id or str(duplicate.id),
         )
 
-    if task_log.task_type == TaskType.SESSION_BUILD:
-        return _retry_session_build(db, task_log, detail, dispatcher)
-    elif task_log.task_type == TaskType.SESSION_ANALYSIS:
-        return _retry_session_analysis(db, task_log, detail, dispatcher)
-    elif task_log.task_type == TaskType.DAILY_SUMMARY_GENERATION:
+    if task_run.task_type == TaskType.SESSION_BUILD:
+        return _retry_session_build(db, task_run, detail, dispatcher)
+    elif task_run.task_type == TaskType.SESSION_ANALYSIS:
+        return _retry_session_analysis(db, task_run, detail, dispatcher)
+    elif task_run.task_type == TaskType.DAILY_SUMMARY_GENERATION:
         return _retry_daily_summary(db, detail, dispatcher)
     else:
         return RetryResult(
@@ -109,17 +109,17 @@ def retry_task(
 
 def _retry_session_build(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     detail: dict[str, Any],
     dispatcher: TaskDispatcherPort,
 ) -> RetryResult:
-    if task_log.task_target_id is None:
+    if task_run.task_target_id is None:
         return RetryResult(
             success=False,
             error_code=4004,
             error_message="Invalid build task target",
         )
-    source = db.query(VideoSource).filter(VideoSource.id == task_log.task_target_id).first()
+    source = db.query(VideoSource).filter(VideoSource.id == task_run.task_target_id).first()
     if source is None:
         return RetryResult(success=False, error_code=4002, error_message="Source not found")
     if not source.enabled:
@@ -128,24 +128,24 @@ def _retry_session_build(
     scan_mode = str(detail.get("scan_mode") or ScanMode.HOT.value)
     task_id = dispatcher.dispatch_session_build(
         db,
-        SessionBuildCommand(source_id=task_log.task_target_id, scan_mode=scan_mode),
+        SessionBuildCommand(source_id=task_run.task_target_id, scan_mode=scan_mode),
     )
     return RetryResult(success=True, task_id=task_id)
 
 
 def _retry_session_analysis(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     detail: dict[str, Any],
     dispatcher: TaskDispatcherPort,
 ) -> RetryResult:
-    if task_log.task_target_id is None:
+    if task_run.task_target_id is None:
         return RetryResult(
             success=False,
             error_code=4004,
             error_message="Invalid analysis task target",
         )
-    session = db.query(VideoSession).filter(VideoSession.id == task_log.task_target_id).first()
+    session = db.query(VideoSession).filter(VideoSession.id == task_run.task_target_id).first()
     if session is None:
         return RetryResult(success=False, error_code=4002, error_message="Session not found")
     if session.analysis_status == SessionAnalysisStatus.OPEN:
@@ -167,7 +167,7 @@ def _retry_session_analysis(
             SessionAnalysisStatus.SEALED,
             reason="manual_analysis_retry",
             source="retry_session_analysis",
-            task_log=task_log,
+            task_run=task_run,
         )
         if not result.applied:
             return RetryResult(
@@ -180,7 +180,7 @@ def _retry_session_analysis(
     priority = str(detail.get("priority") or session.analysis_priority or "hot")
     task_id = dispatcher.dispatch_analyze_session(
         db,
-        AnalyzeSessionCommand(session_id=task_log.task_target_id, priority=priority),
+        AnalyzeSessionCommand(session_id=task_run.task_target_id, priority=priority),
     )
     return RetryResult(success=True, task_id=task_id)
 

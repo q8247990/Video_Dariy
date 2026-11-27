@@ -8,15 +8,15 @@ They cover the behaviors the unit tests cannot:
 - Replaying a full ``VideoSession`` state chain via the audit rows
   (every successful CAS has a row, and the ``occurred_at`` order
   preserves the chain).
-- A cancelled TaskLog cannot drive a transition — the
+- A cancelled TaskRun cannot drive a transition — the
   ``cancel_requested`` short-circuit returns ``applied=False`` and
   no audit row is written.
-- The 7-day ``task_log`` cleanup surrogate (``DELETE FROM task_log``)
-  NULLs the audit row's ``task_log_id`` but keeps the row itself.
+- The 7-day ``task_run`` cleanup surrogate (``DELETE FROM task_run``)
+  NULLs the audit row's ``task_run_id`` but keeps the row itself.
 - The audit row is INSERT-only at the application layer — running
   ``transition_session`` twice writes two distinct rows, not an
   update.
-- The FK to ``task_log`` is nullable, ``ON DELETE SET NULL``, and
+- The FK to ``task_run`` is nullable, ``ON DELETE SET NULL``, and
   the CHECK constraint on ``aggregate_type`` rejects unknown values.
 """
 
@@ -32,12 +32,12 @@ from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.services.pipeline_state import (
     transition_session,
-    transition_task_log,
+    transition_task_run,
 )
 
 pytestmark = pytest.mark.postgres
@@ -55,15 +55,15 @@ def _truncate_transition_tables(postgres_migrated_engine: Engine) -> None:
     ``postgres_migrated_engine`` is session-scoped so all PG tests in
     this run share one schema; rows left by an earlier test would
     poison the assertions of later tests. The FK direction is
-    ``pipeline_transition_log.task_log_id`` → ``task_log.id`` with
-    ``ON DELETE SET NULL``; deleting ``task_log`` does not cascade the
+    ``pipeline_transition_log.task_run_id`` → ``task_run.id`` with
+    ``ON DELETE SET NULL``; deleting ``task_run`` does not cascade the
     audit rows away, so the order does not matter. ``CASCADE`` on
     ``pipeline_transition_log`` keeps the table empty for the next
     test.
     """
     with postgres_migrated_engine.begin() as conn:
         conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_source RESTART IDENTITY CASCADE"))
 
@@ -108,22 +108,22 @@ def _new_session(
     return video_session
 
 
-def _new_task_log(
+def _new_task_run(
     db: Session,
     *,
     status: TaskStatus = TaskStatus.PENDING,
     cancel_requested: bool = False,
-) -> TaskLog:
-    """Insert a ``TaskLog`` and commit so it has a server-assigned ``id``."""
-    task_log = TaskLog(
+) -> TaskRun:
+    """Insert a ``TaskRun`` and commit so it has a server-assigned ``id``."""
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         status=status,
         cancel_requested=cancel_requested,
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 # ---------------------------------------------------------------------------
@@ -140,14 +140,14 @@ def test_full_session_state_chain_replays_via_audit_rows(
     audit query can replay the chain from oldest to newest."""
 
     video_session_id: int
-    first_audit_task_log_id: object
+    first_audit_task_run_id: object
     with Session(postgres_migrated_engine) as session:
         source = _new_source(session)
         video_session = _new_session(session, source)
         video_session_id = video_session.id
-        task_log = _new_task_log(session)
+        task_run = _new_task_run(session)
 
-        # Step 1: OPEN → SEALED, no driver task_log.
+        # Step 1: OPEN → SEALED, no driver task_run.
         applied = transition_session(
             session,
             video_session.id,
@@ -159,7 +159,7 @@ def test_full_session_state_chain_replays_via_audit_rows(
         assert applied.applied is True
         _commit(session)
 
-        # Step 2: SEALED → ANALYZING, task_log driving the transition.
+        # Step 2: SEALED → ANALYZING, task_run driving the transition.
         applied = transition_session(
             session,
             video_session.id,
@@ -167,12 +167,12 @@ def test_full_session_state_chain_replays_via_audit_rows(
             SessionAnalysisStatus.ANALYZING,
             reason="analysis_claim",
             source="claim_session_for_analysis",
-            task_log=task_log,
+            task_run=task_run,
         )
         assert applied.applied is True
         _commit(session)
 
-        # Step 3: ANALYZING → SUCCESS, same task_log.
+        # Step 3: ANALYZING → SUCCESS, same task_run.
         applied = transition_session(
             session,
             video_session.id,
@@ -180,12 +180,12 @@ def test_full_session_state_chain_replays_via_audit_rows(
             SessionAnalysisStatus.SUCCESS,
             reason="analysis_completed",
             source="analyze_session_task",
-            task_log=task_log,
+            task_run=task_run,
         )
         assert applied.applied is True
         _commit(session)
 
-        first_audit_task_log_id = (
+        first_audit_task_run_id = (
             session.query(PipelineTransitionLog)
             .filter(
                 PipelineTransitionLog.aggregate_type == "VideoSession",
@@ -193,7 +193,7 @@ def test_full_session_state_chain_replays_via_audit_rows(
                 PipelineTransitionLog.from_status == "sealed",
             )
             .one()
-            .task_log_id
+            .task_run_id
         )
 
     with Session(postgres_migrated_engine) as verify:
@@ -214,11 +214,11 @@ def test_full_session_state_chain_replays_via_audit_rows(
             "analysis_claim",
             "analysis_completed",
         ]
-        # The first audit row has no driving task_log_id. The next two
-        # are correlated to the same ``task_log.id``.
-        assert rows[0].task_log_id is None
-        assert rows[1].task_log_id == first_audit_task_log_id
-        assert rows[2].task_log_id == first_audit_task_log_id
+        # The first audit row has no driving task_run_id. The next two
+        # are correlated to the same ``task_run.id``.
+        assert rows[0].task_run_id is None
+        assert rows[1].task_run_id == first_audit_task_run_id
+        assert rows[2].task_run_id == first_audit_task_run_id
 
 
 # ---------------------------------------------------------------------------
@@ -229,11 +229,11 @@ def test_full_session_state_chain_replays_via_audit_rows(
 def test_cancel_then_complete_no_false_audit(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """A cancellation marks the ``TaskLog`` ``cancel_requested=True``,
+    """A cancellation marks the ``TaskRun`` ``cancel_requested=True``,
     but the row's status is still ``RUNNING`` (the cancel check is on
     the *next* transition). The session itself is in ``SEALED``
     state. Calling ``transition_session`` with the now-cancelled
-    TaskLog returns ``applied=False`` (the ``cancel_requested``
+    TaskRun returns ``applied=False`` (the ``cancel_requested``
     short-circuit fires — checked **before** the CAS UPDATE) — no
     audit row is written and the ``VideoSession`` is not moved out of
     ``SEALED``."""
@@ -242,12 +242,12 @@ def test_cancel_then_complete_no_false_audit(
         source = _new_source(session)
         video_session = _new_session(session, source, status=SessionAnalysisStatus.SEALED)
         video_session_id = video_session.id
-        cancelled_task_log = _new_task_log(
+        cancelled_task_run = _new_task_run(
             session, status=TaskStatus.RUNNING, cancel_requested=True
         )
 
-        # SEALED → ANALYZING with a cancelled driver task_log. The
-        # helper short-circuits on ``task_log.cancel_requested`` and
+        # SEALED → ANALYZING with a cancelled driver task_run. The
+        # helper short-circuits on ``task_run.cancel_requested`` and
         # never writes the audit row.
         applied = transition_session(
             session,
@@ -256,37 +256,37 @@ def test_cancel_then_complete_no_false_audit(
             SessionAnalysisStatus.ANALYZING,
             reason="cancellation_short_circuit",
             source="analyze_session_task",
-            task_log=cancelled_task_log,
+            task_run=cancelled_task_run,
         )
         assert applied.applied is False
         _commit(session)
-        cancelled_task_log_id = cancelled_task_log.id
+        cancelled_task_run_id = cancelled_task_run.id
 
     with Session(postgres_migrated_engine) as verify:
         count = verify.query(PipelineTransitionLog).count()
         assert count == 0, "no audit row written for a cancelled short-circuit"
         refreshed_session = verify.query(VideoSession).filter_by(id=video_session_id).one()
         assert refreshed_session.analysis_status == SessionAnalysisStatus.SEALED
-        refreshed_task_log = verify.query(TaskLog).filter_by(id=cancelled_task_log_id).one()
-        assert refreshed_task_log.cancel_requested is True
+        refreshed_task_run = verify.query(TaskRun).filter_by(id=cancelled_task_run_id).one()
+        assert refreshed_task_run.cancel_requested is True
 
 
 # ---------------------------------------------------------------------------
-# TaskLog 7-day cleanup: FK SET NULL, history outlives the row
+# TaskRun 7-day cleanup: FK SET NULL, history outlives the row
 # ---------------------------------------------------------------------------
 
 
-def test_task_log_7day_cleanup_keeps_audit_rows(
+def test_task_run_7day_cleanup_keeps_audit_rows(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """The 7-day ``TaskLog`` cleanup (a direct ``DELETE`` in this test,
-    mirroring ``src.services.maintenance.cleanup_old_task_logs``)
-    removes the ``task_log`` row but keeps every audit row that
-    referenced it — its ``task_log_id`` goes to ``NULL`` because the FK
+    """The 7-day ``TaskRun`` cleanup (a direct ``DELETE`` in this test,
+    mirroring ``src.services.maintenance.cleanup_old_task_runs``)
+    removes the ``task_run`` row but keeps every audit row that
+    referenced it — its ``task_run_id`` goes to ``NULL`` because the FK
     is ``ON DELETE SET NULL``."""
 
     video_session_id: int
-    task_log_id: int
+    task_run_id: int
     analyze_audit_id: int
     task_audit_id: int
     seal_audit_id: int
@@ -295,10 +295,10 @@ def test_task_log_7day_cleanup_keeps_audit_rows(
         source = _new_source(session)
         video_session = _new_session(session, source)
         video_session_id = video_session.id
-        task_log = _new_task_log(session)
-        task_log_id = task_log.id
+        task_run = _new_task_run(session)
+        task_run_id = task_run.id
 
-        # OPEN → SEALED, no driver task_log — unrelated audit row,
+        # OPEN → SEALED, no driver task_run — unrelated audit row,
         # exists for the count assertion at the bottom.
         applied = transition_session(
             session,
@@ -310,7 +310,7 @@ def test_task_log_7day_cleanup_keeps_audit_rows(
         )
         assert applied.applied is True
 
-        # SEALED → ANALYZING with the TaskLog driving the transition.
+        # SEALED → ANALYZING with the TaskRun driving the transition.
         applied = transition_session(
             session,
             video_session.id,
@@ -318,15 +318,15 @@ def test_task_log_7day_cleanup_keeps_audit_rows(
             SessionAnalysisStatus.ANALYZING,
             reason="analysis_claim",
             source="unit_test",
-            task_log=task_log,
+            task_run=task_run,
         )
         assert applied.applied is True
 
-        # PENDING → RUNNING on the task_log itself — writes a
-        # ``TaskLog`` aggregate audit row correlated with the same id.
-        applied = transition_task_log(
+        # PENDING → RUNNING on the task_run itself — writes a
+        # ``TaskRun`` aggregate audit row correlated with the same id.
+        applied = transition_task_run(
             session,
-            task_log.id,
+            task_run.id,
             TaskStatus.PENDING,
             TaskStatus.RUNNING,
             reason="start",
@@ -345,28 +345,28 @@ def test_task_log_7day_cleanup_keeps_audit_rows(
 
     with Session(postgres_migrated_engine) as deleter:
         deleter.execute(
-            sql_text("DELETE FROM task_log WHERE id = :id"),
-            {"id": task_log_id},
+            sql_text("DELETE FROM task_run WHERE id = :id"),
+            {"id": task_run_id},
         )
         deleter.commit()
 
     with Session(postgres_migrated_engine) as verify:
-        # The two audit rows correlated to the deleted TaskLog
-        # survive with ``task_log_id`` NULL.
+        # The two audit rows correlated to the deleted TaskRun
+        # survive with ``task_run_id`` NULL.
         correlated = (
             verify.query(PipelineTransitionLog)
             .filter(PipelineTransitionLog.id.in_((analyze_audit_id, task_audit_id)))
             .order_by(PipelineTransitionLog.id.asc())
             .all()
         )
-        assert len(correlated) == 2, "audit rows must outlive the task_log cleanup"
-        assert {row.task_log_id for row in correlated} == {None}
+        assert len(correlated) == 2, "audit rows must outlive the task_run cleanup"
+        assert {row.task_run_id for row in correlated} == {None}
 
-        # The uncorrelated audit row (no task_log_id) survives
+        # The uncorrelated audit row (no task_run_id) survives
         # untouched. ``aggregate_id`` is preserved so a post-mortem
         # replay still works.
         unrelated = verify.query(PipelineTransitionLog).filter_by(id=seal_audit_id).one()
-        assert unrelated.task_log_id is None
+        assert unrelated.task_run_id is None
         assert unrelated.aggregate_id == video_session_id
 
         # Total: 3 audit rows preserved.
@@ -442,22 +442,22 @@ def test_transition_audit_is_append_only_no_update_semantics(
 # ---------------------------------------------------------------------------
 
 
-def test_fk_to_task_log_set_null_on_delete_pg(
+def test_fk_to_task_run_set_null_on_delete_pg(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """The FK to ``task_log`` is nullable, ``ON DELETE SET NULL`` —
-    a direct INSERT with ``task_log_id=NULL`` is accepted, and a
-    direct ``DELETE FROM task_log`` NULLs the audit's ``task_log_id``
+    """The FK to ``task_run`` is nullable, ``ON DELETE SET NULL`` —
+    a direct INSERT with ``task_run_id=NULL`` is accepted, and a
+    direct ``DELETE FROM task_run`` NULLs the audit's ``task_run_id``
     rather than cascading the audit row away. The CHECK constraint
     on ``aggregate_type`` rejects unknown values."""
 
-    # Direct INSERT with NULL task_log_id is accepted.
+    # Direct INSERT with NULL task_run_id is accepted.
     with Session(postgres_migrated_engine) as session:
         session.execute(
             sql_text(
                 "INSERT INTO pipeline_transition_log "
                 "(aggregate_type, aggregate_id, from_status, to_status, "
-                " reason, source, task_log_id, occurred_at, created_at, updated_at) "
+                " reason, source, task_run_id, occurred_at, created_at, updated_at) "
                 "VALUES ('VideoSession', 1, 'open', 'sealed', 'r', 's', "
                 " NULL, now(), now(), now())"
             )
@@ -471,7 +471,7 @@ def test_fk_to_task_log_set_null_on_delete_pg(
                 sql_text(
                     "INSERT INTO pipeline_transition_log "
                     "(aggregate_type, aggregate_id, from_status, to_status, "
-                    " reason, source, task_log_id, occurred_at, created_at, updated_at) "
+                    " reason, source, task_run_id, occurred_at, created_at, updated_at) "
                     "VALUES ('OutboxEvent', 1, 'pending', 'published', 'r', 's', "
                     " NULL, now(), now(), now())"
                 )
@@ -479,19 +479,19 @@ def test_fk_to_task_log_set_null_on_delete_pg(
         session.rollback()
 
     # FK SET NULL: insert two audit rows correlated to the same
-    # task_log; delete the task_log; both rows survive with
-    # task_log_id NULL.
-    task_log_id: int
+    # task_run; delete the task_run; both rows survive with
+    # task_run_id NULL.
+    task_run_id: int
     with Session(postgres_migrated_engine) as setup:
-        task_log = _new_task_log(setup)
-        task_log_id = task_log.id
+        task_run = _new_task_run(setup)
+        task_run_id = task_run.id
         setup.execute(
             sql_text(
                 "INSERT INTO pipeline_transition_log "
                 "(aggregate_type, aggregate_id, from_status, to_status, "
-                " reason, source, task_log_id, occurred_at, created_at, updated_at) "
+                " reason, source, task_run_id, occurred_at, created_at, updated_at) "
                 "VALUES (:agg_type, :agg_id, :fs, :ts, :reason, :source, "
-                " :task_log_id, now(), now(), now())"
+                " :task_run_id, now(), now(), now())"
             ),
             [
                 {
@@ -501,7 +501,7 @@ def test_fk_to_task_log_set_null_on_delete_pg(
                     "ts": "sealed",
                     "reason": "r1",
                     "source": "s1",
-                    "task_log_id": task_log_id,
+                    "task_run_id": task_run_id,
                 },
                 {
                     "agg_type": "VideoSession",
@@ -510,7 +510,7 @@ def test_fk_to_task_log_set_null_on_delete_pg(
                     "ts": "sealed",
                     "reason": "r2",
                     "source": "s2",
-                    "task_log_id": task_log_id,
+                    "task_run_id": task_run_id,
                 },
             ],
         )
@@ -518,8 +518,8 @@ def test_fk_to_task_log_set_null_on_delete_pg(
 
     with Session(postgres_migrated_engine) as deleter:
         deleter.execute(
-            sql_text("DELETE FROM task_log WHERE id = :id"),
-            {"id": task_log_id},
+            sql_text("DELETE FROM task_run WHERE id = :id"),
+            {"id": task_run_id},
         )
         deleter.commit()
 
@@ -531,4 +531,4 @@ def test_fk_to_task_log_set_null_on_delete_pg(
             .all()
         )
         assert len(survivors) == 2
-        assert {row.task_log_id for row in survivors} == {None}
+        assert {row.task_run_id for row in survivors} == {None}

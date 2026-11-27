@@ -13,7 +13,7 @@ The terminal status set mirrors :class:`src.core.pipeline_constants.TaskStatus`
 and is the canonical "no further transitions allowed" set used by
 both the lease verification helpers and the worker-bind stale-message
 short-circuit. It must stay in lock-step with
-:data:`src.services.pipeline_state.TASK_LOG_ALLOWED_TRANSITIONS`:
+:data:`src.services.pipeline_state.TASK_RUN_ALLOWED_TRANSITIONS`:
 every status the state-machine refuses to leave is terminal.
 """
 

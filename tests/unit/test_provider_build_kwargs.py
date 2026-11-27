@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
 from src.orchestration.qa import service as qa_service_module
 from src.orchestration.qa.schemas import QARequest
@@ -241,12 +241,12 @@ def test_summarizer_selects_and_checks_quota_then_builds_exact_gateway(
     pg_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = _seed_provider(pg_db, name="summary", purpose="qa")
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type="daily_summary_generation",
         status="running",
         lease_owner="todo-7-provider-freeze",
     )
-    pg_db.add(task_log)
+    pg_db.add(task_run)
     pg_db.flush()
     events: list[str] = []
     real_enforce_quota = summarizer.enforce_token_quota
@@ -266,7 +266,7 @@ def test_summarizer_selects_and_checks_quota_then_builds_exact_gateway(
         target_date=date(2026, 11, 25),
         queue_task_id=None,
         container=SimpleNamespace(llm_factory=factory),
-        task_log=task_log,
+        task_run=task_run,
     )
 
     assert response == {"summary_date": "2026-11-25", "event_count": 0}

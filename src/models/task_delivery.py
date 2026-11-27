@@ -11,8 +11,8 @@ class TaskDelivery(Base):
     __tablename__ = "task_delivery"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    task_log_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("task_log.id", ondelete="CASCADE"), nullable=False, unique=True
+    task_run_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("task_run.id", ondelete="CASCADE"), nullable=False, unique=True
     )
     task_name: Mapped[str] = mapped_column(String(255), nullable=False)
     queue: Mapped[str] = mapped_column(String(64), nullable=False)

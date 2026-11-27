@@ -2,7 +2,7 @@
 
 The Celery tasks in :mod:`src.tasks.session_build` are thin wrappers
 that open a :func:`task_db_session` and delegate the entire pipeline
-(TaskLog binding, scan-window policy, the five stages, TaskLog
+(TaskRun binding, scan-window policy, the five stages, TaskRun
 finalize, analyzer dispatch) to this module so ``hot_build_task`` /
 ``full_build_task`` each stay a ~10-line delegate. The stages
 (discovery / dedupe / reducer / seal policy) all live in
@@ -36,12 +36,12 @@ from src.models.video_source import VideoSource
 from src.orchestration.container_holder import get_container
 from src.services.dispatch import (
     TaskCancellationRequested,
-    bind_or_create_running_task_log,
+    bind_or_create_running_task_run,
     ensure_task_not_cancelled,
-    finalize_cancelled_task_log,
-    get_task_log_for_update,
+    finalize_cancelled_task_run,
+    get_task_run_for_update,
 )
-from src.services.pipeline_state import finalize_task_log_cas
+from src.services.pipeline_state import finalize_task_run_cas
 from src.services.session_build.persistence import find_stuck_sealed_sessions
 from src.services.session_build.runner import run_full, run_hot
 from src.services.session_build.types import SealedSessionInfo
@@ -59,10 +59,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def _make_cancel_check(db: Session, task_log_id: int, source_id: int) -> Callable[[], None]:
+def _make_cancel_check(db: Session, task_run_id: int, source_id: int) -> Callable[[], None]:
     def _inner() -> None:
         ensure_task_not_cancelled(
-            db, task_log_id, default_message=f"Build cancelled for source {source_id}"
+            db, task_run_id, default_message=f"Build cancelled for source {source_id}"
         )
 
     return _inner
@@ -135,7 +135,7 @@ def _stuck_sealed_envelopes(db: Session, source_id: int) -> list[SealedSessionIn
     Self-heal for the split-commit failure where a build's seal
     transition committed but the analyzer dispatch did not (worker
     death or a swallowed dispatch error): those sessions sit in
-    ``SEALED`` with no ``session_analysis`` TaskLog and no other
+    ``SEALED`` with no ``session_analysis`` TaskRun and no other
     mechanism would ever re-dispatch them.
     """
     return [
@@ -149,7 +149,7 @@ def _stuck_sealed_envelopes(db: Session, source_id: int) -> list[SealedSessionIn
 
 
 # ---------------------------------------------------------------------------
-# Shared task body: TaskLog lifecycle + cancel/failure handling.
+# Shared task body: TaskRun lifecycle + cancel/failure handling.
 # ---------------------------------------------------------------------------
 
 
@@ -163,7 +163,7 @@ def _success_message(scan_mode_label: str, build_result: Any) -> str:
     )
 
 
-def _run_with_task_log_lifecycle(
+def _run_with_task_run_lifecycle(
     db: Session,
     *,
     scan_mode: str,
@@ -172,22 +172,22 @@ def _run_with_task_log_lifecycle(
     queue_task_id: str,
     run_builder: Callable[[Session, Callable[[], None]], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run the TaskLog lifecycle around ``run_builder`` on the caller's ``db``.
+    """Run the TaskRun lifecycle around ``run_builder`` on the caller's ``db``.
 
     The caller (task entry) owns the ``task_db_session``; this helper
-    binds the TaskLog, runs ``run_builder``, finalizes it, and handles
+    binds the TaskRun, runs ``run_builder``, finalizes it, and handles
     the shared ``TaskCancellationRequested`` / ``Exception`` envelope.
     """
-    task_log = bind_or_create_running_task_log(
+    task_run = bind_or_create_running_task_run(
         db,
         queue_task_id=queue_task_id or None,
         task_type=TaskType.SESSION_BUILD,
         task_target_id=source_id,
         detail_json={"scan_mode": scan_mode, "source_id": source_id},
     )
-    if task_log is None:
+    if task_run is None:
         logger.warning(
-            "Stale %s build message %s for source %s; task log already finalized, skipping",
+            "Stale %s build message %s for source %s; task run already finalized, skipping",
             scan_mode,
             queue_task_id,
             source_id,
@@ -196,17 +196,17 @@ def _run_with_task_log_lifecycle(
     db.commit()
 
     try:
-        cancel_check = _make_cancel_check(db, task_log.id, source_id)
+        cancel_check = _make_cancel_check(db, task_run.id, source_id)
         outcome = run_builder(db, cancel_check)
         if "skipped" in outcome:
             skip_reason = str(outcome.get("reason") or "skipped")
-            finalize_task_log_cas(
+            finalize_task_run_cas(
                 db,
-                task_log.id,
+                task_run.id,
                 TaskStatus.RUNNING,
                 TaskStatus.SKIPPED,
                 reason="session_build_skipped",
-                source="run_with_task_log_lifecycle",
+                source="run_with_task_run_lifecycle",
                 message=f"{scan_mode_label} build skipped: {skip_reason}",
                 detail_json={
                     "scan_mode": scan_mode,
@@ -214,14 +214,14 @@ def _run_with_task_log_lifecycle(
                     "skipped": True,
                     "reason": skip_reason,
                 },
-                lease_owner=task_log.lease_owner,
+                lease_owner=task_run.lease_owner,
             )
             db.commit()
             return outcome
 
         build_result = outcome["result"]
         # Sessions this build just sealed are SEALED inside this
-        # transaction and carry no TaskLog yet; exclude them so the
+        # transaction and carry no TaskRun yet; exclude them so the
         # stuck-sweep count and the dispatch list do not double them.
         fresh_ids = {info.session_id for info in build_result.sealed_sessions}
         stuck_envelopes = [
@@ -229,13 +229,13 @@ def _run_with_task_log_lifecycle(
             for envelope in _stuck_sealed_envelopes(db, source_id)
             if envelope.session_id not in fresh_ids
         ]
-        finalized = finalize_task_log_cas(
+        finalized = finalize_task_run_cas(
             db,
-            task_log.id,
+            task_run.id,
             TaskStatus.RUNNING,
             TaskStatus.SUCCESS,
             reason="session_build_completed",
-            source="run_with_task_log_lifecycle",
+            source="run_with_task_run_lifecycle",
             message=_success_message(scan_mode_label, build_result),
             detail_json={
                 "scan_mode": scan_mode,
@@ -251,15 +251,15 @@ def _run_with_task_log_lifecycle(
         )
         if not finalized.applied:
             logger.warning(
-                "%s build task_log %s already terminal (recovery won the CAS); "
+                "%s build task_run %s already terminal (recovery won the CAS); "
                 "build result for source %s kept, terminal stamps skipped",
                 scan_mode_label,
-                task_log.id,
+                task_run.id,
                 source_id,
             )
         # Dispatch before the commit: seal and analyzer handoff commit
         # atomically, so a worker death can no longer leave a session
-        # SEALED without an analysis TaskLog.
+        # SEALED without an analysis TaskRun.
         dispatched = _dispatch_analysis_for_sealed(
             db, [*build_result.sealed_sessions, *stuck_envelopes]
         )
@@ -276,10 +276,10 @@ def _run_with_task_log_lifecycle(
     except TaskCancellationRequested as exc:
         logger.info("%s build task cancelled for source %s", scan_mode_label, source_id)
         db.rollback()
-        refreshed = get_task_log_for_update(db, task_log.id)
+        refreshed = get_task_run_for_update(db, task_run.id)
         if refreshed is None:
             raise
-        finalize_cancelled_task_log(
+        finalize_cancelled_task_run(
             db,
             refreshed,
             str(exc),
@@ -291,13 +291,13 @@ def _run_with_task_log_lifecycle(
     except Exception as exc:
         logger.exception("Failed %s build for source %s", scan_mode_label, source_id)
         db.rollback()
-        finalize_task_log_cas(
+        finalize_task_run_cas(
             db,
-            task_log.id,
+            task_run.id,
             TaskStatus.RUNNING,
             TaskStatus.FAILED,
             reason="session_build_failed",
-            source="run_with_task_log_lifecycle",
+            source="run_with_task_run_lifecycle",
             message=str(exc),
         )
         db.commit()
@@ -369,7 +369,7 @@ def run_hot_build(
     queue_task_id: str,
 ) -> dict[str, Any]:
     """HOT-mode orchestration: heartbeat-driven scan of recent files."""
-    return _run_with_task_log_lifecycle(
+    return _run_with_task_run_lifecycle(
         db,
         scan_mode=ScanMode.HOT,
         scan_mode_label="Hot",
@@ -386,7 +386,7 @@ def run_full_build(
     queue_task_id: str,
 ) -> dict[str, Any]:
     """FULL-mode orchestration: user-driven scan to the hot boundary."""
-    return _run_with_task_log_lifecycle(
+    return _run_with_task_run_lifecycle(
         db,
         scan_mode=ScanMode.FULL,
         scan_mode_label="Full",

@@ -30,7 +30,7 @@ class AnalysisStageError(Exception):
 class LateWorkerFencingError(AnalysisStageError):
     """The worker's claim has been invalidated by a recovery take-over.
 
-    Raised by the checkpoint / finalize stages when the TaskLog gate
+    Raised by the checkpoint / finalize stages when the TaskRun gate
     (``status = RUNNING`` + ``lease_owner`` captured by :func:`claim`)
     or the checkpoint-level guards (run id / input fingerprint) fail
     at write time. Callers must treat this as a no-op: the new worker

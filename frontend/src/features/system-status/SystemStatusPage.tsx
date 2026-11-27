@@ -56,13 +56,13 @@ export function SystemStatusPage() {
 
     const now = query.dataUpdatedAt || 0
 
-    const latestBuild = query.data.taskLogs.find((item) => item.task_type === 'session_build')
-    const latestAnalysis = query.data.taskLogs.find((item) => item.task_type === 'session_analysis')
-    const latestSummary = query.data.taskLogs.find(
+    const latestBuild = query.data.taskRuns.find((item) => item.task_type === 'session_build')
+    const latestAnalysis = query.data.taskRuns.find((item) => item.task_type === 'session_analysis')
+    const latestSummary = query.data.taskRuns.find(
       (item) => item.task_type === 'daily_summary_generation',
     )
 
-    const failedCount24h = query.data.taskLogs.filter((item) => {
+    const failedCount24h = query.data.taskRuns.filter((item) => {
       if (item.status !== 'failed') {
         return false
       }
@@ -73,7 +73,7 @@ export function SystemStatusPage() {
       return now - createdAt.getTime() <= 24 * 60 * 60 * 1000
     }).length
 
-    const recentFailedTasks = query.data.taskLogs
+    const recentFailedTasks = query.data.taskRuns
       .filter((item) => item.status === 'failed')
       .slice(0, 3)
 
@@ -386,7 +386,7 @@ export function SystemStatusPage() {
 
         <div className="row-actions">
           <button className="ghost" onClick={() => navigate('/tasks')}>
-            {t('system_status.view_task_logs')}
+            {t('system_status.view_task_runs')}
           </button>
           <button className="ghost" onClick={() => navigate('/events')}>
             {t('system_status.view_events')}

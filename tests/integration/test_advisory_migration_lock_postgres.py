@@ -122,7 +122,7 @@ def test_concurrent_bootstrap_serializes_and_migrates_once(
         assert len(migrator_tags) == 1, "exactly one attempt should own the migration"
         assert _current_revision(engine) == get_expected_alembic_revision()
         table_names = set(inspect(engine).get_table_names())
-        for expected in ("video_source", "video_session", "event_record", "task_log"):
+        for expected in ("video_source", "video_session", "event_record", "task_run"):
             assert expected in table_names
     finally:
         _drop_schema_engine(postgres_database_url, schema, engine)

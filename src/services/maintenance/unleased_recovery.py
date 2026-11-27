@@ -3,7 +3,7 @@
 The :mod:`.unleased_recovery` policy handles the "broker message was
 lost / worker never picked up the task" case. It is a self-contained
 policy module so the heartbeat aggregator can call it independently
-and the unit tests can pin its behaviour against a minimal TaskLog
+and the unit tests can pin its behaviour against a minimal TaskRun
 table.
 
 The two policies:
@@ -27,7 +27,7 @@ Each helper returns the deterministic ``int`` counter the heartbeat
 aggregator reports as ``pending_recovered``.
 
 Daily-summary attempts are **not** terminalized here by design: a
-PENDING ``TaskLog`` never has a correlated
+PENDING ``TaskRun`` never has a correlated
 ``DailySummaryGenerationAttempt`` — the worker claims the attempt only
 after binding the row to RUNNING — so the attempt watchdog lives
 exclusively in :mod:`.running_lease_recovery` (its
@@ -56,7 +56,7 @@ from src.core.celery_app import celery_app
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.core.time_utils import _as_utc
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
 from src.services.pipeline_state import apply_task_status
@@ -89,20 +89,20 @@ def recover_unleased_pending_tasks(
     (``celery_app.control.revoke``) is issued when ``queue_task_id``
     is set so a late broker delivery cannot re-bind and resurrect the
     timed-out row via
-    :func:`src.services.dispatch.worker_bind.bind_or_create_running_task_log`'s
+    :func:`src.services.dispatch.worker_bind.bind_or_create_running_task_run`'s
     queue_task_id path.
 
     Returns the deterministic count of rows this call recovered.
     """
     unleased_before = now - timedelta(seconds=settings.PENDING_UNLEASED_TIMEOUT_SECONDS)
     pending_tasks = (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.status == TaskStatus.PENDING,
-            TaskLog.lease_expires_at.is_(None),
-            TaskLog.created_at <= unleased_before,
+            TaskRun.status == TaskStatus.PENDING,
+            TaskRun.lease_expires_at.is_(None),
+            TaskRun.created_at <= unleased_before,
         )
-        .order_by(TaskLog.created_at.asc())
+        .order_by(TaskRun.created_at.asc())
         .with_for_update()
         .all()
     )
@@ -163,9 +163,9 @@ def recover_orphan_pending_tasks(
     recovered = recover_unleased_pending_tasks(db, now)
     stale_before = now - timedelta(seconds=settings.ANALYSIS_PENDING_GRACE_SECONDS)
     pending_tasks = (
-        db.query(TaskLog)
-        .filter(TaskLog.status == TaskStatus.PENDING, TaskLog.created_at <= stale_before)
-        .order_by(TaskLog.created_at.asc())
+        db.query(TaskRun)
+        .filter(TaskRun.status == TaskStatus.PENDING, TaskRun.created_at <= stale_before)
+        .order_by(TaskRun.created_at.asc())
         .with_for_update()
         .all()
     )
@@ -194,7 +194,7 @@ def recover_orphan_pending_tasks(
                     applied = True
         except Exception:
             logger.exception(
-                "Orphan-pending recovery failed for task_log_id=%s task_type=%s; sweep continues",
+                "Orphan-pending recovery failed for task_run_id=%s task_type=%s; sweep continues",
                 item.id,
                 item.task_type,
             )

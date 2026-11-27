@@ -23,9 +23,9 @@ cover the PG-specific behaviour the unit tests in
   assertion);
 * the schedule one-shot gate (``has_generation_attempt_or_summary``):
   only a published summary or an attempt row (active or terminal)
-  skips the scheduled dispatch — a bare TaskLog never does;
+  skips the scheduled dispatch — a bare TaskRun never does;
 * ``claim.created`` honoured by the pipeline: a losing run finalizes
-  its own TaskLog as SKIPPED (never SUCCESS) and never touches the
+  its own TaskRun as SKIPPED (never SUCCESS) and never touches the
   winner's attempt.
 
 The PG isolation contract (one ``vd_test_<uuid>`` schema per
@@ -48,7 +48,7 @@ import src.models  # noqa: F401  (registers every model on Base.metadata)
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.llm_provider import LLMProvider
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
 from src.orchestration.summary_publication import (
@@ -81,7 +81,7 @@ def _truncate_summarizer_tables(postgres_migrated_engine: Engine) -> None:
         conn.execute(
             sql_text("TRUNCATE TABLE daily_summary_generation_attempt RESTART IDENTITY CASCADE")
         )
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
 
 
 def _session_factory(engine: Engine) -> sessionmaker[Session]:
@@ -108,18 +108,18 @@ def _seed_qa_provider(db: Session) -> None:
     db.commit()
 
 
-def _seed_task_log(db: Session) -> TaskLog:
-    task_log = TaskLog(task_type="daily_summary_generation", status="running")
-    db.add(task_log)
+def _seed_task_run(db: Session) -> TaskRun:
+    task_run = TaskRun(task_type="daily_summary_generation", status="running")
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _seed_running_attempt(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     target: date,
     attempt_no: int = 1,
     status: str = DailySummaryAttemptStatus.RUNNING.value,
@@ -129,7 +129,7 @@ def _seed_running_attempt(
         summary_date=target,
         attempt_no=attempt_no,
         status=status,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         triggered_by="pg-unit",
         started_at=now,
         claimed_at=now,
@@ -172,13 +172,13 @@ def test_pg_partial_unique_index_serialises_active_attempts(
     factory = _session_factory(postgres_migrated_engine)
     db_a = factory()
     try:
-        task_log = _seed_task_log(db_a)
+        task_run = _seed_task_run(db_a)
         repo_a = DailySummaryAttemptRepository(db_a)
         outcome_a = claim_attempt(
             repo_a,
             summary_date=date(2026, 9, 2),
             triggered_by="pg-unit",
-            task_log_id=int(task_log.id),
+            task_run_id=int(task_run.id),
         )
         db_a.commit()
         assert outcome_a.created is True
@@ -188,13 +188,13 @@ def test_pg_partial_unique_index_serialises_active_attempts(
 
     db_b = factory()
     try:
-        task_log = _seed_task_log(db_b)
+        task_run = _seed_task_run(db_b)
         repo_b = DailySummaryAttemptRepository(db_b)
         outcome_b = claim_attempt(
             repo_b,
             summary_date=date(2026, 9, 2),
             triggered_by="pg-unit",
-            task_log_id=int(task_log.id),
+            task_run_id=int(task_run.id),
         )
         db_b.commit()
         assert outcome_b.created is False
@@ -217,15 +217,15 @@ def test_pg_publish_then_cancel_keeps_previous_good_summary(
     db = factory()
     try:
         _seed_qa_provider(db)
-        task_log = _seed_task_log(db)
-        attempt = _seed_running_attempt(db, task_log_id=int(task_log.id), target=date(2026, 9, 2))
+        task_run = _seed_task_run(db)
+        attempt = _seed_running_attempt(db, task_run_id=int(task_run.id), target=date(2026, 9, 2))
 
         publish_daily_summary(
             db,
             PublishDailySummaryCommand(
                 summary_date=date(2026, 9, 2),
                 attempt_id=int(attempt.id),
-                task_log_id=int(task_log.id),
+                task_run_id=int(task_run.id),
                 summary_content_json=_sample_content(),
             ),
         )
@@ -238,10 +238,10 @@ def test_pg_publish_then_cancel_keeps_previous_good_summary(
         # Spawn a *new* attempt for the same date — the previous row
         # is in ``succeeded`` so the partial unique index lets a new
         # row in.
-        new_task_log = _seed_task_log(db)
+        new_task_run = _seed_task_run(db)
         new_attempt = _seed_running_attempt(
             db,
-            task_log_id=int(new_task_log.id),
+            task_run_id=int(new_task_run.id),
             target=date(2026, 9, 2),
             attempt_no=2,
         )
@@ -270,23 +270,23 @@ def test_pg_failed_attempt_preserves_prior_summary(
     db = factory()
     try:
         _seed_qa_provider(db)
-        task_log = _seed_task_log(db)
-        attempt = _seed_running_attempt(db, task_log_id=int(task_log.id), target=date(2026, 9, 2))
+        task_run = _seed_task_run(db)
+        attempt = _seed_running_attempt(db, task_run_id=int(task_run.id), target=date(2026, 9, 2))
         publish_daily_summary(
             db,
             PublishDailySummaryCommand(
                 summary_date=date(2026, 9, 2),
                 attempt_id=int(attempt.id),
-                task_log_id=int(task_log.id),
+                task_run_id=int(task_run.id),
                 summary_content_json=_sample_content(overall="首次成功。"),
             ),
         )
         db.commit()
 
-        new_task_log = _seed_task_log(db)
+        new_task_run = _seed_task_run(db)
         new_attempt = _seed_running_attempt(
             db,
-            task_log_id=int(new_task_log.id),
+            task_run_id=int(new_task_run.id),
             target=date(2026, 9, 2),
             attempt_no=2,
         )
@@ -335,12 +335,12 @@ def test_pg_concurrent_claims_produce_one_active_attempt(
     def _worker(_: int) -> bool:
         db = factory()
         try:
-            task_log = _seed_task_log(db)
+            task_run = _seed_task_run(db)
             outcome = claim_attempt(
                 DailySummaryAttemptRepository(db),
                 summary_date=target,
                 triggered_by="pg-unit",
-                task_log_id=int(task_log.id),
+                task_run_id=int(task_run.id),
             )
             db.commit()
             return outcome.created
@@ -378,9 +378,9 @@ def test_pg_terminal_attempt_frees_date_slot_for_the_next_claim(
     try:
         target = date(2026, 9, 2)
         repo = DailySummaryAttemptRepository(db)
-        task_log = _seed_task_log(db)
+        task_run = _seed_task_run(db)
         outcome = claim_attempt(
-            repo, summary_date=target, triggered_by="manual", task_log_id=int(task_log.id)
+            repo, summary_date=target, triggered_by="manual", task_run_id=int(task_run.id)
         )
         db.commit()
         assert outcome.created is True
@@ -394,12 +394,12 @@ def test_pg_terminal_attempt_frees_date_slot_for_the_next_claim(
         )
         db.commit()
 
-        retry_task_log = _seed_task_log(db)
+        retry_task_run = _seed_task_run(db)
         retry = claim_attempt(
             repo,
             summary_date=target,
             triggered_by="manual",
-            task_log_id=int(retry_task_log.id),
+            task_run_id=int(retry_task_run.id),
         )
         db.commit()
         assert retry.created is True
@@ -410,18 +410,18 @@ def test_pg_terminal_attempt_frees_date_slot_for_the_next_claim(
 
 # ---------------------------------------------------------------------------
 # Schedule one-shot — has_generation_attempt_or_summary reads ONLY the
-# summary / attempt facts (a bare TaskLog never counts).
+# summary / attempt facts (a bare TaskRun never counts).
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.postgres
-def test_pg_has_generation_attempt_or_summary_ignores_bare_task_log(
+def test_pg_has_generation_attempt_or_summary_ignores_bare_task_run(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """A running TaskLog without an attempt no longer blocks the scheduled gate.
+    """A running TaskRun without an attempt no longer blocks the scheduled gate.
 
-    The TaskLog dedupe index serializes dispatches at INSERT time, so
-    counting TaskLog rows in the gate was a shadow fact — and counting
+    The TaskRun dedupe index serializes dispatches at INSERT time, so
+    counting TaskRun rows in the gate was a shadow fact — and counting
     SUCCESS rows blocked re-dispatch forever. Both are gone.
     """
     factory = _session_factory(postgres_migrated_engine)
@@ -429,7 +429,7 @@ def test_pg_has_generation_attempt_or_summary_ignores_bare_task_log(
     try:
         target = date(2026, 9, 2)
         db.add(
-            TaskLog(
+            TaskRun(
                 task_type="daily_summary_generation",
                 task_target_id=None,
                 dedupe_key=f"daily_summary_generation|{target.isoformat()}",
@@ -454,11 +454,11 @@ def test_pg_has_generation_attempt_or_summary_sees_any_attempt(
     try:
         active_target = date(2026, 9, 2)
         terminal_target = date(2026, 9, 3)
-        task_log = _seed_task_log(db)
-        _seed_running_attempt(db, task_log_id=int(task_log.id), target=active_target)
+        task_run = _seed_task_run(db)
+        _seed_running_attempt(db, task_run_id=int(task_run.id), target=active_target)
         attempt = _seed_running_attempt(
             db,
-            task_log_id=int(task_log.id),
+            task_run_id=int(task_run.id),
             target=terminal_target,
             status=DailySummaryAttemptStatus.FAILED.value,
         )
@@ -480,7 +480,7 @@ def test_pg_has_generation_attempt_or_summary_sees_any_attempt(
 def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """``created=False`` loser: own TaskLog SKIPPED (attempt_race), winner attempt untouched.
+    """``created=False`` loser: own TaskRun SKIPPED (attempt_race), winner attempt untouched.
 
     The winner's attempt is seeded ``claimed`` so a loser that wrongly
     called ``mark_attempt_running`` would flip it to ``running`` and
@@ -493,14 +493,14 @@ def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
     db = factory()
     try:
         target = date(2026, 9, 2)
-        winner_task_log = _seed_task_log(db)
+        winner_task_run = _seed_task_run(db)
         winner = _seed_running_attempt(
             db,
-            task_log_id=int(winner_task_log.id),
+            task_run_id=int(winner_task_run.id),
             target=target,
             status=DailySummaryAttemptStatus.CLAIMED.value,
         )
-        loser_task_log = _seed_task_log(db)
+        loser_task_run = _seed_task_run(db)
 
         # forced=True skips the pre-check so the loser reaches the claim
         # itself (the deterministic stand-in for the missed pre-check race).
@@ -509,7 +509,7 @@ def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
             target_date=target,
             queue_task_id=None,
             container=None,
-            task_log=loser_task_log,
+            task_run=loser_task_run,
             forced=True,
         )
         db.commit()
@@ -519,9 +519,9 @@ def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
         assert outcome.attempt_no == winner.attempt_no
         assert outcome.attempt_status == DailySummaryAttemptStatus.CLAIMED.value
 
-        db.refresh(loser_task_log)
-        assert loser_task_log.status == "skipped"
-        detail = loser_task_log.detail_json or {}
+        db.refresh(loser_task_run)
+        assert loser_task_run.status == "skipped"
+        detail = loser_task_run.detail_json or {}
         assert detail["skipped_duplicate"] is True
         assert detail["reason"] == "attempt_race"
 
@@ -552,16 +552,16 @@ def test_pg_already_running_fast_path_finalizes_skipped_not_success(
     db = factory()
     try:
         target = date(2026, 9, 2)
-        winner_task_log = _seed_task_log(db)
-        winner = _seed_running_attempt(db, task_log_id=int(winner_task_log.id), target=target)
-        duplicate_task_log = _seed_task_log(db)
+        winner_task_run = _seed_task_run(db)
+        winner = _seed_running_attempt(db, task_run_id=int(winner_task_run.id), target=target)
+        duplicate_task_run = _seed_task_run(db)
 
         response = run_daily_summary_generation(
             db=db,
             target_date=target,
             queue_task_id=None,
             container=None,
-            task_log=duplicate_task_log,
+            task_run=duplicate_task_run,
         )
         db.commit()
 
@@ -571,9 +571,9 @@ def test_pg_already_running_fast_path_finalizes_skipped_not_success(
             "summary_date": "2026-09-02",
         }
 
-        db.refresh(duplicate_task_log)
-        assert duplicate_task_log.status == "skipped"
-        detail = duplicate_task_log.detail_json or {}
+        db.refresh(duplicate_task_run)
+        assert duplicate_task_run.status == "skipped"
+        detail = duplicate_task_run.detail_json or {}
         assert detail["skipped_duplicate"] is True
         assert detail["reason"] == "already_running"
 

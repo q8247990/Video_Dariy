@@ -17,7 +17,7 @@ from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.mcp_call_log import McpCallLog
 from src.orchestration.qa.agent_strategy import AgentQAStrategy
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from src.services.llm_qos import record_token_usage
 
 COMMON_DEFAULT_COLUMNS = frozenset({"created_at", "updated_at"})
@@ -95,11 +95,11 @@ def _seed_provider(db: Session, name: str) -> LLMProvider:
     return provider
 
 
-def test_task_log_pending_writer_insert_columns_and_full_business_snapshot(
+def test_task_run_pending_writer_insert_columns_and_full_business_snapshot(
     pg_db: Session,
 ) -> None:
-    with _capture_insert_columns(pg_db, "task_log") as inserts:
-        row, created = create_pending_task_log(
+    with _capture_insert_columns(pg_db, "task_run") as inserts:
+        row, created = create_pending_task_run(
             pg_db,
             task_type="session_analysis",
             task_target_id=7701,

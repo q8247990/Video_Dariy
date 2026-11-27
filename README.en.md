@@ -233,16 +233,16 @@ python3 -m scripts.backup_restore_db restore --database-url "<temp-db-url>" --du
   log (`task_id == event_id`) carry the same `correlation_id`, so a single id retrieves the
   whole API → outbox → worker chain.
 - **Delivery semantics**: **at-least-once**, never exactly-once. Duplicate publishes are
-  possible and the consumer-side `bind_or_create_running_task_log` idempotency short-circuit
+  possible and the consumer-side `bind_or_create_running_task_run` idempotency short-circuit
   is the defence.
 - **Health and metrics**: `/livez` (liveness), `/readyz` (DB + Redis + alembic head), and
   `GET /metrics` (JSON: outbox lag/failure counts, task-recovery counters, checkpoint
   progress for running analyses).
-- **Transactional outbox and task lifecycle**: `TaskLog` owns the business run lifecycle,
+- **Transactional outbox and task lifecycle**: `TaskRun` owns the business run lifecycle,
   `OutboxEvent` owns the publish intent (1:1, committed atomically), and a standalone
   publisher process drives the broker. `DailySummaryGenerationAttempt` records daily-summary
   attempts (append-only); `PipelineTransitionLog` is an append-only pipeline state-machine
-  audit that survives the 7-day `TaskLog` cleanup.
+  audit that survives the 7-day `TaskRun` cleanup.
 
 ### Partial Analysis and Checkpoint Resume
 
@@ -374,7 +374,7 @@ python3 -m pytest -m postgres
 
 # Migration checks
 python3 -m alembic upgrade head
-python3 -m alembic heads   # expect 20261125_0030
+python3 -m alembic heads   # expect 20261127_0031
 
 # Code checks
 ruff check .

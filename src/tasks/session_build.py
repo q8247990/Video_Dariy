@@ -3,7 +3,7 @@
 Two thin Celery tasks sharing the same orchestrator in
 :mod:`src.tasks._session_build_orchestration`. The slim tasks
 open the ``task_db_session`` and delegate the whole pipeline
-(TaskLog binding, scan-window policy, the five stages, TaskLog
+(TaskRun binding, scan-window policy, the five stages, TaskRun
 finalize, analyzer dispatch) to the orchestration module; the
 stages (discovery / dedupe / reducer / seal policy) all live in
 :mod:`src.services.session_build` so they can be unit-tested
@@ -42,7 +42,7 @@ def full_build_task(self: Any, source_id: int) -> dict[str, Any]:
     ``task_soft_time_limit`` (3300s) would raise ``SoftTimeLimitExceeded``
     on a legitimate multi-day FULL around the 55-minute mark. The soft
     limit fires first so the orchestration's ``except Exception`` path
-    finalizes the TaskLog as FAILED before the hard kill.
+    finalizes the TaskRun as FAILED before the hard kill.
     """
     queue_task_id = str(getattr(getattr(self, "request", None), "id", "") or "")
     with pending_deliveries() as deliveries:

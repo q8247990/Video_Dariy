@@ -1,7 +1,7 @@
 """Wave 1 / Todo 6 use case unit tests.
 
 These tests prove the contract of every use case introduced under Todo
-6 — ``stop_task_log_use_case`` / ``retry_task_log_use_case`` (Task
+6 — ``stop_task_run_use_case`` / ``retry_task_run_use_case`` (Task
 cancel/retry), ``generate_entity_appearance_use_case`` (Home Profile
 vision) and the shared tool core (``ToolQueryService`` + ``dispatch_tool``
 that backs both the MCP and QA wrappers). They drive the use cases against a
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.llm_provider import LLMProvider
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.orchestration.home_profile import generate_entity_appearance_use_case
 from src.orchestration.qa.schemas import QARequest
@@ -32,8 +32,8 @@ from src.orchestration.query.tool_service import (
     dispatch_tool,
 )
 from src.orchestration.tasks import (
-    retry_task_log_use_case,
-    stop_task_log_use_case,
+    retry_task_run_use_case,
+    stop_task_run_use_case,
 )
 from tests.fakes.bootstrap_fakes import (
     FakeLLMGatewayFactory,
@@ -47,15 +47,15 @@ from tests.support.bootstrap import bootstrap_for_tests
 # ---------------------------------------------------------------------------
 
 
-def _seed_task_log(
+def _seed_task_run(
     db: Session,
     *,
     status: str,
     queue_task_id: str | None = None,
     task_type: str = TaskType.SESSION_BUILD,
     task_target_id: int | None = None,
-) -> TaskLog:
-    log = TaskLog(
+) -> TaskRun:
+    log = TaskRun(
         task_type=task_type,
         task_target_id=task_target_id,
         queue_task_id=queue_task_id,
@@ -71,33 +71,33 @@ def _seed_task_log(
 # ---------------------------------------------------------------------------
 
 
-def test_stop_task_log_use_case_invokes_task_control_with_terminate(pg_db: Session) -> None:
-    log = _seed_task_log(pg_db, status=TaskStatus.RUNNING, queue_task_id="running-task")
+def test_stop_task_run_use_case_invokes_task_control_with_terminate(pg_db: Session) -> None:
+    log = _seed_task_run(pg_db, status=TaskStatus.RUNNING, queue_task_id="running-task")
     fake_task_control = FakeTaskControl()
     container = bootstrap_for_tests(task_control=fake_task_control)
 
-    result = stop_task_log_use_case(
+    result = stop_task_run_use_case(
         db=pg_db,
-        task_log_id=log.id,
+        task_run_id=log.id,
         locale="zh-CN",
         container=container,
     )
 
     assert result.error_code == 0
     assert fake_task_control.revocations == [("running-task", True)]
-    assert result.payload["task_log_id"] == log.id
+    assert result.payload["task_run_id"] == log.id
     assert result.payload["cancel_requested"] is True
     assert result.payload["status"] == TaskStatus.RUNNING
 
 
-def test_stop_task_log_use_case_cancels_pending_without_revoke(pg_db: Session) -> None:
-    log = _seed_task_log(pg_db, status=TaskStatus.PENDING, queue_task_id=None)
+def test_stop_task_run_use_case_cancels_pending_without_revoke(pg_db: Session) -> None:
+    log = _seed_task_run(pg_db, status=TaskStatus.PENDING, queue_task_id=None)
     fake_task_control = FakeTaskControl()
     container = bootstrap_for_tests(task_control=fake_task_control)
 
-    result = stop_task_log_use_case(
+    result = stop_task_run_use_case(
         db=pg_db,
-        task_log_id=log.id,
+        task_run_id=log.id,
         locale="zh-CN",
         container=container,
     )
@@ -111,12 +111,12 @@ def test_stop_task_log_use_case_cancels_pending_without_revoke(pg_db: Session) -
     assert log.finished_at is not None
 
 
-def test_stop_task_log_use_case_returns_4002_when_missing(pg_db: Session) -> None:
+def test_stop_task_run_use_case_returns_4002_when_missing(pg_db: Session) -> None:
     container = bootstrap_for_tests()
 
-    result = stop_task_log_use_case(
+    result = stop_task_run_use_case(
         db=pg_db,
-        task_log_id=9999,
+        task_run_id=9999,
         locale="zh-CN",
         container=container,
     )
@@ -130,12 +130,12 @@ def test_stop_task_log_use_case_returns_4002_when_missing(pg_db: Session) -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_retry_task_log_use_case_returns_4002_when_missing(pg_db: Session) -> None:
+def test_retry_task_run_use_case_returns_4002_when_missing(pg_db: Session) -> None:
     container = bootstrap_for_tests()
 
-    result = retry_task_log_use_case(
+    result = retry_task_run_use_case(
         db=pg_db,
-        task_log_id=424242,
+        task_run_id=424242,
         locale="zh-CN",
         container=container,
     )
@@ -144,7 +144,7 @@ def test_retry_task_log_use_case_returns_4002_when_missing(pg_db: Session) -> No
     assert result.task_id is None
 
 
-def test_retry_task_log_use_case_dispatches_via_container(pg_db: Session) -> None:
+def test_retry_task_run_use_case_dispatches_via_container(pg_db: Session) -> None:
     source = VideoSource(
         source_name="客厅",
         camera_name="cam1",
@@ -156,7 +156,7 @@ def test_retry_task_log_use_case_dispatches_via_container(pg_db: Session) -> Non
     )
     pg_db.add(source)
     pg_db.flush()
-    log = _seed_task_log(
+    log = _seed_task_run(
         pg_db,
         status=TaskStatus.FAILED,
         task_type=TaskType.SESSION_BUILD,
@@ -170,9 +170,9 @@ def test_retry_task_log_use_case_dispatches_via_container(pg_db: Session) -> Non
     fake_dispatcher.set_next_return("dispatched-id")
     container = bootstrap_for_tests(dispatcher=fake_dispatcher)
 
-    result = retry_task_log_use_case(
+    result = retry_task_run_use_case(
         db=pg_db,
-        task_log_id=log.id,
+        task_run_id=log.id,
         locale="zh-CN",
         container=container,
     )

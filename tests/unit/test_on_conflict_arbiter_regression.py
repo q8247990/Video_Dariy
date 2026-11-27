@@ -54,10 +54,10 @@ from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskType
 from src.models.task_delivery import TaskDelivery
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from src.services.dispatch.outbox import new_task_id, record_delivery
 from src.services.dispatch.task_command import TaskCommand
-from src.services.dispatch.worker_bind import bind_or_create_running_task_log
+from src.services.dispatch.worker_bind import bind_or_create_running_task_run
 from tests.conftest import run_alembic_upgrade_head
 
 # The pg3_db fixture depends on postgres_database_url, which is not in
@@ -134,22 +134,22 @@ def _analysis_command() -> TaskCommand:
 
 
 def test_claim_insert_matches_index_under_generic_plan(generic_plan_mode: Session) -> None:
-    """create_pending_task_log (the incident path) under a forced generic plan + psycopg3."""
+    """create_pending_task_run (the incident path) under a forced generic plan + psycopg3."""
     for i in range(3):
-        task_log, created = create_pending_task_log(
+        task_run, created = create_pending_task_run(
             generic_plan_mode,
             task_type=TaskType.SESSION_ANALYSIS.value,
             task_target_id=10_000_000 + i,
             detail_json={"scan_mode": "hot"},
         )
         assert created is True
-        assert task_log.status == "pending"
+        assert task_run.status == "pending"
 
 
 def test_worker_bind_insert_matches_index_under_generic_plan(generic_plan_mode: Session) -> None:
-    """bind_or_create_running_task_log fresh-INSERT branch (forced generic plan + psycopg3)."""
+    """bind_or_create_running_task_run fresh-INSERT branch (forced generic plan + psycopg3)."""
     for i in range(3):
-        bound = bind_or_create_running_task_log(
+        bound = bind_or_create_running_task_run(
             generic_plan_mode,
             queue_task_id=f"regression-queue-{i}",
             task_type=TaskType.SESSION_ANALYSIS.value,
@@ -162,7 +162,7 @@ def test_worker_bind_insert_matches_index_under_generic_plan(generic_plan_mode: 
 def test_delivery_record_matches_index_under_generic_plan(generic_plan_mode: Session) -> None:
     """TaskDelivery INSERT (dispatch-loop statement) — forced generic plan + psycopg3."""
     for i in range(3):
-        task_log, is_new = create_pending_task_log(
+        task_run, is_new = create_pending_task_run(
             generic_plan_mode,
             task_type=TaskType.SESSION_ANALYSIS.value,
             task_target_id=30_000_000 + i,
@@ -171,7 +171,7 @@ def test_delivery_record_matches_index_under_generic_plan(generic_plan_mode: Ses
         assert is_new is True
         record_delivery(
             generic_plan_mode,
-            task_log,
+            task_run,
             TaskCommand(task_name="src.tasks.analyzer.analyze_session_task", queue="celery"),
             task_id=new_task_id(),
         )

@@ -12,7 +12,7 @@ straight from the live database:
   recovered) into ``AppRuntimeState`` under the
   ``heartbeat_last_counters`` key; this module surfaces the last
   snapshot plus a live cumulative gauge of analysis lease recoveries
-  (``COUNT(task_log WHERE recovery_attempt > 0)``).
+  (``COUNT(task_run WHERE recovery_attempt > 0)``).
 * **analysis checkpoint progress** — for each currently running
   ``session_analysis`` task, how many sub-chunks completed successfully
   out of the total allocated for the current ``analysis_run``.
@@ -44,7 +44,7 @@ from src.core.time_utils import _as_utc
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 
 #: AppRuntimeState key under which the heartbeat persists its counters.
 HEARTBEAT_COUNTERS_KEY = "heartbeat_last_counters"
@@ -91,7 +91,7 @@ def task_recovery_metrics(engine: Engine) -> dict[str, Any]:
     with engine.connect() as conn:
         leases_total = int(
             conn.execute(
-                select(func.count(TaskLog.id)).where(TaskLog.recovery_attempt > 0)
+                select(func.count(TaskRun.id)).where(TaskRun.recovery_attempt > 0)
             ).scalar_one()
             or 0
         )
@@ -102,7 +102,7 @@ def task_recovery_metrics(engine: Engine) -> dict[str, Any]:
         ).scalar_one_or_none()
     last: dict[str, Any] = counters_row if isinstance(counters_row, dict) else {}
     return {
-        # Cumulative gauge: every TaskLog that has been through analysis
+        # Cumulative gauge: every TaskRun that has been through analysis
         # lease recovery (the persistent recovery marker).
         "leases_recovered_total": leases_total,
         # Last heartbeat snapshot (counters since that specific sweep).
@@ -119,7 +119,7 @@ def task_recovery_metrics(engine: Engine) -> dict[str, Any]:
 def pending_backlog_metrics(engine: Engine, *, now: datetime | None = None) -> dict[str, Any]:
     """Return PENDING backlog gauges, including rows stuck past their grace.
 
-    Analysis ``TaskLog`` rows that sit PENDING with no lease are *not*
+    Analysis ``TaskRun`` rows that sit PENDING with no lease are *not*
     auto-recovered by the heartbeat any more (C-plan decision: a queued
     broker message cannot be distinguished from a lost one by age).
     They are surfaced here instead, so an operator can see a stalled
@@ -138,23 +138,23 @@ def pending_backlog_metrics(engine: Engine, *, now: datetime | None = None) -> d
     default_cutoff = current - timedelta(seconds=default_threshold)
     analysis_cutoff = current - timedelta(seconds=analysis_threshold)
     stale_cutoff = case(
-        (TaskLog.task_type == TaskType.SESSION_ANALYSIS, analysis_cutoff),
+        (TaskRun.task_type == TaskType.SESSION_ANALYSIS, analysis_cutoff),
         else_=default_cutoff,
     )
     with engine.connect() as conn:
         rows = conn.execute(
             select(
-                TaskLog.task_type,
-                func.count(TaskLog.id),
-                func.min(TaskLog.created_at),
+                TaskRun.task_type,
+                func.count(TaskRun.id),
+                func.min(TaskRun.created_at),
             )
-            .where(TaskLog.status == TaskStatus.PENDING)
-            .group_by(TaskLog.task_type)
+            .where(TaskRun.status == TaskStatus.PENDING)
+            .group_by(TaskRun.task_type)
         ).all()
         stale_rows = conn.execute(
-            select(TaskLog.task_type, func.count(TaskLog.id))
-            .where(TaskLog.status == TaskStatus.PENDING, TaskLog.created_at <= stale_cutoff)
-            .group_by(TaskLog.task_type)
+            select(TaskRun.task_type, func.count(TaskRun.id))
+            .where(TaskRun.status == TaskStatus.PENDING, TaskRun.created_at <= stale_cutoff)
+            .group_by(TaskRun.task_type)
         ).all()
     stale_by_type = {task_type: int(count or 0) for task_type, count in stale_rows}
 
@@ -207,18 +207,18 @@ def checkpoint_progress(engine: Engine) -> list[dict[str, Any]]:
     """
     with engine.connect() as conn:
         running = conn.execute(
-            select(TaskLog.task_target_id, TaskLog.id).where(
-                TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-                TaskLog.status == TaskStatus.RUNNING,
-                TaskLog.task_target_id.is_not(None),
+            select(TaskRun.task_target_id, TaskRun.id).where(
+                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+                TaskRun.status == TaskStatus.RUNNING,
+                TaskRun.task_target_id.is_not(None),
             )
         )
         running_ids = []
         by_session: dict[int, int] = {}
-        for session_id, task_log_id in running:
+        for session_id, task_run_id in running:
             if session_id is not None:
                 running_ids.append(session_id)
-                by_session.setdefault(session_id, task_log_id)
+                by_session.setdefault(session_id, task_run_id)
         progress_by_session: dict[int, dict[str, int]] = {}
         if running_ids:
             rows = conn.execute(
@@ -235,12 +235,12 @@ def checkpoint_progress(engine: Engine) -> list[dict[str, Any]]:
                 slot["total"] += int(count)
                 slot["success"] += int(count) if state == "success" else 0
     results: list[dict[str, Any]] = []
-    for session_id, task_log_id in by_session.items():
+    for session_id, task_run_id in by_session.items():
         slot = progress_by_session.get(session_id, {"success": 0, "total": 0})
         results.append(
             {
                 "session_id": session_id,
-                "task_log_id": task_log_id,
+                "task_run_id": task_run_id,
                 "completed_sub_chunks": slot["success"],
                 "total_sub_chunks": slot["total"],
             }

@@ -38,7 +38,7 @@ from src.api.v1.endpoints import video_sources
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.event_record import EventRecord
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 
@@ -209,7 +209,7 @@ def test_delete_video_source_blocks_running_task(client: TestClient, pg_db: Sess
     pg_db.add(source)
     pg_db.flush()
     pg_db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=source.id,
             status=TaskStatus.RUNNING,

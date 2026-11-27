@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -96,7 +96,7 @@ def test_build_video_source_status_paused_has_highest_priority(pg_db: Session) -
     pg_db.flush()
 
     pg_db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=source.id,
             status=TaskStatus.RUNNING,
@@ -121,7 +121,7 @@ def test_build_video_source_status_analyzing_from_tasks_or_sessions(pg_db: Sessi
     pg_db.flush()
 
     pg_db.add(
-        TaskLog(
+        TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=source.id,
             status=TaskStatus.RUNNING,
@@ -132,7 +132,7 @@ def test_build_video_source_status_analyzing_from_tasks_or_sessions(pg_db: Sessi
     running_result = build_video_source_status(db=pg_db, source_id=source.id)
     assert running_result["analysis_state"] == "analyzing"
 
-    pg_db.query(TaskLog).update({"status": TaskStatus.SUCCESS})
+    pg_db.query(TaskRun).update({"status": TaskStatus.SUCCESS})
     pg_db.add(
         VideoSession(
             source_id=source.id,

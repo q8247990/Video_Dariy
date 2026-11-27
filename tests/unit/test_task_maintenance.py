@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -64,7 +64,7 @@ def test_worker_loss_after_checkpoint_auto_resumes_exactly_once(
         db.add(session)
         db.flush()
 
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.RUNNING,
@@ -72,7 +72,7 @@ def test_worker_loss_after_checkpoint_auto_resumes_exactly_once(
             last_heartbeat_at=datetime.now(timezone.utc) - timedelta(hours=2),
             lease_expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
         )
-        db.add(task_log)
+        db.add(task_run)
         db.add(
             SessionAnalysisCheckpoint(
                 session_id=session.id,
@@ -94,9 +94,9 @@ def test_worker_loss_after_checkpoint_auto_resumes_exactly_once(
         db.commit()
 
         assert count == 1
-        db.refresh(task_log)
+        db.refresh(task_run)
         db.refresh(session)
-        assert task_log.status == TaskStatus.TIMEOUT
+        assert task_run.status == TaskStatus.TIMEOUT
         assert session.analysis_status == SessionAnalysisStatus.SEALED
         assert len(dispatcher.dispatched_analyze_session) == 1
 
@@ -112,7 +112,7 @@ def test_healthy_queued_pending_task_is_not_falsely_timed_out(
     session_factory = pg_db_factory
     db: Session = session_factory()
     try:
-        pending = TaskLog(
+        pending = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=1,
             status=TaskStatus.PENDING,
@@ -140,7 +140,7 @@ def test_unleased_stale_build_task_times_out_and_revokes(
     session_factory = pg_db_factory
     db: Session = session_factory()
     try:
-        pending = TaskLog(
+        pending = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=1,
             status=TaskStatus.PENDING,
@@ -176,7 +176,7 @@ def test_unleased_analysis_within_vision_grace_is_not_touched(
     session_factory = pg_db_factory
     db: Session = session_factory()
     try:
-        pending = TaskLog(
+        pending = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=1,
             status=TaskStatus.PENDING,
@@ -222,7 +222,7 @@ def test_unleased_analysis_past_grace_is_not_requeued(
         )
         db.add(session)
         db.flush()
-        pending = TaskLog(
+        pending = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.PENDING,
@@ -276,7 +276,7 @@ def test_cancelled_analysis_is_not_auto_resumed(
         )
         db.add(session)
         db.flush()
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.RUNNING,
@@ -285,7 +285,7 @@ def test_cancelled_analysis_is_not_auto_resumed(
             started_at=datetime.now(timezone.utc) - timedelta(hours=2),
             lease_expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
         dispatcher = _bind_fake_dispatcher(monkeypatch)
 
@@ -298,9 +298,9 @@ def test_cancelled_analysis_is_not_auto_resumed(
         assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
         assert len(dispatcher.dispatched_analyze_session) == 0
         db.commit()
-        db.refresh(task_log)
+        db.refresh(task_run)
         db.refresh(session)
-        assert task_log.status == TaskStatus.CANCELLED
+        assert task_run.status == TaskStatus.CANCELLED
         assert session.analysis_status == SessionAnalysisStatus.SEALED
     finally:
         db.close()
@@ -331,7 +331,7 @@ def test_exhausted_recovery_budget_records_terminal_reason(
         )
         db.add(session)
         db.flush()
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.RUNNING,
@@ -339,16 +339,16 @@ def test_exhausted_recovery_budget_records_terminal_reason(
             started_at=datetime.now(timezone.utc) - timedelta(hours=2),
             lease_expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
         dispatcher = _bind_fake_dispatcher(monkeypatch)
 
         assert recover_timed_out_tasks(db, datetime.now(timezone.utc), dispatcher=dispatcher) == 1
         db.commit()
 
-        db.refresh(task_log)
-        assert task_log.status == TaskStatus.TIMEOUT
-        assert task_log.message == f"Automatic recovery limit reached for session {session.id}"
+        db.refresh(task_run)
+        assert task_run.status == TaskStatus.TIMEOUT
+        assert task_run.message == f"Automatic recovery limit reached for session {session.id}"
         assert len(dispatcher.dispatched_analyze_session) == 0
     finally:
         db.close()
@@ -364,7 +364,7 @@ def _seed_stale_analysis_run(
     now: datetime,
     *,
     queue_task_id: str,
-) -> tuple[VideoSession, TaskLog]:
+) -> tuple[VideoSession, TaskRun]:
     """One RUNNING analysis row whose lease + timeout window have both expired."""
     source = VideoSource(
         source_name=f"cam-{queue_task_id}",
@@ -384,7 +384,7 @@ def _seed_stale_analysis_run(
     )
     db.add(session)
     db.flush()
-    task_log = TaskLog(
+    task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
         task_target_id=session.id,
         status=TaskStatus.RUNNING,
@@ -393,9 +393,9 @@ def _seed_stale_analysis_run(
         last_heartbeat_at=now - timedelta(hours=2),
         lease_expires_at=now - timedelta(hours=1),
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    return session, task_log
+    return session, task_run
 
 
 def test_lease_sweep_dispatcher_error_rolls_back_only_its_own_row(
@@ -494,8 +494,8 @@ def test_lease_sweep_cas_loss_does_not_abort_sweep(
         def racing_revoke(task_id: str, **kwargs: object) -> None:
             if kwargs.get("terminate") and task_id == "queue-race-c":
                 db.execute(
-                    update(TaskLog)
-                    .where(TaskLog.id == ids["c"])
+                    update(TaskRun)
+                    .where(TaskRun.id == ids["c"])
                     .values(status=TaskStatus.SUCCESS, finished_at=now),
                     execution_options={"synchronize_session": False},
                 )
@@ -526,7 +526,7 @@ def test_lease_sweep_cas_loss_does_not_abort_sweep(
         transition_counts = dict(
             db.query(PipelineTransitionLog.aggregate_id, func.count(PipelineTransitionLog.id))
             .filter(
-                PipelineTransitionLog.aggregate_type == "TaskLog",
+                PipelineTransitionLog.aggregate_type == "TaskRun",
                 PipelineTransitionLog.aggregate_id.in_(list(ids.values())),
             )
             .group_by(PipelineTransitionLog.aggregate_id)

@@ -4,29 +4,29 @@ Why this table exists
 =====================
 
 ``src/services/pipeline_state.py`` already enforces the legal transition
-sets for ``VideoSession`` and ``TaskLog`` aggregates — every successful
+sets for ``VideoSession`` and ``TaskRun`` aggregates — every successful
 compare-and-set call also embeds a single ``detail_json["transition"]``
-record on the ``TaskLog`` row that triggered it. That history is not
+record on the ``TaskRun`` row that triggered it. That history is not
 enough as the only audit trail for two reasons:
 
-1. ``detail_json`` lives **on** the ``TaskLog`` that drove the
-   transition. When the transition happens with no ``TaskLog``
-   (the task log can be ``None`` for session transitions during
+1. ``detail_json`` lives **on** the ``TaskRun`` that drove the
+   transition. When the transition happens with no ``TaskRun``
+   (the task run can be ``None`` for session transitions during
    sealing / scan completion), the audit metadata has nowhere to
-   land. The same is true for ``TaskLog`` transitions themselves —
+   land. The same is true for ``TaskRun`` transitions themselves —
    the before / after state is recorded on the very row whose
    mutation made the row interesting, so a post-mortem that
    discovers only the final state loses the intermediate history.
-2. ``task_log`` is pruned after 7 days by
-   ``src.services.maintenance.cleanup_old_task_logs``. Any
-   audit data that lives on the ``TaskLog`` row goes with it, which
+2. ``task_run`` is pruned after 7 days by
+   ``src.services.maintenance.cleanup_old_task_runs``. Any
+   audit data that lives on the ``TaskRun`` row goes with it, which
    defeats the whole point of having an audit trail for the
    pipeline state machine.
 
 This table is the durable, append-only counter-part: every successful
 CAS transition writes one row. Rows are never updated, never deleted
-in normal operation, and the ``task_log_id`` FK is ``ON DELETE SET
-NULL`` so the 7-day ``task_log`` cleanup NULLs the correlation id
+in normal operation, and the ``task_run_id`` FK is ``ON DELETE SET
+NULL`` so the 7-day ``task_run`` cleanup NULLs the correlation id
 instead of cascading the audit row away. The transition history
 outlives the run that produced it.
 
@@ -39,10 +39,10 @@ The pipeline has two state machines, both defined in
 - ``VideoSession`` rows transition through
   ``OPEN → SEALED → ANALYZING → {SUCCESS, PARTIAL, FAILED, SEALED}``
   (the eleven edges in ``SESSION_ALLOWED_TRANSITIONS``).
-- ``TaskLog`` rows transition through
+- ``TaskRun`` rows transition through
   ``PENDING → {RUNNING, CANCELLED}`` and
   ``RUNNING → {SUCCESS, SKIPPED, FAILED, TIMEOUT, CANCELLED}``
-  (the seven edges in ``TASK_LOG_ALLOWED_TRANSITIONS``).
+  (the seven edges in ``TASK_RUN_ALLOWED_TRANSITIONS``).
 
 The transition audit row covers **only** these two aggregate types.
 Future aggregate types (e.g. ``outbox_event``,
@@ -56,21 +56,21 @@ Field contract
 Column                Type                  Notes
 ====================  ====================  ===================================
 ``id``                BIGSERIAL PK          surrogate; opaque to callers
-``aggregate_type``    TEXT(32)              ``"VideoSession"`` / ``"TaskLog"``
+``aggregate_type``    TEXT(32)              ``"VideoSession"`` / ``"TaskRun"``
 ``aggregate_id``      BIGINT                PK value of the aggregate row
 ``from_status``       TEXT(32)              pre-transition status literal
 ``to_status``         TEXT(32)              post-transition status literal
 ``reason``            TEXT(128) NULL        short operator / system reason
 ``source``            TEXT(64)              caller identity (function / module)
-``task_log_id``       BIGINT FK → task_log  ``ON DELETE SET NULL``, NULL when
-                       NULL                  transition had no driving TaskLog
+``task_run_id``       BIGINT FK → task_run  ``ON DELETE SET NULL``, NULL when
+                       NULL                  transition had no driving TaskRun
 ``occurred_at``       TIMESTAMPTZ           ``NOW()`` default; transition time
 ``created_at``        TIMESTAMPTZ           inherited from ``Base``
 ====================  ====================  ===================================
 
 The ``aggregate_type`` / ``aggregate_id`` pair is *not* an SQL-level
 foreign key because the two ``aggregate_type`` values point at two
-different parent tables (``video_session`` and ``task_log``). The pair
+different parent tables (``video_session`` and ``task_run``). The pair
 is treated as a logical composite key (indexed with ``occurred_at``
 for the audit query path) and a CHECK constraint prevents typo'd
 ``aggregate_type`` values that point at neither table. The application
@@ -84,8 +84,8 @@ Index plan
 1. ``INDEX (aggregate_type, aggregate_id, occurred_at)`` — the
    "replay every transition for aggregate X, oldest first" query that
    the audit / post-mortem code uses to reconstruct the state history.
-2. ``INDEX (task_log_id, occurred_at)`` — "every transition triggered
-   by TaskLog Y in order" path; the correlation is NULLed by the
+2. ``INDEX (task_run_id, occurred_at)`` — "every transition triggered
+   by TaskRun Y in order" path; the correlation is NULLed by the
    7-day cleanup, so this index shrinks to deletion-friendly
    fragments over time.
 
@@ -118,7 +118,7 @@ from src.models.base import Base
 #: for the CHECK constraint. Kept next to the model so the CHECK text,
 #: the migration and the application writer (:func:`record`) cannot
 #: drift silently.
-AGGREGATE_TYPE_VALUES_SQL = "'VideoSession', 'TaskLog'"
+AGGREGATE_TYPE_VALUES_SQL = "'VideoSession', 'TaskRun'"
 
 
 class PipelineTransitionLog(Base):
@@ -153,7 +153,7 @@ class PipelineTransitionLog(Base):
     # underlying enum values (the longest literal, ``SessionAnalysisStatus``
     # / ``TaskStatus``, fits inside 16 chars) — so a future status
     # rename does not require a column widening. The ``SESSION_ALLOWED_TRANSITIONS``
-    # and ``TASK_LOG_ALLOWED_TRANSITIONS`` sets are the canonical
+    # and ``TASK_RUN_ALLOWED_TRANSITIONS`` sets are the canonical
     # validators; this table just records what actually happened.
     from_status: Mapped[str] = mapped_column(String(32), nullable=False)
     to_status: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -164,12 +164,12 @@ class PipelineTransitionLog(Base):
 
     # -- correlation ---------------------------------------------------
     # Nullable + ``ON DELETE SET NULL``: the transition history must
-    # outlive the 7-day ``task_log`` cleanup, so deleting the
+    # outlive the 7-day ``task_run`` cleanup, so deleting the
     # correlation id is a no-op on the history itself (the audit row
     # keeps ``from_status`` / ``to_status`` / ``reason`` / ``source``).
-    task_log_id: Mapped[int | None] = mapped_column(
+    task_run_id: Mapped[int | None] = mapped_column(
         BigInteger,
-        ForeignKey("task_log.id", ondelete="SET NULL"),
+        ForeignKey("task_run.id", ondelete="SET NULL"),
         nullable=True,
     )
 
@@ -206,10 +206,10 @@ class PipelineTransitionLog(Base):
             "aggregate_id",
             "occurred_at",
         ),
-        # -- Correlation query: every transition triggered by TaskLog Y.
+        # -- Correlation query: every transition triggered by TaskRun Y.
         Index(
             "idx_pipeline_transition_log_task",
-            "task_log_id",
+            "task_run_id",
             "occurred_at",
         ),
     )

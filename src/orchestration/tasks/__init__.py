@@ -17,17 +17,17 @@ from holding ORM sessions across calls.
 
 from src.orchestration.tasks.use_case_retry import RetryResult, retry_task
 from src.orchestration.tasks.use_case_stop_retry import (
-    RetryTaskLogResult,
-    StopTaskLogResult,
-    retry_task_log_use_case,
-    stop_task_log_use_case,
+    RetryTaskRunResult,
+    StopTaskRunResult,
+    retry_task_run_use_case,
+    stop_task_run_use_case,
 )
 
 __all__ = [
     "RetryResult",
-    "RetryTaskLogResult",
-    "StopTaskLogResult",
+    "RetryTaskRunResult",
+    "StopTaskRunResult",
     "retry_task",
-    "retry_task_log_use_case",
-    "stop_task_log_use_case",
+    "retry_task_run_use_case",
+    "stop_task_run_use_case",
 ]

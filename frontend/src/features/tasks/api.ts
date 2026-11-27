@@ -1,15 +1,15 @@
 import { apiClient, unwrapApi } from '../../lib/axios'
-import type { PaginatedData, TaskLogItem } from '../../types/api'
+import type { PaginatedData, TaskRunItem } from '../../types/api'
 
-export type TaskLogQuery = {
+export type TaskRunQuery = {
   page: number
   pageSize: number
   taskType: string
   status: string
 }
 
-export async function getTaskLogs(query: TaskLogQuery): Promise<PaginatedData<TaskLogItem>> {
-  const response = await apiClient.get('/tasks/logs', {
+export async function getTaskRuns(query: TaskRunQuery): Promise<PaginatedData<TaskRunItem>> {
+  const response = await apiClient.get('/tasks/runs', {
     params: {
       page: query.page,
       page_size: query.pageSize,
@@ -17,20 +17,20 @@ export async function getTaskLogs(query: TaskLogQuery): Promise<PaginatedData<Ta
       status: query.status.trim() || undefined,
     },
   })
-  return unwrapApi<PaginatedData<TaskLogItem>>(response)
+  return unwrapApi<PaginatedData<TaskRunItem>>(response)
 }
 
-export async function deleteTaskLog(id: number): Promise<Record<string, never>> {
-  const response = await apiClient.delete(`/tasks/logs/${id}`)
+export async function deleteTaskRun(id: number): Promise<Record<string, never>> {
+  const response = await apiClient.delete(`/tasks/runs/${id}`)
   return unwrapApi<Record<string, never>>(response)
 }
 
-export async function stopTaskLog(id: number): Promise<{ task_log_id: number; status: string }> {
-  const response = await apiClient.post(`/tasks/logs/${id}/stop`)
-  return unwrapApi<{ task_log_id: number; status: string }>(response)
+export async function stopTaskRun(id: number): Promise<{ task_run_id: number; status: string }> {
+  const response = await apiClient.post(`/tasks/runs/${id}/stop`)
+  return unwrapApi<{ task_run_id: number; status: string }>(response)
 }
 
-export async function retryTaskLog(id: number): Promise<{ task_id: string }> {
-  const response = await apiClient.post(`/tasks/logs/${id}/retry`)
+export async function retryTaskRun(id: number): Promise<{ task_id: string }> {
+  const response = await apiClient.post(`/tasks/runs/${id}/retry`)
   return unwrapApi<{ task_id: string }>(response)
 }

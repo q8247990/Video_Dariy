@@ -1,21 +1,21 @@
-"""Worker-bind policy — bind a queue message to a TaskLog row.
+"""Worker-bind policy — bind a queue message to a TaskRun row.
 
 The worker-bind helper is the **idempotency seam** where a Celery
 ``task_id`` (the ``outbox_event.event_id`` UUID string) meets the
-``TaskLog`` lifecycle. It is called by every consumer-side Celery
+``TaskRun`` lifecycle. It is called by every consumer-side Celery
 task (``hot_build_task``, ``full_build_task``,
 ``analyze_session_task``, ``generate_daily_summary_task``) right
 after the worker picks up the message.
 
 The function has three behavioural branches:
 
-1. ``queue_task_id`` is set **and** a matching TaskLog row exists.
+1. ``queue_task_id`` is set **and** a matching TaskRun row exists.
    The row is refreshed into RUNNING if it is still active, or the
    helper returns ``None`` if the row is already terminal (the
    "stale queue message" short-circuit that prevents resurrection
    of a finalized row when a redelivered broker message races with
    the recovery policy).
-2. Otherwise the helper looks for a pending TaskLog candidate by
+2. Otherwise the helper looks for a pending TaskRun candidate by
    ``(task_type, task_target_id, dedupe_key)`` and binds the
    earliest match.
 3. Otherwise the helper creates a fresh RUNNING row in one INSERT
@@ -44,7 +44,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.services.dispatch.dedupe import _ensure_dedupe_key, ensure_dict_detail
 from src.services.dispatch.worker_bind._branches import (
     bind_existing_queue_row,
@@ -53,14 +53,14 @@ from src.services.dispatch.worker_bind._branches import (
 )
 
 
-def bind_or_create_running_task_log(
+def bind_or_create_running_task_run(
     db: Session,
     queue_task_id: str | None,
     task_type: str,
     task_target_id: int | None,
     detail_json: dict[str, Any] | None = None,
-) -> TaskLog | None:
-    """Bind ``queue_task_id`` to an active TaskLog, creating one if needed.
+) -> TaskRun | None:
+    """Bind ``queue_task_id`` to an active TaskRun, creating one if needed.
 
     The consumer-side idempotency seam: every Celery task calls this
     helper immediately after picking up the message. The returned
@@ -89,9 +89,9 @@ def bind_or_create_running_task_log(
 
     if queue_task_id:
         existing = (
-            db.query(TaskLog)
-            .filter(TaskLog.queue_task_id == queue_task_id, TaskLog.task_type == task_type)
-            .order_by(TaskLog.id.desc())
+            db.query(TaskRun)
+            .filter(TaskRun.queue_task_id == queue_task_id, TaskRun.task_type == task_type)
+            .order_by(TaskRun.id.desc())
             .first()
         )
         if existing:
@@ -109,7 +109,7 @@ def bind_or_create_running_task_log(
             if bound is not None:
                 return bound
             # Stale message path: the matched row is terminal, so
-            # there is no active TaskLog to claim. Returning ``None``
+            # there is no active TaskRun to claim. Returning ``None``
             # here matches the behaviour pin in
             # ``test_bind_running_log_skips_stale_message_for_timed_out_row``.
             return None
@@ -140,5 +140,5 @@ def bind_or_create_running_task_log(
 
 
 __all__ = [
-    "bind_or_create_running_task_log",
+    "bind_or_create_running_task_run",
 ]

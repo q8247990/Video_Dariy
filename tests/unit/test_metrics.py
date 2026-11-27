@@ -24,7 +24,7 @@ from src.db.metrics import (
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 
@@ -53,12 +53,12 @@ def _now() -> datetime:
 
 def _insert_delivery(engine, *, failed: bool, created_at: datetime) -> None:
     with Session(bind=engine) as session:
-        task_log = TaskLog(task_type="src.tasks.x", status="success")
-        session.add(task_log)
+        task_run = TaskRun(task_type="src.tasks.x", status="success")
+        session.add(task_run)
         session.flush()
         session.add(
             TaskDelivery(
-                task_log_id=task_log.id,
+                task_run_id=task_run.id,
                 task_name="src.tasks.x",
                 queue="celery",
                 args_json=[],
@@ -95,12 +95,12 @@ def test_delivery_metrics_empty_pool_has_null_lag(engine) -> None:
 def test_task_recovery_metrics_counts_recovered_and_heartbeat(engine) -> None:
     with Session(bind=engine) as session:
         session.add(
-            TaskLog(
+            TaskRun(
                 task_type="session_analysis", status="timeout", retry_count=0, recovery_attempt=2
             )
         )
         session.add(
-            TaskLog(task_type="session_build", status="success", retry_count=0, recovery_attempt=0)
+            TaskRun(task_type="session_build", status="success", retry_count=0, recovery_attempt=0)
         )
         session.add(
             AppRuntimeState(
@@ -145,7 +145,7 @@ def test_checkpoint_progress_reports_running_analysis(engine) -> None:
         session.flush()
         video_session_id = video_session.id
         session.add(
-            TaskLog(
+            TaskRun(
                 task_type="session_analysis",
                 status="running",
                 task_target_id=video_session_id,
@@ -183,11 +183,11 @@ def test_pending_backlog_flags_stale_analysis(engine) -> None:
     """Analyzer rows past the grace are reported, never auto-recovered."""
     now = _now()
     with Session(bind=engine) as session:
-        old_analysis = TaskLog(task_type="session_analysis", status="pending")
+        old_analysis = TaskRun(task_type="session_analysis", status="pending")
         old_analysis.created_at = now - timedelta(hours=2)
-        fresh_analysis = TaskLog(task_type="session_analysis", status="pending")
+        fresh_analysis = TaskRun(task_type="session_analysis", status="pending")
         fresh_analysis.created_at = now - timedelta(seconds=60)
-        fresh_build = TaskLog(task_type="session_build", status="pending")
+        fresh_build = TaskRun(task_type="session_build", status="pending")
         fresh_build.created_at = now - timedelta(seconds=100)
         session.add_all([old_analysis, fresh_analysis, fresh_build])
         session.commit()

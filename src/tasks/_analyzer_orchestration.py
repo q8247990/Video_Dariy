@@ -30,7 +30,7 @@ from typing import Any
 from src.core.pipeline_constants import SessionAnalysisStatus, SourceType, TaskStatus
 from src.db.session import task_db_session
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.orchestration.prompt.compiler import compile_video_recognition_prompt
 from src.orchestration.prompt.contracts import (
@@ -92,7 +92,7 @@ from src.services.frame_sampling.types import FrameSample
 from src.services.home_profile import build_home_context
 from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import enforce_token_quota, record_token_usage
-from src.services.pipeline_state import finalize_task_log_cas, transition_session
+from src.services.pipeline_state import finalize_task_run_cas, transition_session
 from src.services.prompt_builder.v2.video_recognition import build_strategy_note
 from src.services.provider_generation_limits import (
     get_generation_limits,
@@ -187,7 +187,7 @@ def _derive_frame_plan(
     max_output_tokens: int,
     prompt_tokens_est: int,
 ) -> tuple[FramePlan, dict[str, Any]]:
-    """Derive the frame plan + the ``TaskLog.detail_json["frame_plan"]`` payload.
+    """Derive the frame plan + the ``TaskRun.detail_json["frame_plan"]`` payload.
 
     The per-image token cost is the 1440p 16:9 box upper bound
     (:func:`conservative_tokens_per_image` over ``policy.max_edge``) — no
@@ -355,23 +355,23 @@ def _check_image_prompt_budget(
         )
 
 
-def _write_frame_plan_detail(db: Any, task_log_id: int, *, frame_plan: dict[str, Any]) -> None:
-    """Merge ``frame_plan`` into ``TaskLog.detail_json`` (other keys untouched)."""
-    row = db.query(TaskLog).filter(TaskLog.id == task_log_id).one_or_none()
+def _write_frame_plan_detail(db: Any, task_run_id: int, *, frame_plan: dict[str, Any]) -> None:
+    """Merge ``frame_plan`` into ``TaskRun.detail_json`` (other keys untouched)."""
+    row = db.query(TaskRun).filter(TaskRun.id == task_run_id).one_or_none()
     if row is None:
-        raise LateWorkerFencingError(f"TaskLog {task_log_id} disappeared during frame-plan write")
+        raise LateWorkerFencingError(f"TaskRun {task_run_id} disappeared during frame-plan write")
     detail = dict(row.detail_json) if isinstance(row.detail_json, dict) else {}
     detail["frame_plan"] = frame_plan
     row.detail_json = detail
 
 
 def _fill_frame_plan_sampler_detail(
-    db: Any, task_log_id: int, *, sampler_ms: int, frame_source: str
+    db: Any, task_run_id: int, *, sampler_ms: int, frame_source: str
 ) -> None:
     """Fill ``frame_plan.sampler_ms`` / ``frame_source`` once the sampler returns."""
-    row = db.query(TaskLog).filter(TaskLog.id == task_log_id).one_or_none()
+    row = db.query(TaskRun).filter(TaskRun.id == task_run_id).one_or_none()
     if row is None:
-        raise LateWorkerFencingError(f"TaskLog {task_log_id} disappeared during frame-plan write")
+        raise LateWorkerFencingError(f"TaskRun {task_run_id} disappeared during frame-plan write")
     detail = dict(row.detail_json) if isinstance(row.detail_json, dict) else {}
     existing = detail.get("frame_plan")
     frame_plan = dict(existing) if isinstance(existing, dict) else {}
@@ -422,16 +422,16 @@ def run_session_analysis(
             return finalize_stale_message()
         if claim is None:
             assert skip is not None
-            task_log = (
-                db.query(TaskLog)
+            task_run = (
+                db.query(TaskRun)
                 .filter_by(task_target_id=session_id, task_type="session_analysis")
-                .order_by(TaskLog.id.desc())
+                .order_by(TaskRun.id.desc())
                 .first()
             )
-            assert task_log is not None
+            assert task_run is not None
             return finalize_skip(
                 db,
-                task_log=task_log,
+                task_run=task_run,
                 session_id=session_id,
                 outcome=skip,
                 priority=priority,
@@ -440,7 +440,7 @@ def run_session_analysis(
             home_context = build_home_context(db)
             client, provider = build_provider_client(db, llm_factory=get_container().llm_factory)
         except Exception as exc:
-            # The claim (line above) already flipped the TaskLog to RUNNING;
+            # The claim (line above) already flipped the TaskRun to RUNNING;
             # a failure here (e.g. provider API-key decryption) must still
             # finalize it to FAILED or the row is stranded as a zombie
             # "running" (no finished_at/message) and the session stays
@@ -483,7 +483,7 @@ def run_session_analysis(
                     db,
                     claim=claim.to_guards(),
                     session=claim.session,
-                    task_log=claim.task_log,
+                    task_run=claim.task_run,
                     analysis_run_id=plan.analysis_run_id,
                     file_count=len(plan.sub_chunks),
                     sub_chunk_count=sub_chunk_count,
@@ -518,11 +518,11 @@ def run_session_analysis(
         return success_return
 
 
-def _claim_owns_task_log(guards: ClaimGuards) -> bool:
-    """Return True when ``guards`` still match the live TaskLog row.
+def _claim_owns_task_run(guards: ClaimGuards) -> bool:
+    """Return True when ``guards`` still match the live TaskRun row.
 
     Reads the row through a fresh session: the long-lived orchestration
-    session may hold a stale in-memory TaskLog while a recovery beat
+    session may hold a stale in-memory TaskRun while a recovery beat
     terminalizes the row from another connection. ``False`` means a
     recovery worker owns the task and every row must be left to that
     owner.
@@ -558,7 +558,7 @@ def _run_sub_chunk_loop(
     tuple.
 
     The orchestration session ``db`` stays open for the lifetime of
-    the call so the in-memory ``claim.session`` / ``claim.task_log``
+    the call so the in-memory ``claim.session`` / ``claim.task_run``
     stay attached; per-sub-chunk DB writes go through the dedicated
     :func:`_run_one_sub_chunk` helper which opens a fresh
     transaction (released between the pre / post stages so the LLM
@@ -594,13 +594,13 @@ def _run_sub_chunk_loop(
         # only one sub-chunk would otherwise have been processed.
         ensure_task_not_cancelled(
             db,
-            claim.task_log.id,
+            claim.task_run.id,
             default_message=f"Analysis cancelled for session {claim.session.id}",
         )
         for plan_item in plan.sub_chunks:
             ensure_task_not_cancelled(
                 db,
-                claim.task_log.id,
+                claim.task_run.id,
                 default_message=(
                     f"Analysis cancelled for session {claim.session.id}, "
                     f"file {plan_item.sub_chunk_index}"
@@ -669,13 +669,13 @@ def _run_sub_chunk_loop(
                 # sampler failure still leaves it in detail_json) and own
                 # the checkpoint row so the failure is fenced to a real
                 # row (checkpoint ``error`` + session ``PARTIAL``). The
-                # TaskLog gate fronts the frame_plan detail write too —
+                # TaskRun gate fronts the frame_plan detail write too —
                 # a zombie must not stamp a row recovery already owns.
                 with task_db_session() as pre_sample_db:
                     enforce_fencing(pre_sample_db, claim=guards)
                     _write_frame_plan_detail(
                         pre_sample_db,
-                        claim.task_log.id,
+                        claim.task_run.id,
                         frame_plan=frame_plan_detail,
                     )
                     claim_checkpoint_before_sampling(
@@ -689,7 +689,7 @@ def _run_sub_chunk_loop(
                 # outside this session; refresh the in-memory claim so the
                 # final finalize merge starts from current state instead of
                 # clobbering ``frame_plan``.
-                db.refresh(claim.task_log, attribute_names=["detail_json"])
+                db.refresh(claim.task_run, attribute_names=["detail_json"])
                 # Sampler call — no DB session held here (same invariant
                 # as the LLM call below).
                 frame_set = ports.frame_set(provider, file_path, frame_plan)
@@ -772,13 +772,13 @@ def _run_sub_chunk_loop(
         # roll the session back to ``SEALED`` rather than to ``PARTIAL``.
         ensure_task_not_cancelled(
             db,
-            claim.task_log.id,
+            claim.task_run.id,
             default_message=f"Analysis cancelled for session {claim.session.id}",
         )
     except TaskCancellationRequested as exc:
         return cancel_session(
             db,
-            task_log_id=claim.task_log.id,
+            task_run_id=claim.task_run.id,
             session_id=claim.session.id,
             priority=priority,
             last_chunk_index=None,
@@ -838,12 +838,12 @@ def _finalize_session_frame_budget_exhausted(
     checkpoint results are materialized (events + session projection)
     exactly like the success path, the session transitions
     ANALYZING -> PARTIAL (even when zero files were analysed), and the
-    TaskLog finalizes as SUCCESS. ``frame_budget_exhausted`` is merged
-    into ``TaskLog.detail_json`` without clobbering existing keys —
+    TaskRun finalizes as SUCCESS. ``frame_budget_exhausted`` is merged
+    into ``TaskRun.detail_json`` without clobbering existing keys —
     the analysed files' ``frame_plan`` survives.
 
     Same terminal-write ordering as :func:`finalize_session_success`:
-    the single TaskLog CAS (``RUNNING -> SUCCESS``, gated on the
+    the single TaskRun CAS (``RUNNING -> SUCCESS``, gated on the
     worker's own lease) runs first; on CAS loss nothing else is
     touched.
     """
@@ -864,9 +864,9 @@ def _finalize_session_frame_budget_exhausted(
         "files_analyzed": files_analyzed,
         "files_skipped": files_skipped,
     }
-    finalized = finalize_task_log_cas(
+    finalized = finalize_task_run_cas(
         db,
-        claim.task_log.id,
+        claim.task_run.id,
         TaskStatus.RUNNING,
         TaskStatus.SUCCESS,
         reason="frame_budget_exhausted",
@@ -890,7 +890,7 @@ def _finalize_session_frame_budget_exhausted(
         return {
             "events_created": 0,
             "skipped": True,
-            "reason": "task_log_fencing_conflict",
+            "reason": "task_run_fencing_conflict",
             "session_id": claim.session.id,
             "priority": priority,
         }
@@ -909,7 +909,7 @@ def _finalize_session_frame_budget_exhausted(
         SessionAnalysisStatus.PARTIAL,
         reason="frame_budget_exhausted",
         source="analyze_session_task",
-        task_log=claim.task_log,
+        task_run=claim.task_run,
     )
     if not completed.applied:
         # Lost race (e.g. concurrent cancel took the session): commit nothing,
@@ -922,10 +922,10 @@ def _finalize_session_frame_budget_exhausted(
             "priority": priority,
         }
     claim.session.last_analyzed_at = datetime.now(timezone.utc)
-    task_log_detail = claim.task_log.detail_json
-    merged_detail = dict(task_log_detail) if isinstance(task_log_detail, dict) else {}
+    task_run_detail = claim.task_run.detail_json
+    merged_detail = dict(task_run_detail) if isinstance(task_run_detail, dict) else {}
     merged_detail.update({"events_replaced_deleted": replaced_deleted_count})
-    claim.task_log.detail_json = merged_detail
+    claim.task_run.detail_json = merged_detail
     db.commit()
     return {
         "events_created": len(events_to_persist),
@@ -951,15 +951,15 @@ def _handle_late_worker_fencing(
     sub_chunk_count: int,
     parse_modes: list[str],
 ) -> tuple[int, list[str], bool]:
-    """Classify a checkpoint fencing failure by TaskLog ownership.
+    """Classify a checkpoint fencing failure by TaskRun ownership.
 
-    When the guards no longer match the TaskLog a recovery worker owns the
+    When the guards no longer match the TaskRun a recovery worker owns the
     task, so this worker exits without touching any row. When the guards
     still match, the failure came from a checkpoint-level race while we own
-    the lease: route it through the standard failure handler so the TaskLog
+    the lease: route it through the standard failure handler so the TaskRun
     reaches a terminal state instead of staying RUNNING (the F3 zombie).
     """
-    if not _claim_owns_task_log(guards):
+    if not _claim_owns_task_run(guards):
         logger.info(
             "Late worker detected for session %s: %s; exiting cleanly",
             claim.session.id,
@@ -1020,8 +1020,8 @@ def _handle_loop_exception(
         from src.services.analysis.claim import mark_session_sealed_for_retry
 
         mark_session_sealed_for_retry(db, claim.session.id)
-        claim.task_log.retry_count = self.request.retries + 1
-        claim.task_log.message = (
+        claim.task_run.retry_count = self.request.retries + 1
+        claim.task_run.message = (
             f"Deadlock detected, retry {self.request.retries + 1}/"
             f"{DEADLOCK_MAX_RETRIES} in {2**self.request.retries}s"
         )
@@ -1052,13 +1052,13 @@ def _handle_loop_exception(
         session_id=claim.session.id,
     )
     if current_checkpoint is not None:
-        record_partial_failure_transition(db, session=claim.session, task_log=claim.task_log)
+        record_partial_failure_transition(db, session=claim.session, task_run=claim.task_run)
     else:
-        record_failed_transition(db, session=claim.session, task_log=claim.task_log)
+        record_failed_transition(db, session=claim.session, task_run=claim.task_run)
     if is_frame_acquisition_failure(exc):
         # Frame-sampling failure counter: one per logical acquisition
         # attempt (internal sampler HTTP retries not counted). Same
-        # transaction as the checkpoint error / TaskLog FAILED writes
+        # transaction as the checkpoint error / TaskRun FAILED writes
         # above.
         record_frame_sampling_failure(db, provider_id=provider.id)
     db.commit()
@@ -1146,7 +1146,7 @@ def _run_one_sub_chunk(
         if has_frames:
             _fill_frame_plan_sampler_detail(
                 pre_db,
-                claim.task_log.id,
+                claim.task_run.id,
                 sampler_ms=sampler_elapsed_ms or 0,
                 frame_source=frame_source or "sampler",
             )
@@ -1172,7 +1172,7 @@ def _run_one_sub_chunk(
         if has_frames:
             # The sampler-detail fill committed outside this session;
             # refresh so later in-session merges keep ``frame_plan``.
-            db.refresh(claim.task_log, attribute_names=["detail_json"])
+            db.refresh(claim.task_run, attribute_names=["detail_json"])
         checkpoint_id = checkpoint.id
         prepared = _PreparedSubChunk(
             checkpoint_id=checkpoint_id,
@@ -1277,8 +1277,8 @@ def _handle_top_level_failure(
         from src.services.analysis.claim import mark_session_sealed_for_retry
 
         mark_session_sealed_for_retry(db, claim.session.id)
-        claim.task_log.retry_count = self.request.retries + 1
-        claim.task_log.message = (
+        claim.task_run.retry_count = self.request.retries + 1
+        claim.task_run.message = (
             f"Deadlock detected, retry {self.request.retries + 1}/"
             f"{DEADLOCK_MAX_RETRIES} in {2**self.request.retries}s"
         )
@@ -1310,9 +1310,9 @@ def _handle_top_level_failure(
         session_id=claim.session.id,
     )
     if current_checkpoint is not None:
-        record_partial_failure_transition(db, session=claim.session, task_log=claim.task_log)
+        record_partial_failure_transition(db, session=claim.session, task_run=claim.task_run)
     else:
-        record_failed_transition(db, session=claim.session, task_log=claim.task_log)
+        record_failed_transition(db, session=claim.session, task_run=claim.task_run)
     db.commit()
     logger.exception(
         "Failed to analyze session %s, prompt=%r, raw_response=%r",

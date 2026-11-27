@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.models.base import Base
 
 #: Literal predicate of the partial unique index
-#: ``ux_task_log_active_dedupe_key``. Used verbatim as the
+#: ``ux_task_run_active_dedupe_key``. Used verbatim as the
 #: ``ON CONFLICT … WHERE`` arbiter in the dispatch claim / worker-bind
 #: INSERTs.
 #:
@@ -33,8 +33,8 @@ from src.models.base import Base
 ACTIVE_DEDUPE_INDEX_PREDICATE = "dedupe_key IS NOT NULL AND status IN ('pending', 'running')"
 
 
-class TaskLog(Base):
-    __tablename__ = "task_log"
+class TaskRun(Base):
+    __tablename__ = "task_run"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     task_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -64,21 +64,21 @@ class TaskLog(Base):
     __table_args__ = (
         CheckConstraint(
             "status IN ('pending','running','success','skipped','failed','timeout','cancelled')",
-            name="ck_task_log_status",
+            name="ck_task_run_status",
         ),
-        Index("idx_task_log_status_type", "status", "task_type"),
-        Index("idx_task_log_created_at", "created_at"),
+        Index("idx_task_run_status_type", "status", "task_type"),
+        Index("idx_task_run_created_at", "created_at"),
         Index(
-            "idx_task_log_target_type_status_created",
+            "idx_task_run_target_type_status_created",
             "task_target_id",
             "task_type",
             "status",
             "created_at",
         ),
-        Index("idx_task_log_type_target_status", "task_type", "task_target_id", "status"),
-        Index("idx_task_log_lease_expires_at", "lease_expires_at"),
+        Index("idx_task_run_type_target_status", "task_type", "task_target_id", "status"),
+        Index("idx_task_run_lease_expires_at", "lease_expires_at"),
         Index(
-            "ux_task_log_active_dedupe_key",
+            "ux_task_run_active_dedupe_key",
             "dedupe_key",
             unique=True,
             postgresql_where=text(ACTIVE_DEDUPE_INDEX_PREDICATE),

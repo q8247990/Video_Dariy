@@ -20,7 +20,7 @@ deterministic:
   one LLM call per file;
 * limit=25, 3 files x 10 frames — exactly 2 files analysed (10+10=20, the
   third would exceed), sampler called exactly twice, session PARTIAL,
-  TaskLog detail carries
+  TaskRun detail carries
   ``frame_budget_exhausted == {limit: 25, frames_acquired: 20,
   files_analyzed: 2, files_skipped: 1}``;
 * limit=10, a file planning 15 — immediate exhausted state: zero sampler
@@ -48,7 +48,7 @@ from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -317,13 +317,13 @@ def _run_analysis(
     return session_id
 
 
-def _latest_task_log(pg_db_factory: SessionFactory, session_id: int) -> TaskLog:
+def _latest_task_run(pg_db_factory: SessionFactory, session_id: int) -> TaskRun:
     verify_db = pg_db_factory()
     try:
         return (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
     finally:
@@ -371,12 +371,12 @@ def test_frame_budget_limit_zero_off_analyses_all_files(
     assert len(frame_port.calls) == 3
     assert len(_latest_gateway().calls) == 3
 
-    task_log = _latest_task_log(pg_db_factory, session_id)
-    assert task_log.status == TaskStatus.SUCCESS
-    assert "frame_budget_exhausted" not in (task_log.detail_json or {})
+    task_run = _latest_task_run(pg_db_factory, session_id)
+    assert task_run.status == TaskStatus.SUCCESS
+    assert "frame_budget_exhausted" not in (task_run.detail_json or {})
     # The single frame_plan key is still recorded (last file's plan, untouched
     # by the budget logic).
-    assert "frame_plan" in (task_log.detail_json or {})
+    assert "frame_plan" in (task_run.detail_json or {})
 
     assert _session_status(pg_db_factory, session_id) == "success"
     assert _event_count(pg_db_factory, session_id) == 3
@@ -412,9 +412,9 @@ def test_frame_budget_limit_25_analyses_two_of_three_files(
     # charges, not the planned count.
     assert sum(len(result.frames) for result in frame_port.results) == 20
 
-    task_log = _latest_task_log(pg_db_factory, session_id)
-    assert task_log.status == TaskStatus.SUCCESS
-    detail = task_log.detail_json or {}
+    task_run = _latest_task_run(pg_db_factory, session_id)
+    assert task_run.status == TaskStatus.SUCCESS
+    detail = task_run.detail_json or {}
     assert detail["frame_budget_exhausted"] == {
         "limit": 25,
         "frames_acquired": 20,
@@ -473,9 +473,9 @@ def test_frame_budget_limit_smaller_than_single_file_immediately_exhausted(
     assert frame_port.calls == []
     assert _latest_gateway().calls == []
 
-    task_log = _latest_task_log(pg_db_factory, session_id)
-    assert task_log.status == TaskStatus.SUCCESS
-    detail = task_log.detail_json or {}
+    task_run = _latest_task_run(pg_db_factory, session_id)
+    assert task_run.status == TaskStatus.SUCCESS
+    detail = task_run.detail_json or {}
     assert detail["frame_budget_exhausted"] == {
         "limit": 10,
         "frames_acquired": 0,
@@ -526,8 +526,8 @@ def test_frame_budget_detail_keeps_frame_plan_of_last_analysed_file(
     assert len(frame_port.calls) == 3
     assert len(_latest_gateway().calls) == 3
 
-    task_log = _latest_task_log(pg_db_factory, session_id)
-    detail = task_log.detail_json or {}
+    task_run = _latest_task_run(pg_db_factory, session_id)
+    detail = task_run.detail_json or {}
     assert detail["frame_budget_exhausted"] == {
         "limit": 30,
         "frames_acquired": 30,

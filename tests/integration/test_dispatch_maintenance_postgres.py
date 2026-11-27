@@ -6,7 +6,7 @@ modules. This test file pins the cross-process / cross-transaction
 behavioural contracts the unit-test suite cannot exercise:
 
 * the partial unique index that gates
-  :func:`src.services.dispatch.claim.create_pending_task_log`;
+  :func:`src.services.dispatch.claim.create_pending_task_run`;
 * the transactional boundary between the maintenance policies
   (``recover_timed_out_tasks`` → ``resume_lost_analysis`` →
   ``dispatcher.dispatch_analyze_session``): one failed stage must
@@ -42,12 +42,12 @@ from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent as OutboxEventRow
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.services.dispatch.claim import create_pending_task_log
-from src.services.dispatch.worker_bind import bind_or_create_running_task_log
+from src.services.dispatch.claim import create_pending_task_run
+from src.services.dispatch.worker_bind import bind_or_create_running_task_run
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import (
     recover_orphan_pending_tasks,
@@ -67,7 +67,7 @@ def _reset_policy_sweep_tables(
     """Give each test a clean sweep-scoped slate.
 
     ``postgres_migrated_engine`` is session-scoped and shared across
-    every ``-m postgres`` test, so ``task_log`` rows left behind by
+    every ``-m postgres`` test, so ``task_run`` rows left behind by
     earlier tests leak into the broad maintenance sweeps exercised here
     (``recover_orphan_pending_tasks`` / ``recover_unleased_pending_tasks``
     sweep *every* stale PENDING/RUNNING row, not just this test's). By
@@ -78,7 +78,7 @@ def _reset_policy_sweep_tables(
     with Session(postgres_migrated_engine) as db:
         db.execute(delete(TaskDelivery))
         db.execute(delete(OutboxEventRow))
-        db.execute(delete(TaskLog))
+        db.execute(delete(TaskRun))
         db.commit()
     yield
 
@@ -117,11 +117,11 @@ def test_repeated_heartbeat_no_duplicate_or_state_corruption(
 
     with Session(postgres_migrated_engine) as db:
         active = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == source_id,
-                TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == source_id,
+                TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
             )
             .all()
         )
@@ -141,7 +141,7 @@ def test_expired_lease_recovered_exactly_once(
 
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=1,
             status=TaskStatus.RUNNING,
@@ -149,9 +149,9 @@ def test_expired_lease_recovered_exactly_once(
             last_heartbeat_at=now - timedelta(hours=2),
             lease_expires_at=now - timedelta(hours=1),
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
-        task_log_id = task_log.id
+        task_run_id = task_run.id
 
     for _ in range(3):
         with Session(postgres_migrated_engine) as db:
@@ -159,7 +159,7 @@ def test_expired_lease_recovered_exactly_once(
             db.commit()
 
     with Session(postgres_migrated_engine) as db:
-        refreshed = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         assert refreshed.status == TaskStatus.TIMEOUT
 
 
@@ -182,7 +182,7 @@ def test_heartbeat_terminalizes_daily_summary_attempt(
 
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             status=TaskStatus.RUNNING,
             started_at=now - timedelta(hours=2),
@@ -190,25 +190,25 @@ def test_heartbeat_terminalizes_daily_summary_attempt(
             lease_expires_at=now - timedelta(hours=1),
             detail_json={"target_date": "2026-11-23"},
         )
-        db.add(task_log)
+        db.add(task_run)
         db.flush()
         attempt = DailySummaryGenerationAttempt(
             summary_date=datetime(2026, 11, 23).date(),
             attempt_no=1,
             status="running",
-            task_log_id=task_log.id,
+            task_run_id=task_run.id,
             triggered_by="schedule",
             started_at=now - timedelta(hours=2),
             claimed_at=now - timedelta(hours=2),
         )
         db.add(attempt)
         db.commit()
-        task_log_id, attempt_id = int(task_log.id), int(attempt.id)
+        task_run_id, attempt_id = int(task_run.id), int(attempt.id)
 
     heartbeat()
 
     with Session(postgres_migrated_engine) as db:
-        refreshed_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed_log = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         refreshed_attempt = (
             db.query(DailySummaryGenerationAttempt)
             .filter(DailySummaryGenerationAttempt.id == attempt_id)
@@ -224,7 +224,7 @@ def test_late_message_short_circuits_semantics(
 ) -> None:
     """Redelivered broker message for a TIMEOUT row returns ``None`` from worker-bind."""
     with Session(postgres_migrated_engine) as db:
-        pending, created = create_pending_task_log(
+        pending, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=11,
@@ -237,7 +237,7 @@ def test_late_message_short_circuits_semantics(
         pending.message = "stale"
         db.commit()
 
-        bound = bind_or_create_running_task_log(
+        bound = bind_or_create_running_task_run(
             db,
             queue_task_id="late-message-1",
             task_type=TaskType.SESSION_BUILD,
@@ -246,7 +246,7 @@ def test_late_message_short_circuits_semantics(
         )
         db.commit()
         assert bound is None
-        assert db.query(TaskLog).filter(TaskLog.queue_task_id == "late-message-1").count() == 1
+        assert db.query(TaskRun).filter(TaskRun.queue_task_id == "late-message-1").count() == 1
 
 
 # ===========================================================================
@@ -264,7 +264,7 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
     real :func:`src.services.maintenance.missing_file.mark_missing_video_files`
     against a seeded ``VideoSource`` + ``VideoFile`` pair produces a real
     ``missing_marked`` count, and ``dispatch_hot_builds`` committed its
-    own ``TaskLog`` row in the same heartbeat transaction. The heartbeat
+    own ``TaskRun`` row in the same heartbeat transaction. The heartbeat
     returns its normal result dict (the public contract the test name
     implies: ``heartbeat returns its normal result dict``).
 
@@ -350,15 +350,15 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
     assert result["logs_deleted"] == 0
 
     with Session(postgres_migrated_engine) as db:
-        # Active TaskLog row for *this* source survives — proves the
+        # Active TaskRun row for *this* source survives — proves the
         # missing-scan stage did not roll back dispatch_hot_builds'
         # earlier committed work.
         active = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == source_id,
-                TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == source_id,
+                TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
             )
             .all()
         )
@@ -381,26 +381,26 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
 def test_retention_cleanup_postgres_removes_old_keeps_new(
     postgres_migrated_engine: Engine,
 ) -> None:
-    """``cleanup_old_task_logs`` removes terminal rows older than the threshold on PostgreSQL."""
-    from src.services.maintenance.retention import cleanup_old_task_logs
+    """``cleanup_old_task_runs`` removes terminal rows older than the threshold on PostgreSQL."""
+    from src.services.maintenance.retention import cleanup_old_task_runs
 
     now = datetime.now(timezone.utc)
     target_ids = [21, 22, 23]
     with Session(postgres_migrated_engine) as db:
-        old_terminal = TaskLog(
+        old_terminal = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=21,
             status=TaskStatus.SUCCESS,
             finished_at=now,
         )
         old_terminal.created_at = now - timedelta(days=10)
-        old_pending = TaskLog(
+        old_pending = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=22,
             status=TaskStatus.PENDING,
         )
         old_pending.created_at = now - timedelta(days=10)
-        recent = TaskLog(
+        recent = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=23,
             status=TaskStatus.SUCCESS,
@@ -411,15 +411,15 @@ def test_retention_cleanup_postgres_removes_old_keeps_new(
         db.commit()
 
     with Session(postgres_migrated_engine) as db:
-        deleted = cleanup_old_task_logs(db, now)
+        deleted = cleanup_old_task_runs(db, now)
         db.commit()
         assert deleted == 1
 
     with Session(postgres_migrated_engine) as db:
         remaining = (
-            db.query(TaskLog.task_target_id)
-            .filter(TaskLog.task_target_id.in_(target_ids))
-            .order_by(TaskLog.task_target_id)
+            db.query(TaskRun.task_target_id)
+            .filter(TaskRun.task_target_id.in_(target_ids))
+            .order_by(TaskRun.task_target_id)
             .all()
         )
         assert [row[0] for row in remaining] == [22, 23]
@@ -437,17 +437,17 @@ def test_revoke_failure_does_not_corrupt_lease_state(
     now = datetime.now(timezone.utc)
     queue_task_id = f"revoke-failure-{int(now.timestamp() * 1000)}"
     with Session(postgres_migrated_engine) as db:
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_BUILD,
             task_target_id=31,
             status=TaskStatus.PENDING,
             detail_json={"scan_mode": "full"},
             queue_task_id=queue_task_id,
         )
-        task_log.created_at = now - timedelta(minutes=10)
-        db.add(task_log)
+        task_run.created_at = now - timedelta(minutes=10)
+        db.add(task_run)
         db.commit()
-        task_log_id = task_log.id
+        task_run_id = task_run.id
 
     def raising_revoke(*args: object, **kwargs: object) -> None:
         raise RuntimeError("broker offline")
@@ -464,7 +464,7 @@ def test_revoke_failure_does_not_corrupt_lease_state(
         assert count >= 1
 
     with Session(postgres_migrated_engine) as db:
-        refreshed = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         assert refreshed.status == TaskStatus.TIMEOUT
         assert refreshed.finished_at is not None
 
@@ -485,7 +485,7 @@ def test_unleased_pending_analysis_is_not_age_recovered(
     """
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        row = TaskLog(
+        row = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=901,
             status=TaskStatus.PENDING,
@@ -502,15 +502,15 @@ def test_unleased_pending_analysis_is_not_age_recovered(
         db.commit()
 
     with Session(postgres_migrated_engine) as db:
-        refreshed = db.query(TaskLog).filter(TaskLog.id == row_id).one()
+        refreshed = db.query(TaskRun).filter(TaskRun.id == row_id).one()
         assert refreshed.status == TaskStatus.PENDING
         assert refreshed.recovery_attempt == 0
         assert refreshed.finished_at is None
         sibling_count = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-                TaskLog.task_target_id == 901,
+                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+                TaskRun.task_target_id == 901,
             )
             .count()
         )
@@ -536,7 +536,7 @@ def test_concurrent_orphan_recovery_creates_one_recovery(
     with Session(postgres_migrated_engine) as db:
         for tid in target_ids:
             db.add(
-                TaskLog(
+                TaskRun(
                     task_type=TaskType.SESSION_BUILD,
                     task_target_id=tid,
                     status=TaskStatus.PENDING,
@@ -560,11 +560,11 @@ def test_concurrent_orphan_recovery_creates_one_recovery(
     assert sum(results) == 3
     with Session(postgres_migrated_engine) as db:
         assert (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_target_id.in_(target_ids),
-                TaskLog.status == TaskStatus.TIMEOUT,
-                TaskLog.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id.in_(target_ids),
+                TaskRun.status == TaskStatus.TIMEOUT,
+                TaskRun.task_type == TaskType.SESSION_BUILD,
             )
             .count()
             == 3
@@ -606,7 +606,7 @@ def test_lease_expired_analysis_recovery_redispatches(
         )
         db.add(session)
         db.flush()
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.RUNNING,
@@ -627,10 +627,10 @@ def test_lease_expired_analysis_recovery_redispatches(
                 completed_at=now - timedelta(hours=2),
             )
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
         session_id = session.id
-        task_log_id = task_log.id
+        task_run_id = task_run.id
 
     with Session(postgres_migrated_engine) as db:
         recovered = recover_timed_out_tasks(db, now, dispatcher=dispatcher)
@@ -642,14 +642,14 @@ def test_lease_expired_analysis_recovery_redispatches(
     assert cmd.session_id == session_id
 
     with Session(postgres_migrated_engine) as db:
-        refreshed = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         assert refreshed.status == TaskStatus.TIMEOUT
 
         delivery_count = (
-            db.query(TaskDelivery).filter(TaskDelivery.task_log_id == task_log_id).count()
+            db.query(TaskDelivery).filter(TaskDelivery.task_run_id == task_run_id).count()
         )
         refreshed_delivery = (
-            db.query(TaskDelivery).filter(TaskDelivery.task_log_id == task_log_id).one_or_none()
+            db.query(TaskDelivery).filter(TaskDelivery.task_run_id == task_run_id).one_or_none()
         )
         assert delivery_count in (0, 1)
         assert refreshed_delivery is None or refreshed_delivery.task_name.endswith(

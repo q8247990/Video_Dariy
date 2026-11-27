@@ -17,7 +17,7 @@ row to the caller-supplied ``Session`` and relies on the caller to
 ``UPDATE`` *and* this audit INSERT sit in the same caller's session,
 so a single ``commit()`` persists them atomically. If the CAS
 condition matches zero rows (a lost race / illegal transition /
-cancelled TaskLog), this function is never called and no audit row
+cancelled TaskRun), this function is never called and no audit row
 is written — the row count must match the transition count, by
 construction.
 
@@ -26,7 +26,7 @@ Two-state ``aggregate_type`` guarantee
 
 The CHECK constraint on the
 ``pipeline_transition_log.aggregate_type`` column pins the two legal
-literals (``"VideoSession"`` and ``"TaskLog"``). The application
+literals (``"VideoSession"`` and ``"TaskRun"``). The application
 writer is responsible for keeping the call-site literal in sync with
 that CHECK; callers that skip this helper risk an
 ``IntegrityError`` at INSERT time.
@@ -42,10 +42,10 @@ from src.models.pipeline_transition_log import PipelineTransitionLog
 #: application-side call sites and the CHECK constraint (see the
 #: ``pipeline_transition_log`` migration) cannot drift silently.
 AGGREGATE_TYPE_VIDEO_SESSION = "VideoSession"
-AGGREGATE_TYPE_TASK_LOG = "TaskLog"
+AGGREGATE_TYPE_TASK_RUN = "TaskRun"
 
 _ALLOWED_AGGREGATE_TYPES: frozenset[str] = frozenset(
-    {AGGREGATE_TYPE_VIDEO_SESSION, AGGREGATE_TYPE_TASK_LOG}
+    {AGGREGATE_TYPE_VIDEO_SESSION, AGGREGATE_TYPE_TASK_RUN}
 )
 
 
@@ -58,7 +58,7 @@ def record(
     to_status: str,
     reason: str | None,
     source: str,
-    task_log_id: int | None = None,
+    task_run_id: int | None = None,
 ) -> None:
     """Append a single audit row to the caller's session.
 
@@ -66,26 +66,26 @@ def record(
     owns the transaction so the audit INSERT shares one commit with
     the business write that drove it (typically the CAS UPDATE in
     :func:`src.services.pipeline_state.transition_session` /
-    :func:`src.services.pipeline_state.transition_task_log`).
+    :func:`src.services.pipeline_state.transition_task_run`).
 
     Args:
         db_session: The active SQLAlchemy session. Owned by the caller.
         aggregate_type: One of ``"VideoSession"`` /
-            ``"TaskLog"``. Passing an unknown value raises
+            ``"TaskRun"``. Passing an unknown value raises
             ``ValueError``; doing so here (before the INSERT) keeps a
             typo on the call site loud rather than failing in the DB
             with a less useful ``IntegrityError``.
         aggregate_id: PK value of the aggregate row (``video_session.id``
-            or ``task_log.id``).
+            or ``task_run.id``).
         from_status: Pre-transition status literal, as written by the
             state-machine helpers (e.g. ``"analyzing"``).
         to_status: Post-transition status literal.
         reason: Short operator / system reason. ``None`` allowed.
         source: Caller identity (function or module name). Required.
-        task_log_id: Optional FK to ``task_log.id``. ``None`` when the
-            transition had no driving TaskLog (e.g. a session
+        task_run_id: Optional FK to ``task_run.id``. ``None`` when the
+            transition had no driving TaskRun (e.g. a session
             transition during scan completion that runs without an
-            active TaskLog).
+            active TaskRun).
 
     Raises:
         ValueError: ``aggregate_type`` is not one of the two legal
@@ -106,13 +106,13 @@ def record(
         to_status=to_status,
         reason=reason,
         source=source,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
     )
     db_session.add(row)
 
 
 __all__ = [
-    "AGGREGATE_TYPE_TASK_LOG",
+    "AGGREGATE_TYPE_TASK_RUN",
     "AGGREGATE_TYPE_VIDEO_SESSION",
     "record",
 ]

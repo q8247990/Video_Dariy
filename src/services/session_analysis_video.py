@@ -52,7 +52,7 @@ class SubChunkPlan:
     ``VideoFile.duration_seconds`` stored at scan time, ``"fallback"`` when
     that column is NULL (or non-positive) and the value was derived from
     the file's time span / the 60 s fallback instead. Image-mode frame
-    plans persist it in ``TaskLog.detail_json["frame_plan"]`` so an
+    plans persist it in ``TaskRun.detail_json["frame_plan"]`` so an
     operator can see when a budget was computed from an unmeasured
     duration. It is deliberately NOT part of the checkpoint / run-id
     fingerprint payloads: a duration re-measurement does not by itself

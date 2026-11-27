@@ -21,7 +21,7 @@ crash between "claim" and "upsert result" leaves a *content-free*
 report. And a failed / cancelled / timed-out run is indistinguishable
 from "was never attempted", so operators cannot answer "did the LLM
 fail, or did nobody schedule it?" without digging through
-``task_log``.
+``task_run``.
 
 ``daily_summary_generation_attempt`` splits (2) and (3) out into their
 own append-only history: **one row per attempt** to generate the
@@ -65,7 +65,7 @@ Column                       Type                         Notes
 ``summary_date``             DATE                         business identity; indexed
 ``attempt_no``               INT                          per-date monotonic counter, 1-based
 ``status``                   TEXT                         CHECK; see the 8 values above
-``task_log_id``              BIGINT FK NULL               ``ON DELETE SET NULL``
+``task_run_id``              BIGINT FK NULL               ``ON DELETE SET NULL``
 ``triggered_by``             TEXT NULL                    ``schedule`` / ``manual`` / ``retry``
 ``error_type``               TEXT NULL                    exception class name
 ``last_error``               TEXT NULL                    truncated error message
@@ -99,10 +99,10 @@ Index / constraint plan
    ("show me every attempt for date X, in order").
 5. ``INDEX (summary_date)`` — the ``find_active_for_date`` /
    ``next_attempt_no`` lookup path.
-6. ``FOREIGN KEY (task_log_id) REFERENCES task_log(id) ON DELETE SET
-   NULL`` — mirrors the existing ``LLMUsageLog`` pattern. ``task_log``
+6. ``FOREIGN KEY (task_run_id) REFERENCES task_run(id) ON DELETE SET
+   NULL`` — mirrors the existing ``LLMUsageLog`` pattern. ``task_run``
    rows are pruned after 7 days by
-   ``src.services.maintenance.cleanup_old_task_logs``; the
+   ``src.services.maintenance.cleanup_old_task_runs``; the
    attempt history must **outlive** that cleanup, so the FK nulls the
    correlation id instead of cascading the delete or blocking the
    cleanup with ``RESTRICT``.
@@ -180,10 +180,10 @@ class DailySummaryGenerationAttempt(Base):
 
     # -- correlation / provenance -------------------------------------
     # Nullable + ``ON DELETE SET NULL``: attempts outlive the 7-day
-    # ``task_log`` cleanup (see module docstring, index plan item 6).
-    task_log_id: Mapped[int | None] = mapped_column(
+    # ``task_run`` cleanup (see module docstring, index plan item 6).
+    task_run_id: Mapped[int | None] = mapped_column(
         BigInteger,
-        ForeignKey("task_log.id", ondelete="SET NULL"),
+        ForeignKey("task_run.id", ondelete="SET NULL"),
         nullable=True,
     )
     triggered_by: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -7,7 +7,7 @@ tracked in the :func:`src.services.dispatch.outbox.pending_deliveries`
 context and published by the caller immediately after its commit.
 
 The context collects session-independent :class:`DeliveryIntent` handles
-(just ``task_log_id``) rather than ORM instances: Celery handlers routinely
+(just ``task_run_id``) rather than ORM instances: Celery handlers routinely
 commit and close the recording session before flushing in a fresh one, and
 an expired instance from a closed session raises ``DetachedInstanceError``.
 """
@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.services.dispatch.outbox import (
     DeliveryIntent,
     flush_task_deliveries,
@@ -34,12 +34,12 @@ SessionFactory = Callable[[], Session]
 
 
 def _stage_one(db: Session) -> Any:
-    task_log = TaskLog(task_type="session_build", status="pending")
-    db.add(task_log)
+    task_run = TaskRun(task_type="session_build", status="pending")
+    db.add(task_run)
     db.flush()
     return record_delivery(
         db,
-        task_log,
+        task_run,
         TaskCommand(
             task_name="src.tasks.session_build.full_build_task",
             queue="celery",
@@ -50,14 +50,14 @@ def _stage_one(db: Session) -> Any:
 
 
 def test_record_delivery_is_collected_in_active_context(pg_db: Session) -> None:
-    task_log = TaskLog(task_type="session_build", status="pending")
-    pg_db.add(task_log)
+    task_run = TaskRun(task_type="session_build", status="pending")
+    pg_db.add(task_run)
     pg_db.flush()
 
     with pending_deliveries() as deliveries:
         record_delivery(
             pg_db,
-            task_log,
+            task_run,
             TaskCommand(
                 task_name="src.tasks.session_build.full_build_task",
                 queue="celery",
@@ -67,8 +67,8 @@ def test_record_delivery_is_collected_in_active_context(pg_db: Session) -> None:
         )
         assert len(deliveries) == 1
         assert isinstance(deliveries[0], DeliveryIntent)
-        assert deliveries[0].task_log_id == task_log.id
-        assert task_log.queue_task_id == "immediate-flush-task-id"
+        assert deliveries[0].task_run_id == task_run.id
+        assert task_run.queue_task_id == "immediate-flush-task-id"
 
 
 def test_flush_publishes_recorded_intents_and_clears_rows(pg_db: Session, monkeypatch: Any) -> None:
@@ -102,12 +102,12 @@ def test_flush_publishes_intents_after_recording_session_is_closed(
     recording = pg_db_factory()
     try:
         with pending_deliveries() as deliveries:
-            task_log_id = int(_stage_one(recording).task_log_id)
+            task_run_id = int(_stage_one(recording).task_run_id)
         recording.commit()
     finally:
         recording.close()
 
-    assert [intent.task_log_id for intent in deliveries] == [task_log_id]
+    assert [intent.task_run_id for intent in deliveries] == [task_run_id]
 
     publishing = pg_db_factory()
     try:

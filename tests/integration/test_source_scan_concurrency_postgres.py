@@ -9,14 +9,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.contracts.commands import SessionBuildCommand
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.services.dispatch import (
-    bind_or_create_running_task_log,
-    create_pending_task_log,
+    bind_or_create_running_task_run,
+    create_pending_task_run,
     record_deferred_hot_scan,
 )
 from src.services.session_build.runner import run as run_session_build
@@ -27,14 +27,14 @@ pytestmark = pytest.mark.postgres
 def _claim_source_scan(engine: Engine, scan_mode: str) -> tuple[int, bool]:
     local_session = sessionmaker(bind=engine, autocommit=False, autoflush=False)
     with local_session() as db:
-        task_log, created = create_pending_task_log(
+        task_run, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=101,
             detail_json={"scan_mode": scan_mode, "source_id": 101},
         )
         db.commit()
-        return task_log.id, created
+        return task_run.id, created
 
 
 def test_concurrent_source_scan_claims_create_one_active_build(
@@ -50,11 +50,11 @@ def test_concurrent_source_scan_claims_create_one_active_build(
 
     with Session(postgres_migrated_engine) as db:
         active_count = (
-            db.query(func.count(TaskLog.id))
+            db.query(func.count(TaskRun.id))
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == 101,
-                TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == 101,
+                TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
             )
             .scalar()
         )
@@ -63,18 +63,18 @@ def test_concurrent_source_scan_claims_create_one_active_build(
     assert active_count == 1
 
 
-def test_hot_collision_records_recoverable_deferred_task_log(
+def test_hot_collision_records_recoverable_deferred_task_run(
     postgres_migrated_engine: Engine,
 ) -> None:
     with Session(postgres_migrated_engine) as db:
-        full_log, created = create_pending_task_log(
+        full_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=202,
             detail_json={"scan_mode": "full", "source_id": 202},
         )
         assert created is True
-        duplicate, duplicate_created = create_pending_task_log(
+        duplicate, duplicate_created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=202,
@@ -86,7 +86,7 @@ def test_hot_collision_records_recoverable_deferred_task_log(
 
         assert deferred.status == TaskStatus.SKIPPED
         assert deferred.detail_json["reason"] == "full_scan_in_progress"
-        assert deferred.detail_json["active_task_log_id"] == full_log.id
+        assert deferred.detail_json["active_task_run_id"] == full_log.id
 
 
 def test_full_dispatch_supersedes_hot_and_enqueues_full_on_postgres(
@@ -94,7 +94,7 @@ def test_full_dispatch_supersedes_hot_and_enqueues_full_on_postgres(
 ) -> None:
     local_session = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     with local_session() as db:
-        hot_log, created = create_pending_task_log(
+        hot_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=303,
@@ -110,13 +110,13 @@ def test_full_dispatch_supersedes_hot_and_enqueues_full_on_postgres(
         )
         db.commit()
 
-        hot_log = db.query(TaskLog).filter(TaskLog.id == hot_log_id).one()
+        hot_log = db.query(TaskRun).filter(TaskRun.id == hot_log_id).one()
         full_log = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == 303,
-                TaskLog.status == TaskStatus.PENDING,
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == 303,
+                TaskRun.status == TaskStatus.PENDING,
             )
             .one()
         )
@@ -194,7 +194,7 @@ def test_stale_queue_message_for_timed_out_row_binds_to_none_on_postgres(
 ) -> None:
     local_session = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     with local_session() as db:
-        stale_log, created = create_pending_task_log(
+        stale_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=404,
@@ -206,14 +206,14 @@ def test_stale_queue_message_for_timed_out_row_binds_to_none_on_postgres(
         stale_log_id = stale_log.id
 
     with local_session() as db:
-        stale_row = db.query(TaskLog).filter(TaskLog.id == stale_log_id).one()
+        stale_row = db.query(TaskRun).filter(TaskRun.id == stale_log_id).one()
         stale_row.status = TaskStatus.TIMEOUT
         stale_row.finished_at = datetime.now(timezone.utc)
         stale_row.message = "Pending task was never picked up by a worker; timed out"
         db.commit()
 
     with local_session() as db:
-        bound = bind_or_create_running_task_log(
+        bound = bind_or_create_running_task_run(
             db,
             queue_task_id="queue-old",
             task_type=TaskType.SESSION_BUILD,
@@ -223,11 +223,11 @@ def test_stale_queue_message_for_timed_out_row_binds_to_none_on_postgres(
         db.commit()
 
         assert bound is None
-        stale_row = db.query(TaskLog).filter(TaskLog.id == stale_log_id).one()
+        stale_row = db.query(TaskRun).filter(TaskRun.id == stale_log_id).one()
         assert stale_row.status == TaskStatus.TIMEOUT
         assert (
-            db.query(TaskLog)
-            .filter(TaskLog.task_target_id == 404, TaskLog.id != stale_log_id)
+            db.query(TaskRun)
+            .filter(TaskRun.task_target_id == 404, TaskRun.id != stale_log_id)
             .count()
             == 0
         )
@@ -238,7 +238,7 @@ def test_stale_message_insert_collision_returns_none_on_postgres(
 ) -> None:
     local_session = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     with local_session() as db:
-        active_log, created = create_pending_task_log(
+        active_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=505,
@@ -250,13 +250,13 @@ def test_stale_message_insert_collision_returns_none_on_postgres(
         active_log_id = active_log.id
 
     with local_session() as db:
-        active_row = db.query(TaskLog).filter(TaskLog.id == active_log_id).one()
+        active_row = db.query(TaskRun).filter(TaskRun.id == active_log_id).one()
         active_row.status = TaskStatus.RUNNING
         active_row.started_at = datetime.now(timezone.utc)
         db.commit()
 
     with local_session() as db:
-        bound = bind_or_create_running_task_log(
+        bound = bind_or_create_running_task_run(
             db,
             queue_task_id="queue-stale",
             task_type=TaskType.SESSION_BUILD,
@@ -266,4 +266,4 @@ def test_stale_message_insert_collision_returns_none_on_postgres(
         db.commit()
 
         assert bound is None
-        assert db.query(TaskLog).filter(TaskLog.queue_task_id == "queue-stale").count() == 0
+        assert db.query(TaskRun).filter(TaskRun.queue_task_id == "queue-stale").count() == 0

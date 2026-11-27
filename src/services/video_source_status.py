@@ -4,7 +4,7 @@ from sqlalchemy import Case, and_, case, func
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -58,17 +58,17 @@ def _query_session_build_task_map(
     db: Session,
     source_ids: list[int],
 ) -> tuple[dict[int, bool], dict[int, bool]]:
-    """一次查询 task_log，返回 (全量构建运行中, 构建任务运行中) 两个映射。
+    """一次查询 task_run，返回 (全量构建运行中, 构建任务运行中) 两个映射。
 
     两条查询此前都是 ``task_type=SESSION_BUILD`` 且状态在
-    (PENDING, RUNNING) 的 task_log 扫描，合并为一次。
+    (PENDING, RUNNING) 的 task_run 扫描，合并为一次。
     """
     rows = (
-        db.query(TaskLog.task_target_id, TaskLog.status, TaskLog.detail_json)
+        db.query(TaskRun.task_target_id, TaskRun.status, TaskRun.detail_json)
         .filter(
-            TaskLog.task_type == TaskType.SESSION_BUILD,
-            TaskLog.task_target_id.in_(source_ids),
-            TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            TaskRun.task_type == TaskType.SESSION_BUILD,
+            TaskRun.task_target_id.in_(source_ids),
+            TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
         )
         .all()
     )

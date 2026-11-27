@@ -1,12 +1,12 @@
 """Dedupe / run-claim policy.
 
 Owns the dedupe-key construction and the "find the existing active
-TaskLog" lookup that gates every dispatch call. The helpers here are
+TaskRun" lookup that gates every dispatch call. The helpers here are
 the seam between the dispatcher (which asks "is there an active row
-for this work?") and the persistence layer (TaskLog rows).
+for this work?") and the persistence layer (TaskRun rows).
 
 Split out from ``task_dispatch_control.py`` so the
-policy can be unit-tested against an in-memory TaskLog table without
+policy can be unit-tested against an in-memory TaskRun table without
 standing up the rest of the dispatch-control pipeline. The functions
 are pure of side effects except for the SQLAlchemy session argument
 they take.
@@ -19,14 +19,14 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 
 
 def ensure_dict_detail(detail_json: Any) -> dict[str, Any]:
     """Coerce a possibly-string / None ``detail_json`` into a plain dict.
 
     Tasks store arbitrary per-call metadata in
-    :attr:`TaskLog.detail_json` (scan mode, priority, recovery attempt,
+    :attr:`TaskRun.detail_json` (scan mode, priority, recovery attempt,
     …). The column is typed ``JSON`` but the model accepts anything;
     the dispatcher and the worker-bind path both treat it as a dict.
     This helper is the single source of truth for the coercion.
@@ -69,9 +69,9 @@ def _ensure_dedupe_key(
 ) -> tuple[dict[str, Any], str]:
     """Resolve the dedupe-key, mutating ``detail_json`` to carry it when computed.
 
-    Used by :func:`src.services.dispatch.claim.create_pending_task_log`
-    and :func:`src.services.dispatch.worker_bind.bind_or_create_running_task_log`
-    so a freshly-constructed TaskLog row always has its dedupe-key
+    Used by :func:`src.services.dispatch.claim.create_pending_task_run`
+    and :func:`src.services.dispatch.worker_bind.bind_or_create_running_task_run`
+    so a freshly-constructed TaskRun row always has its dedupe-key
     embedded in the JSON payload (the dispatcher relies on that for the
     HOT↔FULL precedence rule).
     """
@@ -88,8 +88,8 @@ def find_duplicate_active_task(
     task_type: str,
     task_target_id: int | None,
     dedupe_key: str,
-) -> TaskLog | None:
-    """Return the active (PENDING / RUNNING) TaskLog for the dedupe-key, if any.
+) -> TaskRun | None:
+    """Return the active (PENDING / RUNNING) TaskRun for the dedupe-key, if any.
 
     Uses the task-type-specific lookup shape:
 
@@ -105,39 +105,39 @@ def find_duplicate_active_task(
     """
     if task_type == TaskType.SESSION_BUILD:
         return (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == task_type,
-                TaskLog.task_target_id == task_target_id,
-                TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                TaskRun.task_type == task_type,
+                TaskRun.task_target_id == task_target_id,
+                TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
             )
-            .order_by(TaskLog.created_at.desc())
+            .order_by(TaskRun.created_at.desc())
             .first()
         )
 
     active_by_key = (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.dedupe_key == dedupe_key,
-            TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            TaskRun.dedupe_key == dedupe_key,
+            TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
         )
-        .order_by(TaskLog.created_at.desc())
+        .order_by(TaskRun.created_at.desc())
         .first()
     )
     if active_by_key is not None:
         return active_by_key
 
-    query = db.query(TaskLog).filter(
-        TaskLog.task_type == task_type,
-        TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
-        TaskLog.dedupe_key.is_(None),
+    query = db.query(TaskRun).filter(
+        TaskRun.task_type == task_type,
+        TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+        TaskRun.dedupe_key.is_(None),
     )
     if task_target_id is None:
-        query = query.filter(TaskLog.task_target_id.is_(None))
+        query = query.filter(TaskRun.task_target_id.is_(None))
     else:
-        query = query.filter(TaskLog.task_target_id == task_target_id)
+        query = query.filter(TaskRun.task_target_id == task_target_id)
 
-    candidates = query.order_by(TaskLog.created_at.desc()).all()
+    candidates = query.order_by(TaskRun.created_at.desc()).all()
     for row in candidates:
         detail = ensure_dict_detail(row.detail_json)
         if str(detail.get("dedupe_key") or "") == dedupe_key:
@@ -158,19 +158,19 @@ def is_singleton_task_running(
     fallback (no ``scan_mode``) returns ``True`` when **any** active row
     exists for ``(task_type, task_target_id)``.
     """
-    query = db.query(TaskLog.id).filter(
-        TaskLog.task_type == task_type,
-        TaskLog.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+    query = db.query(TaskRun.id).filter(
+        TaskRun.task_type == task_type,
+        TaskRun.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
     )
     if task_target_id is not None:
-        query = query.filter(TaskLog.task_target_id == task_target_id)
+        query = query.filter(TaskRun.task_target_id == task_target_id)
 
     if scan_mode is not None:
         candidates = query.all()
         for row in candidates:
-            task_log = db.query(TaskLog).filter(TaskLog.id == row[0]).first()
-            if task_log:
-                detail = ensure_dict_detail(task_log.detail_json)
+            task_run = db.query(TaskRun).filter(TaskRun.id == row[0]).first()
+            if task_run:
+                detail = ensure_dict_detail(task_run.detail_json)
                 if detail.get("scan_mode") == scan_mode:
                     return True
         return False

@@ -28,7 +28,7 @@ from src.core.i18n import get_system_default_locale
 from src.core.i18n.locale_directive import get_summary_title
 from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import decrypt_provider_api_key
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.container_holder import get_container
 from src.orchestration.prompt.compiler import compile_daily_summary_prompt
 from src.orchestration.prompt.contracts import DailySummaryPromptInput
@@ -41,10 +41,10 @@ from src.orchestration.summary_publication import (
 from src.services.dispatch import (
     TaskCancellationRequested,
     ensure_task_not_cancelled,
-    finalize_task_log,
+    finalize_task_run,
 )
 from src.services.llm_qos import enforce_token_quota, record_token_usage
-from src.services.pipeline_state import finalize_task_log_cas
+from src.services.pipeline_state import finalize_task_run_cas
 from src.services.provider_generation_limits import resolve_max_output_tokens
 from src.services.provider_request_flags import resolve_one_shot_request_extras
 from src.services.provider_selector import (
@@ -160,24 +160,24 @@ def _dispatch_scheduled(
         }
 
 
-def _skip_duplicate_task_log(
+def _skip_duplicate_task_run(
     db: Any,
-    task_log: TaskLog,
+    task_run: TaskRun,
     *,
     target_date: date,
     reason: str,
     message: str,
 ) -> None:
-    """Finalize a duplicate run's own TaskLog as SKIPPED via one CAS.
+    """Finalize a duplicate run's own TaskRun as SKIPPED via one CAS.
 
     A duplicate must never masquerade as a successful generation, so
     the terminal write is the single-CAS ``RUNNING -> SKIPPED``
     (``lease_owner``-pinned): if recovery already terminalized the
     row, the CAS simply does not apply and the zombie writes nothing.
     """
-    finalized = finalize_task_log_cas(
+    finalized = finalize_task_run_cas(
         db,
-        int(task_log.id),
+        int(task_run.id),
         TaskStatus.RUNNING,
         TaskStatus.SKIPPED,
         reason=reason,
@@ -188,12 +188,12 @@ def _skip_duplicate_task_log(
             "skipped_duplicate": True,
             "reason": reason,
         },
-        lease_owner=task_log.lease_owner,
+        lease_owner=task_run.lease_owner,
     )
     if not finalized.applied:
         logger.warning(
-            "Duplicate daily-summary run task_log_id=%s already terminalized elsewhere (%s)",
-            task_log.id,
+            "Duplicate daily-summary run task_run_id=%s already terminalized elsewhere (%s)",
+            task_run.id,
             reason,
         )
 
@@ -203,7 +203,7 @@ def _claim_and_evidence(
     db: Any,
     repo: Any,
     target_date: date,
-    task_log: TaskLog,
+    task_run: TaskRun,
     locale: str,
     forced: bool,
 ) -> tuple[
@@ -219,7 +219,7 @@ def _claim_and_evidence(
     ``early_outcome`` is not ``None`` the caller should return it
     directly — the other values are unset.
 
-    Both duplicate shapes finalize the loser's own TaskLog as SKIPPED
+    Both duplicate shapes finalize the loser's own TaskRun as SKIPPED
     (never SUCCESS): the pre-claim ``find_active_for_date`` check and
     the lost ``claim`` race (``created=False``). ``mark_running`` /
     evidence building are reserved for the winner that actually owns
@@ -233,9 +233,9 @@ def _claim_and_evidence(
                 target_date,
                 existing.id,
             )
-            _skip_duplicate_task_log(
+            _skip_duplicate_task_run(
                 db,
-                task_log,
+                task_run,
                 target_date=target_date,
                 reason="already_running",
                 message=f"Skipped duplicate summary generation for {target_date}.",
@@ -259,7 +259,7 @@ def _claim_and_evidence(
         repo,
         summary_date=target_date,
         triggered_by="manual" if forced else "schedule",
-        task_log_id=int(task_log.id),
+        task_run_id=int(task_run.id),
     )
 
     if not claim.created:
@@ -268,15 +268,15 @@ def _claim_and_evidence(
         # missed). Never drive the winner's attempt: skip this loser.
         logger.info(
             "Daily-summary claim lost the race for %s (attempt_id=%s, attempt_no=%s); "
-            "task_log_id=%s skipped",
+            "task_run_id=%s skipped",
             target_date,
             claim.attempt.id,
             claim.attempt.attempt_no,
-            task_log.id,
+            task_run.id,
         )
-        _skip_duplicate_task_log(
+        _skip_duplicate_task_run(
             db,
-            task_log,
+            task_run,
             target_date=target_date,
             reason="attempt_race",
             message=f"Skipped daily summary for {target_date}: another attempt owns the date.",
@@ -299,7 +299,7 @@ def _claim_and_evidence(
 
     ensure_task_not_cancelled(
         db,
-        task_log.id,
+        task_run.id,
         default_message=f"Daily summary cancelled for {target_date}",
     )
 
@@ -325,7 +325,7 @@ def _claim_and_evidence(
 
     ensure_task_not_cancelled(
         db,
-        task_log.id,
+        task_run.id,
         default_message=f"Daily summary cancelled for {target_date}",
     )
 
@@ -394,11 +394,11 @@ def _handle_llm_failure(
     client: Any,
     provider: Any,
     claim: Any,
-    task_log: TaskLog,
+    task_run: TaskRun,
     target_date: date,
     exc: BaseException,
 ) -> None:
-    """Finalise the attempt + task log on an LLM-phase exception."""
+    """Finalise the attempt + task run on an LLM-phase exception."""
     try:
         record_token_usage(
             db,
@@ -416,9 +416,9 @@ def _handle_llm_failure(
         last_error=str(exc)[:1024],
         failure_reason="llm_error",
     )
-    finalize_task_log(
+    finalize_task_run(
         db,
-        task_log,
+        task_run,
         TaskStatus.FAILED,
         f"Failed to generate summary for {target_date}: {exc}",
     )
@@ -430,14 +430,14 @@ def run_daily_summary_generation(
     target_date: date,
     queue_task_id: str | None,
     container: Any,
-    task_log: TaskLog,
+    task_run: TaskRun,
     serial_split_prompt_threshold: int | None = None,
 ) -> dict[str, Any]:
     """Drive the full single-day generation flow and serialise the outcome.
 
     Thin entry point for the ``generate_daily_summary_task`` Celery
     wrapper. The wrapper is responsible for opening the session,
-    binding the ``TaskLog`` and the top-level commit / cancellation
+    binding the ``TaskRun`` and the top-level commit / cancellation
     exception envelope; this function owns the pipeline and returns
     the legacy response payload via :func:`_outcome_to_response`.
 
@@ -456,7 +456,7 @@ def run_daily_summary_generation(
         target_date=target_date,
         queue_task_id=queue_task_id,
         container=container,
-        task_log=task_log,
+        task_run=task_run,
         serial_split_prompt_threshold=serial_split_prompt_threshold,
     )
     return _outcome_to_response(outcome)
@@ -468,7 +468,7 @@ def _run_generation_pipeline(
     target_date: date,
     queue_task_id: str | None,
     container: Any,
-    task_log: TaskLog,
+    task_run: TaskRun,
     locale: str | None = None,
     forced: bool = False,
     serial_split_prompt_threshold: int | None = None,
@@ -491,7 +491,7 @@ def _run_generation_pipeline(
         get_home_timezone(db)
     except Exception as exc:
         logger.exception("Failed to resolve home timezone for %s", target_date)
-        finalize_task_log(db, task_log, TaskStatus.FAILED, str(exc))
+        finalize_task_run(db, task_run, TaskStatus.FAILED, str(exc))
         return outcome
 
     repo = DailySummaryAttemptRepository(db)
@@ -500,7 +500,7 @@ def _run_generation_pipeline(
         db=db,
         repo=repo,
         target_date=target_date,
-        task_log=task_log,
+        task_run=task_run,
         locale=locale,
         forced=forced,
     )
@@ -546,7 +546,7 @@ def _run_generation_pipeline(
             client=client,
             provider=provider_obj,
             claim=claim_obj,
-            task_log=task_log,
+            task_run=task_run,
             target_date=target_date,
             exc=exc,
         )
@@ -571,7 +571,7 @@ def _run_generation_pipeline(
             PublishDailySummaryCommand(
                 summary_date=target_date,
                 attempt_id=int(claim_obj.attempt.id),
-                task_log_id=int(task_log.id),
+                task_run_id=int(task_run.id),
                 summary_content_json={
                     "summary_title": summary_title,
                     "overall_summary": overall_summary,
@@ -587,9 +587,9 @@ def _run_generation_pipeline(
         outcome.attempt_status = str(publish_outcome.attempt_status.value)
     except AttemptNotInValidStateError as exc:
         db.rollback()
-        finalize_task_log(
+        finalize_task_run(
             db,
-            task_log,
+            task_run,
             TaskStatus.FAILED,
             f"Daily summary publish rejected: {exc}",
         )
@@ -604,17 +604,17 @@ def _run_generation_pipeline(
             last_error=str(exc)[:1024],
             failure_reason="publish_error",
         )
-        finalize_task_log(
+        finalize_task_run(
             db,
-            task_log,
+            task_run,
             TaskStatus.FAILED,
             f"Failed to publish summary for {target_date}: {exc}",
         )
         outcome.attempt_status = "failed"
         return outcome
 
-    detail = _build_task_log_detail(
-        task_log=task_log,
+    detail = _build_task_run_detail(
+        task_run=task_run,
         prompt_chars_total=prompt_chars_total,
         single_pass_prompt_chars=evidence_obj.single_pass_user_prompt_chars,
         summary_mode=summary_mode,
@@ -623,9 +623,9 @@ def _run_generation_pipeline(
         attention_candidates_count=len(evidence_obj.attention_candidates),
         parse_retried=parse_retried,
     )
-    finalize_task_log(
+    finalize_task_run(
         db,
-        task_log,
+        task_run,
         TaskStatus.SUCCESS,
         f"Generated summary for {target_date} with {outcome.event_count} events.",
         detail,
@@ -634,9 +634,9 @@ def _run_generation_pipeline(
     return outcome
 
 
-def _build_task_log_detail(
+def _build_task_run_detail(
     *,
-    task_log: TaskLog,
+    task_run: TaskRun,
     prompt_chars_total: int,
     single_pass_prompt_chars: int,
     summary_mode: str,
@@ -646,7 +646,7 @@ def _build_task_log_detail(
     parse_retried: bool,
 ) -> dict[str, Any]:
     detail: dict[str, Any] = {}
-    raw_detail = task_log.detail_json
+    raw_detail = task_run.detail_json
     if isinstance(raw_detail, dict):
         detail = {str(key): value for key, value in raw_detail.items()}
     detail.update(

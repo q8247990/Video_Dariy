@@ -18,7 +18,7 @@ The ``postgres_migrated_engine`` fixture is session-scoped, so all PG
 tests in this file share one schema. An autouse fixture
 (``_truncate_publication_tables``) wipes ``daily_summary``,
 ``daily_summary_generation_attempt``, ``task_delivery`` and
-``task_log`` between tests so the assertions are deterministic.
+``task_run`` between tests so the assertions are deterministic.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
 from src.orchestration.summary_publication import (
@@ -55,8 +55,8 @@ pytestmark = pytest.mark.postgres
 def _truncate_publication_tables(postgres_migrated_engine: Engine) -> None:
     """Wipe the four tables the publish flow touches.
 
-    Order matters: ``task_delivery`` first (FK to ``task_log`` is
-    ``RESTRICT``), then the two summary tables, then ``task_log``
+    Order matters: ``task_delivery`` first (FK to ``task_run`` is
+    ``RESTRICT``), then the two summary tables, then ``task_run``
     itself (FK from ``daily_summary_generation_attempt`` is ``SET NULL``
     but we want a clean slate regardless).
     """
@@ -66,25 +66,25 @@ def _truncate_publication_tables(postgres_migrated_engine: Engine) -> None:
         conn.execute(
             sql_text("TRUNCATE TABLE daily_summary_generation_attempt RESTART IDENTITY CASCADE")
         )
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
 
 
 def _session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
 
-def _new_task_log(db: Session) -> TaskLog:
-    task_log = TaskLog(task_type="daily_summary_generation", status="running")
-    db.add(task_log)
+def _new_task_run(db: Session) -> TaskRun:
+    task_run = TaskRun(task_type="daily_summary_generation", status="running")
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _new_running_attempt(
     db: Session,
     *,
-    task_log_id: int,
+    task_run_id: int,
     target: date,
     attempt_no: int = 1,
 ) -> DailySummaryGenerationAttempt:
@@ -93,7 +93,7 @@ def _new_running_attempt(
         summary_date=target,
         attempt_no=attempt_no,
         status=DailySummaryAttemptStatus.RUNNING.value,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         triggered_by="pg-unit",
         started_at=now,
         claimed_at=now,
@@ -121,13 +121,13 @@ def _sample_content(*, events_count: int = 3) -> dict[str, Any]:
 def _build_cmd(
     *,
     attempt: DailySummaryGenerationAttempt,
-    task_log_id: int,
+    task_run_id: int,
     content: dict[str, Any] | None = None,
 ) -> PublishDailySummaryCommand:
     return PublishDailySummaryCommand(
         summary_date=attempt.summary_date,
         attempt_id=attempt.id,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
         summary_content_json=content if content is not None else _sample_content(),
     )
 
@@ -145,12 +145,12 @@ def test_publish_atomicity_under_pg_transaction(postgres_migrated_engine: Engine
     publish = factory()
     attempt_id_holder: dict[str, int] = {}
     try:
-        task_log = _new_task_log(publish)
-        attempt = _new_running_attempt(publish, task_log_id=task_log.id, target=date(2026, 9, 2))
+        task_run = _new_task_run(publish)
+        attempt = _new_running_attempt(publish, task_run_id=task_run.id, target=date(2026, 9, 2))
         attempt_id_holder["id"] = attempt.id
         publish_daily_summary(
             publish,
-            _build_cmd(attempt=attempt, task_log_id=task_log.id),
+            _build_cmd(attempt=attempt, task_run_id=task_run.id),
         )
         # Do NOT commit yet.
 
@@ -199,16 +199,16 @@ def test_publish_does_not_overwrite_previous_success_when_attempt_fails_terminal
     factory = _session_factory(postgres_migrated_engine)
     db = factory()
     try:
-        task_log = _new_task_log(db)
+        task_run = _new_task_run(db)
         first_attempt = _new_running_attempt(
-            db, task_log_id=task_log.id, target=date(2026, 9, 2), attempt_no=1
+            db, task_run_id=task_run.id, target=date(2026, 9, 2), attempt_no=1
         )
         first_content = _sample_content(events_count=4)
         first_outcome = publish_daily_summary(
             db,
             _build_cmd(
                 attempt=first_attempt,
-                task_log_id=task_log.id,
+                task_run_id=task_run.id,
                 content=first_content,
             ),
         )
@@ -222,7 +222,7 @@ def test_publish_does_not_overwrite_previous_success_when_attempt_fails_terminal
 
         # A fresh attempt fails terminal.
         second_attempt = _new_running_attempt(
-            db, task_log_id=task_log.id, target=date(2026, 9, 2), attempt_no=2
+            db, task_run_id=task_run.id, target=date(2026, 9, 2), attempt_no=2
         )
         attempt_repo = DailySummaryAttemptRepository(db)
         failed = attempt_repo.mark_failed(
@@ -263,8 +263,8 @@ def test_publish_rejects_attempt_in_failed_state(postgres_migrated_engine: Engin
     factory = _session_factory(postgres_migrated_engine)
     db = factory()
     try:
-        task_log = _new_task_log(db)
-        attempt = _new_running_attempt(db, task_log_id=task_log.id, target=date(2026, 9, 2))
+        task_run = _new_task_run(db)
+        attempt = _new_running_attempt(db, task_run_id=task_run.id, target=date(2026, 9, 2))
         attempt_repo = DailySummaryAttemptRepository(db)
         assert (
             attempt_repo.mark_failed(
@@ -277,7 +277,7 @@ def test_publish_rejects_attempt_in_failed_state(postgres_migrated_engine: Engin
         with pytest.raises(AttemptNotInValidStateError):
             publish_daily_summary(
                 db,
-                _build_cmd(attempt=attempt, task_log_id=task_log.id),
+                _build_cmd(attempt=attempt, task_run_id=task_run.id),
             )
         db.rollback()
         assert db.query(DailySummary).count() == 0

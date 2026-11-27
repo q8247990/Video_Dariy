@@ -8,7 +8,7 @@ real PostgreSQL (``pg_db_factory``) with a scripted
 ``plan_analysis`` binding so the seeded ``VideoFile.duration_seconds``
 provenance (``"probe"`` vs ``"fallback"``) flows through
 :func:`src.services.session_analysis_video.build_file_sub_chunks` into the
-``TaskLog.detail_json["frame_plan"]`` payload.
+``TaskRun.detail_json["frame_plan"]`` payload.
 
 Covers:
 
@@ -44,7 +44,7 @@ from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -473,13 +473,13 @@ def test_image_mode_records_frame_plan_and_sends_interleaved_frames(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         # Exact budget keys and values.
         assert frame_plan["context_size"] == MAX_MODEL_LEN
         assert frame_plan["max_model_len"] == MAX_MODEL_LEN
@@ -572,13 +572,13 @@ def test_image_mode_prompt_contains_frame_list_and_image_rules(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         video_system, video_user = _compiler_prompts(verify_db, session_id)
     finally:
         verify_db.close()
@@ -626,13 +626,13 @@ def test_image_mode_frame_plan_converges_with_frame_list_budget(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         provider = (
             verify_db.query(LLMProvider).filter(LLMProvider.is_default_vision.is_(True)).one()
         )
@@ -737,15 +737,15 @@ def test_image_mode_sampler_failure_keeps_frame_plan_and_marks_partial(
         assert (
             verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
         )
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        assert task_log.status == TaskStatus.FAILED
+        assert task_run.status == TaskStatus.FAILED
         # The pre-sampler detail survives the failure path with sampler_ms null.
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         assert frame_plan["sampler_ms"] is None
         assert "frame_source" not in frame_plan
         assert frame_plan["tokens_assumption"] == "1440p_box_16x9"
@@ -776,13 +776,13 @@ def test_image_mode_fallback_duration_source_recorded(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        frame_plan = task_log.detail_json["frame_plan"]
+        frame_plan = task_run.detail_json["frame_plan"]
         assert frame_plan["duration_source"] == "fallback"
         # The fallback duration is the seeded 60 s span (start 10:00 -> end 10:01).
         assert frame_plan["duration_seconds"] == 60
@@ -878,13 +878,13 @@ def test_video_mode_does_not_call_frame_port_or_record_frame_plan(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_target_id == session_id)
-            .order_by(TaskLog.id.desc())
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_target_id == session_id)
+            .order_by(TaskRun.id.desc())
             .one()
         )
-        assert "frame_plan" not in (task_log.detail_json or {})
+        assert "frame_plan" not in (task_run.detail_json or {})
         checkpoints = verify_db.query(SessionAnalysisCheckpoint).all()
         assert len(checkpoints) == 3
         for checkpoint in checkpoints:

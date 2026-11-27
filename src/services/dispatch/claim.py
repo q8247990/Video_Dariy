@@ -1,11 +1,11 @@
-"""Claim policy — create the PENDING TaskLog row for new work.
+"""Claim policy — create the PENDING TaskRun row for new work.
 
 The claim policy is the "no active row for this dedupe-key yet" branch
 of :func:`src.services.dispatch.dedupe.find_duplicate_active_task`.
-It returns the new (or pre-existing) TaskLog and a ``created`` flag so
+It returns the new (or pre-existing) TaskRun and a ``created`` flag so
 the caller knows whether to enqueue the matching outbox event.
 
-The partial unique index ``ux_task_log_active_dedupe_key`` (created in
+The partial unique index ``ux_task_run_active_dedupe_key`` (created in
 the outbox cutover migration) provides the cross-process concurrency
 safety net.
 """
@@ -19,22 +19,22 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskStatus
-from src.models.task_log import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskLog
+from src.models.task_run import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskRun
 from src.services.dispatch.dedupe import (
     _ensure_dedupe_key,
     find_duplicate_active_task,
 )
 
 
-def create_pending_task_log(
+def create_pending_task_run(
     db: Session,
     task_type: str,
     task_target_id: int | None,
     detail_json: dict[str, Any],
-) -> tuple[TaskLog, bool]:
-    """Create the PENDING TaskLog row, or return the existing active row.
+) -> tuple[TaskRun, bool]:
+    """Create the PENDING TaskRun row, or return the existing active row.
 
-    Returns ``(task_log, created)``. ``created=True`` means the caller
+    Returns ``(task_run, created)``. ``created=True`` means the caller
     must enqueue a fresh outbox event for this work; ``created=False``
     means the partial unique index (or the legacy dedupe lookup) said
     "there is already an active row" and the caller's ``enqueue_command``
@@ -50,13 +50,13 @@ def create_pending_task_log(
             ``dedupe_key`` when one was computed.
 
     Returns:
-        ``(task_log, created)``. ``task_log`` is the row that owns the
+        ``(task_run, created)``. ``task_run`` is the row that owns the
         publish intent (newly-inserted or pre-existing).
     """
     detail_payload, dedupe_key = _ensure_dedupe_key(task_type, task_target_id, detail_json)
 
     stmt = (
-        postgresql_insert(TaskLog)
+        postgresql_insert(TaskRun)
         .values(
             task_type=task_type,
             task_target_id=task_target_id,
@@ -66,21 +66,21 @@ def create_pending_task_log(
             detail_json=detail_payload,
         )
         .on_conflict_do_nothing(
-            index_elements=[TaskLog.dedupe_key],
+            index_elements=[TaskRun.dedupe_key],
             index_where=text(ACTIVE_DEDUPE_INDEX_PREDICATE),
         )
-        .returning(TaskLog.id)
+        .returning(TaskRun.id)
     )
     inserted_id = db.execute(stmt).scalar_one_or_none()
     db.flush()
     if inserted_id is None:
         existing = find_duplicate_active_task(db, task_type, task_target_id, dedupe_key)
         if existing is None:
-            raise RuntimeError(f"Active task log not found for dedupe_key={dedupe_key}")
+            raise RuntimeError(f"Active task run not found for dedupe_key={dedupe_key}")
         return existing, False
 
-    created = db.query(TaskLog).filter(TaskLog.id == inserted_id).one()
+    created = db.query(TaskRun).filter(TaskRun.id == inserted_id).one()
     return created, True
 
 
-__all__ = ["create_pending_task_log"]
+__all__ = ["create_pending_task_run"]

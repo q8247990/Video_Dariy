@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from src.core.pipeline_constants import TaskStatus, TaskType
 from src.models.daily_summary import DailySummary
 from src.models.home_profile import HomeProfile
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.services.measures.queries import (
     attention_condition,
@@ -37,11 +37,11 @@ def assistant_name(db: Session) -> str:
     return ""
 
 
-def latest_task_by_type(db: Session, task_type: str) -> TaskLog | None:
+def latest_task_by_type(db: Session, task_type: str) -> TaskRun | None:
     return (
-        db.query(TaskLog)
-        .filter(TaskLog.task_type == task_type)
-        .order_by(TaskLog.created_at.desc())
+        db.query(TaskRun)
+        .filter(TaskRun.task_type == task_type)
+        .order_by(TaskRun.created_at.desc())
         .first()
     )
 
@@ -56,11 +56,11 @@ def last_scan_at(db: Session) -> datetime | None:
 
 def failed_analysis_count_24h(db: Session) -> int:
     return (
-        db.query(func.count(TaskLog.id))
+        db.query(func.count(TaskRun.id))
         .filter(
-            TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-            TaskLog.status == TaskStatus.FAILED,
-            TaskLog.created_at >= datetime.now(timezone.utc) - timedelta(hours=24),
+            TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+            TaskRun.status == TaskStatus.FAILED,
+            TaskRun.created_at >= datetime.now(timezone.utc) - timedelta(hours=24),
         )
         .scalar()
         or 0
@@ -69,10 +69,10 @@ def failed_analysis_count_24h(db: Session) -> int:
 
 def failed_task_count_24h(db: Session) -> int:
     return (
-        db.query(func.count(TaskLog.id))
+        db.query(func.count(TaskRun.id))
         .filter(
-            TaskLog.status == TaskStatus.FAILED,
-            TaskLog.created_at >= datetime.now(timezone.utc) - timedelta(hours=24),
+            TaskRun.status == TaskStatus.FAILED,
+            TaskRun.created_at >= datetime.now(timezone.utc) - timedelta(hours=24),
         )
         .scalar()
         or 0

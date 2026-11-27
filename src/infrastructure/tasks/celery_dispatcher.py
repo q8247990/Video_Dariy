@@ -8,10 +8,10 @@ from src.contracts.commands import (
     SessionBuildCommand,
 )
 from src.core.pipeline_constants import ScanMode, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.dispatch import (
-    create_pending_task_log,
+    create_pending_task_run,
     ensure_dict_detail,
     find_duplicate_active_task,
     record_deferred_hot_scan,
@@ -26,7 +26,7 @@ DEFAULT_QUEUE: str = "celery"
 class CeleryTaskDispatcher(TaskDispatcherPort):
     """Production :class:`TaskDispatcherPort` adapter.
 
-    Each ``dispatch_*`` call writes the business ``TaskLog`` row, a
+    Each ``dispatch_*`` call writes the business ``TaskRun`` row, a
     ``TaskDelivery`` intent row and the pre-assigned broker ``task_id`` to
     the caller-supplied ``db`` session without committing. Intents are
     collected in the :func:`src.services.dispatch.outbox.pending_deliveries`
@@ -41,7 +41,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
     def _stage(
         self,
         db: Session,
-        task_log: TaskLog,
+        task_run: TaskRun,
         *,
         task_name: str,
         queue: str,
@@ -51,7 +51,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
         task_id = new_task_id()
         record_delivery(
             db,
-            task_log,
+            task_run,
             TaskCommand(task_name=task_name, queue=queue, args=args, kwargs=kwargs),
             task_id=task_id,
         )
@@ -60,7 +60,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
     def dispatch_session_build(self, db: Session, command: SessionBuildCommand) -> str | None:
         """Enqueue a hot or full session build.
 
-        Hot-over-full is recorded as a deferred (skipped) TaskLog; the
+        Hot-over-full is recorded as a deferred (skipped) TaskRun; the
         active FULL already owns its delivery, so no second intent is
         created. Full-over-hot supersedes the HOT and publishes the FULL.
         """
@@ -71,7 +71,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
         )
         detail_json = {"scan_mode": command.scan_mode, "source_id": command.source_id}
 
-        pending_log, created = create_pending_task_log(
+        pending_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_BUILD,
             task_target_id=command.source_id,
@@ -103,7 +103,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
             "recovery_attempt": command.recovery_attempt,
         }
 
-        pending_log, created = create_pending_task_log(
+        pending_log, created = create_pending_task_run(
             db,
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=command.session_id,
@@ -139,7 +139,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
             () if command.target_date_str is None else (command.target_date_str,)
         )
 
-        pending_log, created = create_pending_task_log(
+        pending_log, created = create_pending_task_run(
             db,
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             task_target_id=None,
@@ -162,7 +162,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
         self,
         db: Session,
         *,
-        pending_log: TaskLog,
+        pending_log: TaskRun,
         detail_json: dict[str, Any],
         source_id: int,
     ) -> str | None:
@@ -177,7 +177,7 @@ class CeleryTaskDispatcher(TaskDispatcherPort):
 
         if requested_scan_mode == ScanMode.FULL and active_scan_mode == ScanMode.HOT:
             supersede_active_hot_scan(db, source_id, pending_log)
-            replacement, created = create_pending_task_log(
+            replacement, created = create_pending_task_run(
                 db,
                 task_type=TaskType.SESSION_BUILD,
                 task_target_id=source_id,

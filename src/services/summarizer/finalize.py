@@ -14,7 +14,7 @@ def claim_attempt(
     *,
     summary_date: date,
     triggered_by: str | None,
-    task_log_id: int | None,
+    task_run_id: int | None,
 ) -> ClaimedAttempt:
     """Claim the per-date active slot via the supplied repository."""
     attempt_no = repo.next_attempt_no(summary_date)
@@ -22,7 +22,7 @@ def claim_attempt(
         summary_date=summary_date,
         attempt_no=attempt_no,
         triggered_by=triggered_by,
-        task_log_id=task_log_id,
+        task_run_id=task_run_id,
     )
 
 

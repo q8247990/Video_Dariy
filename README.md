@@ -313,15 +313,15 @@ python3 -m scripts.backup_restore_db restore --database-url "<临时库url>" --d
   `task_id == event_id`）共用同一 `correlation_id`，可用单个 id 串起
   API → broker → worker 全链路。
 - **投递语义**：**至少一次（at-least-once）**，不是 exactly-once；允许
-  重复发布，消费侧 `bind_or_create_running_task_log` 幂等短路兜底。
+  重复发布，消费侧 `bind_or_create_running_task_run` 幂等短路兜底。
 - **健康与指标**：`/livez`（存活性）、`/readyz`（DB + Redis + alembic
   head）、`GET /metrics`（JSON：投递台账延迟/失败数、任务恢复计数、
   运行中分析的 checkpoint 进度）。
-- **派发意图台账与任务生命周期**：`TaskLog` 承担业务运行生命周期，
+- **派发意图台账与任务生命周期**：`TaskRun` 承担业务运行生命周期，
   `TaskDelivery` 承担 broker 投递意图（1:1，与业务写入同事务落库，提交后立即投递，
   失败由心跳对账重发；见 ADR 0013）。`DailySummaryGenerationAttempt` 按日记录日报生成尝试（
   append-only），`PipelineTransitionLog` 记录管道状态机审计（不随
-  `TaskLog` 7 天清理丢失）。
+  `TaskRun` 7 天清理丢失）。
 
 ### 部分分析与断点续跑
 
@@ -441,7 +441,7 @@ Python 版本：3.10
 | POST | `/api/v1/tasks/{id}/build/full` | 全量扫描任务 |
 | POST | `/api/v1/tasks/analyze/{session_id}` | 手动分析 Session |
 | POST | `/api/v1/tasks/summarize` | 手动生成日报 |
-| GET | `/api/v1/tasks/logs` | 任务日志列表 |
+| GET | `/api/v1/tasks/runs` | 任务运行记录列表 |
 | GET | `/api/v1/home-profile` | 家庭画像 |
 | GET | `/api/v1/system-config` | 系统配置 |
 | GET | `/api/v1/onboarding/status` | 引导流程状态 |
@@ -460,7 +460,7 @@ python3 -m pytest -m postgres
 
 # 迁移检查
 python3 -m alembic upgrade head
-python3 -m alembic heads   # 期望 20261125_0030
+python3 -m alembic heads   # 期望 20261127_0031
 
 # 代码检查
 ruff check .

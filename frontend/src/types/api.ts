@@ -445,7 +445,7 @@ export type SystemConfig = {
   media_entity_image_ttl_seconds?: number
 }
 
-export type TaskLogItem = {
+export type TaskRunItem = {
   id: number
   task_type: string
   task_target_id: number | null

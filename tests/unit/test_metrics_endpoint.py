@@ -35,7 +35,7 @@ def test_metrics_returns_observability_gauges(monkeypatch: pytest.MonkeyPatch) -
             },
         },
         "analysis_checkpoint": [
-            {"session_id": 7, "task_log_id": 99, "completed_sub_chunks": 2, "total_sub_chunks": 5}
+            {"session_id": 7, "task_run_id": 99, "completed_sub_chunks": 2, "total_sub_chunks": 5}
         ],
     }
     monkeypatch.setattr("src.main.metrics_snapshot", lambda engine: snapshot)

@@ -1,7 +1,7 @@
 """Running-lease recovery — recover RUNNING tasks whose lease expired.
 
 The :func:`recover_timed_out_tasks` policy is the "crashed worker"
-detector. It scans the ``task_log`` table for RUNNING rows whose
+detector. It scans the ``task_run`` table for RUNNING rows whose
 ``lease_expires_at`` has passed and whose per-task-type timeout
 window has elapsed, then either:
 
@@ -43,7 +43,7 @@ from src.core.config import settings
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.core.time_utils import _as_utc
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.maintenance.analysis_recovery import resume_lost_analysis
 from src.services.maintenance.constants import (
@@ -62,11 +62,11 @@ logger = logging.getLogger(__name__)
 DailySummaryTerminalOutcome = Literal["timed_out", "cancelled"]
 
 #: Terminalization hook for daily-summary attempts. The sweep flips the
-#: ``TaskLog`` row; the correlated ``DailySummaryGenerationAttempt``
+#: ``TaskRun`` row; the correlated ``DailySummaryGenerationAttempt``
 #: lives behind the application-layer repository, which
 #: ``src/services/**`` must not import (architecture boundary). The
 #: heartbeat orchestrator (tasks layer) injects a callable that
-#: resolves ``task_log_id`` to the active attempt and drives it to
+#: resolves ``task_run_id`` to the active attempt and drives it to
 #: ``timed_out`` / ``cancelled``. Called inside the row's SAVEPOINT:
 #: a callback failure rolls back that row's terminalization and the
 #: sweep continues, retrying the whole row on the next heartbeat.
@@ -78,7 +78,7 @@ def _load_analysis_aggregates(db: Session, session_ids: set[int]) -> dict[int, d
 
     Replaces the per-row ``SELECT count(*)`` / ``SELECT max(attempt_count)``
     pair the monolith issued inside its loop. Each
-    :class:`TaskLog` whose ``task_type == SESSION_ANALYSIS`` now
+    :class:`TaskRun` whose ``task_type == SESSION_ANALYSIS`` now
     does an O(1) dict lookup against this snapshot.
     """
     if not session_ids:
@@ -132,7 +132,7 @@ def _load_last_progress(db: Session) -> dict[int, datetime]:
 
 
 def _task_timeout_seconds_for(
-    task_log: TaskLog,
+    task_run: TaskRun,
     *,
     analysis_aggregates: dict[int, dict[str, int]],
 ) -> int:
@@ -142,16 +142,16 @@ def _task_timeout_seconds_for(
     dict loaded by :func:`_load_analysis_aggregates`) so the loop
     stays free of per-row SELECTs.
     """
-    if task_log.task_type == TaskType.SESSION_BUILD:
-        detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
+    if task_run.task_type == TaskType.SESSION_BUILD:
+        detail = task_run.detail_json if isinstance(task_run.detail_json, dict) else {}
         if detail.get("scan_mode") == "full":
             return FULL_BUILD_TIMEOUT_SECONDS
         return HOT_BUILD_TIMEOUT_SECONDS
 
-    if task_log.task_type == TaskType.SESSION_ANALYSIS:
-        if task_log.task_target_id is None:
+    if task_run.task_type == TaskType.SESSION_ANALYSIS:
+        if task_run.task_target_id is None:
             return settings.ANALYSIS_PROGRESS_GRACE_SECONDS
-        aggregate = analysis_aggregates.get(task_log.task_target_id, {})
+        aggregate = analysis_aggregates.get(task_run.task_target_id, {})
         retry_count = int(aggregate.get("retry_count") or 0)
         checkpoint_count = int(aggregate.get("checkpoint_count") or 0)
         retry_grace = retry_count * ANALYSIS_RETRY_GRACE_SECONDS
@@ -160,19 +160,19 @@ def _task_timeout_seconds_for(
             return max(settings.ANALYSIS_PROGRESS_GRACE_SECONDS, progress_grace)
         return max(ANALYSIS_BASE_TIMEOUT_SECONDS, progress_grace)
 
-    if task_log.task_type == TaskType.DAILY_SUMMARY_GENERATION:
+    if task_run.task_type == TaskType.DAILY_SUMMARY_GENERATION:
         return DAILY_SUMMARY_TIMEOUT_SECONDS
 
     return ANALYSIS_BASE_TIMEOUT_SECONDS
 
 
-def _is_lease_expired(item: TaskLog, now: datetime) -> bool:
+def _is_lease_expired(item: TaskRun, now: datetime) -> bool:
     return item.lease_expires_at is not None and _as_utc(item.lease_expires_at) <= now
 
 
 def _finalize_cancelled_lease(
     db: Session,
-    item: TaskLog,
+    item: TaskRun,
     *,
     now: datetime,
     on_daily_summary_terminal: DailySummaryTerminalCallback | None = None,
@@ -208,7 +208,7 @@ def _finalize_cancelled_lease(
             SessionAnalysisStatus.SEALED,
             reason="recover_cancelled_lease",
             source="recover_timed_out_tasks",
-            task_log=item,
+            task_run=item,
             force=True,
         )
 
@@ -228,7 +228,7 @@ def _finalize_cancelled_lease(
 
 def _handle_running_item(
     db: Session,
-    item: TaskLog,
+    item: TaskRun,
     *,
     now: datetime,
     analysis_aggregates: dict[int, dict[str, int]],
@@ -317,7 +317,7 @@ def recover_timed_out_tasks(
     this call (the heartbeat aggregator reports it as the
     ``leases_recovered`` counter).
     """
-    running_tasks = db.query(TaskLog).filter(TaskLog.status == TaskStatus.RUNNING).all()
+    running_tasks = db.query(TaskRun).filter(TaskRun.status == TaskStatus.RUNNING).all()
     if not running_tasks:
         return 0
     analysis_session_ids = {
@@ -343,7 +343,7 @@ def recover_timed_out_tasks(
                 )
         except Exception:
             logger.exception(
-                "Lease recovery failed for task_log_id=%s task_type=%s; sweep continues",
+                "Lease recovery failed for task_run_id=%s task_type=%s; sweep continues",
                 item.id,
                 item.task_type,
             )

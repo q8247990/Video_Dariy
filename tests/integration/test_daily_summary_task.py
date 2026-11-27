@@ -66,11 +66,11 @@ from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.system_config import SystemConfig
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
-from src.services.dispatch.claim import create_pending_task_log
+from src.services.dispatch.claim import create_pending_task_run
 from src.services.home_timezone import local_day_bounds
 from src.tasks import _summarizer_orchestration, summarizer
 from src.tasks._summarizer_orchestration import (
@@ -343,8 +343,8 @@ def test_generate_daily_summary_empty_events_fallback(
         assert verify_db.query(LLMUsageLog).count() == 0
         assert verify_db.query(TaskDelivery).count() == 0
         # The webhook feature was removed entirely: publishing a daily
-        # summary must never create ``webhook_push`` task-log rows.
-        assert verify_db.query(TaskLog).filter(TaskLog.task_type == "webhook_push").count() == 0
+        # summary must never create ``webhook_push`` task-run rows.
+        assert verify_db.query(TaskRun).filter(TaskRun.task_type == "webhook_push").count() == 0
     finally:
         verify_db.close()
 
@@ -563,13 +563,13 @@ def test_postgres_event_query_maps_new_york_local_day_to_utc_half_open_range(
 def test_generate_daily_summary_honors_cancel_requested(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Pre-existing TaskLog with ``cancel_requested=True`` short-circuits the run."""
+    """Pre-existing TaskRun with ``cancel_requested=True`` short-circuits the run."""
 
     db = pg_db_factory()
     try:
         _seed_qa_provider(db)
         db.add(
-            TaskLog(
+            TaskRun(
                 task_type="daily_summary_generation",
                 task_target_id=None,
                 queue_task_id="cancel-summary-task",
@@ -596,15 +596,15 @@ def test_generate_daily_summary_honors_cancel_requested(
 
     verify_db = pg_db_factory()
     try:
-        task_log = verify_db.query(TaskLog).filter_by(queue_task_id="cancel-summary-task").one()
+        task_run = verify_db.query(TaskRun).filter_by(queue_task_id="cancel-summary-task").one()
         summary = (
             verify_db.query(DailySummary)
             .filter(DailySummary.summary_date == datetime(2026, 3, 13).date())
             .first()
         )
 
-        assert task_log.status == "cancelled"
-        assert task_log.cancel_requested is True
+        assert task_run.status == "cancelled"
+        assert task_run.cancel_requested is True
         assert summary is None
     finally:
         verify_db.close()
@@ -622,7 +622,7 @@ def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
     pressed stop mid-run), then defers to the real evidence builder;
     the next ``ensure_task_not_cancelled`` boundary raises
     :class:`TaskCancellationRequested` and the wrapper's envelope must
-    terminalize BOTH the TaskLog and the committed attempt in one
+    terminalize BOTH the TaskRun and the committed attempt in one
     transaction.
     """
 
@@ -638,12 +638,12 @@ def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
     def _commit_then_cancel(db: Any, **kwargs: Any) -> Any:
         db.commit()
         running_log = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
-                TaskLog.status == "running",
+                TaskRun.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskRun.status == "running",
             )
-            .order_by(TaskLog.id.desc())
+            .order_by(TaskRun.id.desc())
             .first()
         )
         assert running_log is not None
@@ -659,15 +659,15 @@ def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
 
     verify_db = pg_db_factory()
     try:
-        task_log = (
-            verify_db.query(TaskLog)
-            .filter(TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION)
+        task_run = (
+            verify_db.query(TaskRun)
+            .filter(TaskRun.task_type == TaskType.DAILY_SUMMARY_GENERATION)
             .one()
         )
-        assert task_log.status == "cancelled"
+        assert task_run.status == "cancelled"
         attempt = (
             verify_db.query(DailySummaryGenerationAttempt)
-            .filter(DailySummaryGenerationAttempt.task_log_id == task_log.id)
+            .filter(DailySummaryGenerationAttempt.task_run_id == task_run.id)
             .one()
         )
         assert attempt.status == "cancelled"
@@ -699,19 +699,19 @@ def _seed_schedule(
 
 
 class _DedupeAwareDispatcher(FakeTaskDispatcher):
-    """Mirrors the production dispatcher's TaskLog dedupe side effect.
+    """Mirrors the production dispatcher's TaskRun dedupe side effect.
 
     ``CeleryTaskDispatcher.dispatch_generate_daily_summary`` creates the
-    PENDING ``TaskLog`` via ``create_pending_task_log`` (the active
+    PENDING ``TaskRun`` via ``create_pending_task_run`` (the active
     ``dedupe_key`` partial unique index) BEFORE staging the broker
     publish; the base fake skips the DB write, so replacing the guard
-    with the TaskLog-level dedupe needs this subclass to observe the
+    with the TaskRun-level dedupe needs this subclass to observe the
     real one-shot behaviour. A deduped call returns the existing row's
     id without recording a fresh dispatch — exactly like production.
     """
 
     def dispatch_generate_daily_summary(self, db: Any, command: Any) -> str | None:
-        pending_log, created = create_pending_task_log(
+        pending_log, created = create_pending_task_run(
             db,
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             task_target_id=None,
@@ -725,12 +725,12 @@ class _DedupeAwareDispatcher(FakeTaskDispatcher):
 def test_dispatch_daily_summary_runs_once_per_target_date(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Two consecutive beats: the TaskLog dedupe index lets exactly one publish through.
+    """Two consecutive beats: the TaskRun dedupe index lets exactly one publish through.
 
     The ``AppRuntimeState`` dispatch guard is gone. The one-shot gate
     (summary / attempt rows) plus the active-dedupe partial unique
     index now serialize beats: the second beat re-confirms the
-    existing PENDING TaskLog and stages no second broker publish.
+    existing PENDING TaskRun and stages no second broker publish.
     """
 
     dispatcher = _DedupeAwareDispatcher()
@@ -759,10 +759,10 @@ def test_dispatch_daily_summary_runs_once_per_target_date(
     verify_db = pg_db_factory()
     try:
         target_date = (
-            verify_db.query(TaskLog.dedupe_key)
+            verify_db.query(TaskRun.dedupe_key)
             .filter(
-                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
-                TaskLog.status == "pending",
+                TaskRun.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskRun.status == "pending",
             )
             .one()
         )
@@ -814,7 +814,7 @@ def test_dispatch_daily_summary_retries_after_dispatch_failure(
     :class:`FakeTaskDispatcher` subclass — the test's own fake of a
     port — which raises :class:`RuntimeError` on the first call only.
     The orchestrator's catch-all rolls the dispatch transaction back;
-    with no guard row and no attempt / TaskLog fact left behind, the
+    with no guard row and no attempt / TaskRun fact left behind, the
     second beat dispatches again without any release step.
     """
 
@@ -893,11 +893,11 @@ def test_dispatch_daily_summary_uses_home_local_schedule_and_date(
 def test_concurrent_schedulers_publish_one_daily_summary_task(
     pg_db_factory: SessionFactory,
 ) -> None:
-    """Two racing beats produce exactly one PENDING TaskLog and one broker publish.
+    """Two racing beats produce exactly one PENDING TaskRun and one broker publish.
 
     With the ``AppRuntimeState`` guard deleted, the concurrency safety
     net is the active-``dedupe_key`` partial unique index inside
-    :func:`src.services.dispatch.claim.create_pending_task_log`: the
+    :func:`src.services.dispatch.claim.create_pending_task_run`: the
     winning INSERT commits; the loser's ``ON CONFLICT DO NOTHING``
     skips, resolves the existing row, and stages no second delivery.
     :class:`_DedupeAwareDispatcher` mirrors that production path.
@@ -936,10 +936,10 @@ def test_concurrent_schedulers_publish_one_daily_summary_task(
     verify_db = pg_db_factory()
     try:
         active = (
-            verify_db.query(TaskLog)
+            verify_db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.DAILY_SUMMARY_GENERATION,
-                TaskLog.status.in_(["pending", "running"]),
+                TaskRun.task_type == TaskType.DAILY_SUMMARY_GENERATION,
+                TaskRun.status.in_(["pending", "running"]),
             )
             .all()
         )
@@ -1203,13 +1203,13 @@ def test_generate_daily_summary_uses_serial_path_when_threshold_is_overridden(
         rollup_response=rollup_response,
     )
 
-    # Build the TaskLog the public orchestration entry expects; the
+    # Build the TaskRun the public orchestration entry expects; the
     # serial-path test bypasses the Celery wrapper so we must supply
     # the row the wrapper would normally bind via
-    # ``bind_or_create_running_task_log``.
+    # ``bind_or_create_running_task_run``.
     db = pg_db_factory()
     try:
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type="daily_summary_generation",
             task_target_id=None,
             queue_task_id=None,
@@ -1219,22 +1219,22 @@ def test_generate_daily_summary_uses_serial_path_when_threshold_is_overridden(
                 "dedupe_key": "daily_summary_generation|2026-03-13",
             },
         )
-        db.add(task_log)
+        db.add(task_run)
         db.flush()
-        task_log_id = int(task_log.id)
+        task_run_id = int(task_run.id)
         db.commit()
     finally:
         db.close()
 
     db = pg_db_factory()
     try:
-        task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        task_run = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         result = run_daily_summary_generation(
             db=db,
             target_date=datetime(2026, 3, 13).date(),
             queue_task_id=None,
             container=_container.get_container(),
-            task_log=task_log,
+            task_run=task_run,
             serial_split_prompt_threshold=1,
         )
         db.commit()

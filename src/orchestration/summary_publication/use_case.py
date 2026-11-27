@@ -80,7 +80,7 @@ class PublishDailySummaryCommand:
             ``date`` object).
         attempt_id: The ``DailySummaryGenerationAttempt`` row that
             drove this publication.
-        task_log_id: The ``TaskLog`` row bound to the attempt; only
+        task_run_id: The ``TaskRun`` row bound to the attempt; only
             used to make sure the attempt row points at a valid
             correlation log.
         summary_content_json: Caller-controlled structured payload
@@ -102,7 +102,7 @@ class PublishDailySummaryCommand:
 
     summary_date: date
     attempt_id: int
-    task_log_id: int
+    task_run_id: int
     summary_content_json: dict[str, Any]
 
 
@@ -164,7 +164,7 @@ def publish_daily_summary(
         :class:`AttemptNotInValidStateError`: the attempt is not in a
             state that may transition to ``succeeded`` (terminal
             state, or unknown state). The caller MUST roll back.
-        :class:`ValueError`: ``cmd.task_log_id`` is ``None`` /
+        :class:`ValueError`: ``cmd.task_run_id`` is ``None`` /
             inconsistent with the attempt row.
     """
     attempt_repo = DailySummaryAttemptRepository(db)
@@ -174,13 +174,13 @@ def publish_daily_summary(
     # raises ``AttemptNotInValidStateError`` when the row is missing or
     # in a state from which ``→ succeeded`` is not legal.
     attempt = _load_attempt_for_publish(attempt_repo, cmd.attempt_id)
-    if int(attempt.task_log_id or 0) != int(cmd.task_log_id):
+    if int(attempt.task_run_id or 0) != int(cmd.task_run_id):
         # The caller's correlation log does not match the attempt's
-        # ``task_log_id`` — treat as a programmer error rather than a
+        # ``task_run_id`` — treat as a programmer error rather than a
         # silent corruption.
         raise ValueError(
-            f"attempt {cmd.attempt_id} is bound to task_log_id="
-            f"{attempt.task_log_id}, but cmd.task_log_id={cmd.task_log_id}"
+            f"attempt {cmd.attempt_id} is bound to task_run_id="
+            f"{attempt.task_run_id}, but cmd.task_run_id={cmd.task_run_id}"
         )
 
     # Step 2: upsert ``daily_summary``. Done before the attempt state

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from scripts.backup_restore_db import run_backup, run_restore, verify_checksum
 from src.db.init_db import get_expected_alembic_revision
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 
 pytestmark = pytest.mark.postgres
@@ -72,7 +72,7 @@ def _seed_source_rows(engine: Engine) -> dict[str, int]:
             )
         for _ in range(2):
             session.add(
-                TaskLog(
+                TaskRun(
                     task_type="session_build",
                     status="success",
                     retry_count=0,
@@ -81,7 +81,7 @@ def _seed_source_rows(engine: Engine) -> dict[str, int]:
                 )
             )
         session.commit()
-    return {"video_source": 3, "task_log": 2}
+    return {"video_source": 3, "task_run": 2}
 
 
 def _counts_in(engine: Engine, tables: list[str]) -> dict[str, int]:
@@ -101,13 +101,13 @@ def test_backup_verify_restore_roundtrip_preserves_revision_and_counts(
     # Session-scoped schema is shared and other PG tests commit these tables;
     # reset before the exact-count assertion below.
     with postgres_migrated_engine.begin() as conn:
-        conn.execute(text('TRUNCATE TABLE "video_source", "task_log" RESTART IDENTITY CASCADE'))
+        conn.execute(text('TRUNCATE TABLE "video_source", "task_run" RESTART IDENTITY CASCADE'))
 
     seeded = _seed_source_rows(postgres_migrated_engine)
 
     with postgres_migrated_engine.connect() as conn:
         source_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    source_counts = _counts_in(postgres_migrated_engine, ["video_source", "task_log"])
+    source_counts = _counts_in(postgres_migrated_engine, ["video_source", "task_run"])
 
     dump = tmp_path / "source.dump"
     run_backup(postgres_database_url, dump, schema=postgres_schema)
@@ -124,7 +124,7 @@ def test_backup_verify_restore_roundtrip_preserves_revision_and_counts(
             restored_revision = conn.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            restored_counts = _counts_in(target_engine, ["video_source", "task_log"])
+            restored_counts = _counts_in(target_engine, ["video_source", "task_run"])
     finally:
         target_engine.dispose()
 

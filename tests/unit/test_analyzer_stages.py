@@ -21,14 +21,14 @@ final aggregator / finalize stages depend on:
   — the LLM-output -> DTO contract.
 * :func:`checkpoint_writer.write_sub_chunk_checkpoint` /
   :func:`checkpoint_failure.enforce_fencing` — the late-worker fencing
-  gate (the worker's own TaskLog row must still be ``running`` and
+  gate (the worker's own TaskRun row must still be ``running`` and
   owned by the claim's ``lease_owner``; once recovery terminalizes the
   row the stale worker is rejected with
   :class:`LateWorkerFencingError`).
 * :func:`checkpoint_failure.mark_checkpoint_error` /
   :func:`checkpoint_failure.record_recovery_failure` — the failure
   path that flips a checkpoint to ``state=error`` and finalises the
-  TaskLog as ``FAILED``.
+  TaskRun as ``FAILED``.
 * :func:`checkpoint_writer.get_or_create_checkpoint` — the resumed
   run skips sub-chunks that are already ``state=success`` (no
   re-charge).
@@ -51,7 +51,7 @@ from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -157,14 +157,14 @@ def _seed_source_with_video_files(
     return source.id, session.id
 
 
-def _bind_running_task_log(
+def _bind_running_task_run(
     db: Session,
     *,
     session_id: int,
     queue_task_id: str,
-) -> TaskLog:
-    """Insert + commit a RUNNING ``TaskLog`` that mirrors the claim stage."""
-    task_log = TaskLog(
+) -> TaskRun:
+    """Insert + commit a RUNNING ``TaskRun`` that mirrors the claim stage."""
+    task_run = TaskRun(
         task_type="session_analysis",
         task_target_id=session_id,
         queue_task_id=queue_task_id,
@@ -176,10 +176,10 @@ def _bind_running_task_log(
             "analysis_run_id": "test-run",
         },
     )
-    db.add(task_log)
+    db.add(task_run)
     db.commit()
-    db.refresh(task_log)
-    return task_log
+    db.refresh(task_run)
+    return task_run
 
 
 def _recognition_result(index: int) -> RecognitionResultDTO:
@@ -208,18 +208,18 @@ def _recognition_result(index: int) -> RecognitionResultDTO:
     )
 
 
-def _build_guards(task_log: TaskLog) -> ClaimGuards:
-    """Capture ClaimGuards from the seeded ``TaskLog``.
+def _build_guards(task_run: TaskRun) -> ClaimGuards:
+    """Capture ClaimGuards from the seeded ``TaskRun``.
 
     Mirrors what :func:`claim_session_for_analysis` returns after a
-    successful claim (TaskLog row carries ``analysis_run_id`` in its
+    successful claim (TaskRun row carries ``analysis_run_id`` in its
     ``detail_json`` and ``lease_owner`` on the column).
     """
-    detail = task_log.detail_json if isinstance(task_log.detail_json, dict) else {}
+    detail = task_run.detail_json if isinstance(task_run.detail_json, dict) else {}
     return ClaimGuards(
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
         analysis_run_id=str(detail.get("analysis_run_id") or "test-run"),
-        lease_owner=task_log.lease_owner,
+        lease_owner=task_run.lease_owner,
     )
 
 
@@ -360,12 +360,12 @@ def test_single_sub_chunk_parses_llm_output_into_dto() -> None:
 def test_checkpoint_write_requires_matching_run_id_and_lease_owner(
     pg_db: Session,
 ) -> None:
-    """A checkpoint write whose TaskLog gate still matches (``running`` +
+    """A checkpoint write whose TaskRun gate still matches (``running`` +
     own ``lease_owner``) succeeds and persists the success row. The
     gate also pushes ``lease_expires_at`` forward."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-1")
-    guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-1")
+    guards = _build_guards(task_run)
 
     sub_chunk = SubChunkPlan(
         chunk_index=0,
@@ -412,20 +412,20 @@ def test_checkpoint_write_requires_matching_run_id_and_lease_owner(
 def test_checkpoint_write_rejects_stale_worker_fencing_mismatch(
     pg_db: Session,
 ) -> None:
-    """When a recovery take-over terminalizes the old TaskLog row, the
+    """When a recovery take-over terminalizes the old TaskRun row, the
     stale worker's gate fails and ``enforce_fencing`` raises
     :class:`LateWorkerFencingError`.
 
     Mirrors the heartbeat recovery path: the lease expired, the
     maintenance task flipped the row RUNNING -> TIMEOUT and dispatched
-    a fresh TaskLog for the new worker. The previous worker's
+    a fresh TaskRun for the new worker. The previous worker's
     :class:`ClaimGuards` can no longer match the row's status, so it
     must be rejected and cannot write.
     """
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-stale")
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-stale")
 
-    stale_guards = _build_guards(task_log)
+    stale_guards = _build_guards(task_run)
 
     sub_chunk = SubChunkPlan(
         chunk_index=0,
@@ -450,7 +450,7 @@ def test_checkpoint_write_rejects_stale_worker_fencing_mismatch(
     # untouched — status is the linearization fact). Wrap in a SAVEPOINT
     # so the rollback after the fencing raise only discards the bump and
     # any in-flight write; setup rows in the outer transaction survive.
-    task_log.status = TaskStatus.TIMEOUT
+    task_run.status = TaskStatus.TIMEOUT
     pg_db.commit()
 
     sp = pg_db.connection().begin_nested()
@@ -504,8 +504,8 @@ def test_provisional_frames_checkpoint_transitions_to_real_fingerprint(
     """
     pg_db.autoflush = False
     _, session_id = _seed_source_with_video_files(pg_db, file_count=1, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-image")
-    guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-image")
+    guards = _build_guards(task_run)
     sub_chunk = build_analysis_plan(pg_db, session_id).sub_chunks[0]
 
     provisional = claim_checkpoint_before_sampling(
@@ -557,14 +557,14 @@ def test_provisional_frames_checkpoint_rejected_after_lease_takeover(
     pg_db: Session,
 ) -> None:
     """The durable provisional -> real transition must not bypass the
-    TaskLog fence: a genuinely late worker (row terminalized by a
+    TaskRun fence: a genuinely late worker (row terminalized by a
     recovery take-over) is still rejected by
     :func:`mark_checkpoint_processing` and leaves the row untouched.
     """
     pg_db.autoflush = False
     _, session_id = _seed_source_with_video_files(pg_db, file_count=1, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-image-old")
-    stale_guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-image-old")
+    stale_guards = _build_guards(task_run)
     sub_chunk = build_analysis_plan(pg_db, session_id).sub_chunks[0]
 
     provisional = claim_checkpoint_before_sampling(
@@ -578,8 +578,8 @@ def test_provisional_frames_checkpoint_rejected_after_lease_takeover(
 
     # Recovery take-over: the old row is terminalized, so no gate on it
     # can apply again.
-    task_log = pg_db.query(TaskLog).filter(TaskLog.id == task_log.id).one()
-    task_log.status = TaskStatus.TIMEOUT
+    task_run = pg_db.query(TaskRun).filter(TaskRun.id == task_run.id).one()
+    task_run.status = TaskStatus.TIMEOUT
     pg_db.commit()
 
     sp = pg_db.connection().begin_nested()
@@ -620,14 +620,14 @@ def test_late_worker_cannot_write_checkpoint_or_event(
     no :class:`EventRecord` lands — the production fencing guarantee.
 
     Walks the full path: a checkpoint exists in ``pending``, the
-    recovery terminalizes the old TaskLog row, the old worker tries
+    recovery terminalizes the old TaskRun row, the old worker tries
     to finalise. The fencing rejection means no event row can be
     written either (the events table is owned by the new worker via
     the canonical finalize path).
     """
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-old")
-    stale_guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-old")
+    stale_guards = _build_guards(task_run)
 
     sub_chunk = SubChunkPlan(
         chunk_index=0,
@@ -647,7 +647,7 @@ def test_late_worker_cannot_write_checkpoint_or_event(
     )
     pg_db.commit()
 
-    task_log.status = TaskStatus.TIMEOUT
+    task_run.status = TaskStatus.TIMEOUT
     pg_db.commit()
 
     sp = pg_db.connection().begin_nested()
@@ -677,20 +677,20 @@ def test_late_worker_cannot_write_checkpoint_or_event(
 def test_zombie_fenced_after_recovery_terminalize_and_fresh_dispatch(
     pg_db: Session,
 ) -> None:
-    """Case A (zombie fencing): after recovery terminalizes the old TaskLog
+    """Case A (zombie fencing): after recovery terminalizes the old TaskRun
     to TIMEOUT and dispatches a fresh RUNNING row, the old worker's
     checkpoint write gate raises :class:`LateWorkerFencingError`; the
     session is unchanged and no event is written.
 
     Simulates the full ``resume_lost_analysis`` hand-off: old row
     ``RUNNING -> TIMEOUT`` (lease_owner left untouched), then a new
-    ``RUNNING`` TaskLog row for the recovery worker. The TaskLog row's
+    ``RUNNING`` TaskRun row for the recovery worker. The TaskRun row's
     status is the single ownership fact — the zombie's guard values
     (run id + lease_owner) all still "match" its own row, and it is
     still fenced.
     """
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    old_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-zombie")
+    old_log = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-zombie")
     zombie_guards = _build_guards(old_log)
 
     sub_chunk = SubChunkPlan(
@@ -714,7 +714,7 @@ def test_zombie_fenced_after_recovery_terminalize_and_fresh_dispatch(
     # Recovery hand-off: terminalize the old row, then dispatch a fresh
     # RUNNING row owned by the recovery worker.
     old_log.status = TaskStatus.TIMEOUT
-    fresh_log = TaskLog(
+    fresh_log = TaskRun(
         task_type="session_analysis",
         task_target_id=session_id,
         queue_task_id="q-recovery",
@@ -749,41 +749,41 @@ def test_zombie_fenced_after_recovery_terminalize_and_fresh_dispatch(
     )
     assert refreshed_checkpoint.state == "pending"
     assert refreshed_checkpoint.event_payload is None
-    old_log_row = pg_db.query(TaskLog).filter(TaskLog.id == old_log.id).one()
+    old_log_row = pg_db.query(TaskRun).filter(TaskRun.id == old_log.id).one()
     assert old_log_row.status == TaskStatus.TIMEOUT
-    fresh_row = pg_db.query(TaskLog).filter(TaskLog.id == fresh_log.id).one()
+    fresh_row = pg_db.query(TaskRun).filter(TaskRun.id == fresh_log.id).one()
     assert fresh_row.status == TaskStatus.RUNNING
     session = pg_db.query(VideoSession).filter(VideoSession.id == session_id).one()
     assert session.analysis_status == "sealed"
 
 
-def test_finalize_session_success_not_applied_when_task_log_terminal(
+def test_finalize_session_success_not_applied_when_task_run_terminal(
     pg_db: Session,
 ) -> None:
-    """Case B (terminal CAS): the heartbeat flipped the TaskLog to TIMEOUT,
+    """Case B (terminal CAS): the heartbeat flipped the TaskRun to TIMEOUT,
     so ``finalize_session_success`` with the stale claim reports the
     conflict skip without touching anything.
 
     The row stays ``timeout`` (no SUCCESS stamps), the append-only
     ``PipelineTransitionLog`` carries no fake ``running -> success``
-    edge for that task_log, the session is not transitioned, and no
+    edge for that task_run, the session is not transitioned, and no
     ``EventRecord`` replaces happen.
     """
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-ghost")
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-ghost")
     session = pg_db.query(VideoSession).filter(VideoSession.id == session_id).one()
     session.analysis_status = "analyzing"
     pg_db.commit()
     # Heartbeat recovery terminalized the row before the worker finished.
-    task_log.status = TaskStatus.TIMEOUT
+    task_run.status = TaskStatus.TIMEOUT
     pg_db.commit()
-    guards = _build_guards(task_log)
+    guards = _build_guards(task_run)
 
     result = finalize_session_success(
         pg_db,
         claim=guards,
         session=session,
-        task_log=task_log,
+        task_run=task_run,
         analysis_run_id="test-run",
         file_count=1,
         sub_chunk_count=1,
@@ -793,17 +793,17 @@ def test_finalize_session_success_not_applied_when_task_log_terminal(
     )
 
     assert result["skipped"] is True
-    assert result["reason"] == "task_log_fencing_conflict"
+    assert result["reason"] == "task_run_fencing_conflict"
     assert result["events_created"] == 0
-    refreshed = pg_db.query(TaskLog).filter(TaskLog.id == task_log.id).one()
+    refreshed = pg_db.query(TaskRun).filter(TaskRun.id == task_run.id).one()
     assert refreshed.status == TaskStatus.TIMEOUT
     assert refreshed.message is None
     assert refreshed.finished_at is None
     assert (
         pg_db.query(PipelineTransitionLog)
         .filter(
-            PipelineTransitionLog.aggregate_type == "TaskLog",
-            PipelineTransitionLog.aggregate_id == task_log.id,
+            PipelineTransitionLog.aggregate_type == "TaskRun",
+            PipelineTransitionLog.aggregate_id == task_run.id,
             PipelineTransitionLog.from_status == "running",
             PipelineTransitionLog.to_status == "success",
         )
@@ -819,11 +819,11 @@ def test_failure_marks_checkpoint_failed_and_returns_recovery_signal(
     pg_db: Session,
 ) -> None:
     """A LLM / parse exception leaves the checkpoint in ``state=error`` and
-    finalises the TaskLog as ``FAILED`` so the orchestrator can decide
+    finalises the TaskRun as ``FAILED`` so the orchestrator can decide
     between PARTIAL (resume) and FAILED (give up)."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-fail")
-    guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-fail")
+    guards = _build_guards(task_run)
 
     sub_chunk = SubChunkPlan(
         chunk_index=0,
@@ -868,13 +868,13 @@ def test_failure_marks_checkpoint_failed_and_returns_recovery_signal(
     assert refreshed.last_error == "provider failed"
     assert refreshed.error_type == "RuntimeError"
 
-    refreshed_task_log = pg_db.query(TaskLog).filter(TaskLog.id == task_log.id).one()
-    assert refreshed_task_log.status == TaskStatus.FAILED
-    assert refreshed_task_log.message == "provider failed"
-    assert refreshed_task_log.finished_at is not None
-    assert refreshed_task_log.detail_json["failed_chunk_index"] == 0
-    assert refreshed_task_log.detail_json["failed_sub_chunk_index"] == 0
-    assert refreshed_task_log.detail_json["error_type"] == "RuntimeError"
+    refreshed_task_run = pg_db.query(TaskRun).filter(TaskRun.id == task_run.id).one()
+    assert refreshed_task_run.status == TaskStatus.FAILED
+    assert refreshed_task_run.message == "provider failed"
+    assert refreshed_task_run.finished_at is not None
+    assert refreshed_task_run.detail_json["failed_chunk_index"] == 0
+    assert refreshed_task_run.detail_json["failed_sub_chunk_index"] == 0
+    assert refreshed_task_run.detail_json["error_type"] == "RuntimeError"
 
     assert (
         pg_db.query(PipelineTransitionLog)
@@ -901,8 +901,8 @@ def test_partial_resume_skips_successful_sub_chunks(pg_db: Session) -> None:
     can flip it back to ``processing`` (via ``RESUMABLE_STATES``) and
     retry only the failed sub-chunks."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-resume")
-    guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-resume")
+    guards = _build_guards(task_run)
 
     sub_chunks = [
         SubChunkPlan(
@@ -1008,8 +1008,8 @@ def test_write_token_usage_persists_llm_usage_log(pg_db: Session, monkeypatch) -
     """The checkpoint writer can persist the LLMUsageLog row bound to the
     checkpoint via the existing ``record_token_usage`` helper."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_log = _bind_running_task_log(pg_db, session_id=session_id, queue_task_id="q-tok")
-    guards = _build_guards(task_log)
+    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-tok")
+    guards = _build_guards(task_run)
 
     sub_chunk = SubChunkPlan(
         chunk_index=0,

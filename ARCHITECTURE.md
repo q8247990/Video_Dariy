@@ -170,7 +170,7 @@
 - `EventRecord`：AI 识别出的结构化事件
 - `DailySummary`：日报
 - `LLMProvider`：模型服务配置与能力标记
-- `TaskLog`：异步任务日志与状态
+- `TaskRun`：异步任务运行记录与状态
 - `HomeProfile` / `HomeEntityProfile`：家庭画像
 - `SystemConfig`：系统级配置
 - `AppRuntimeState`：运行时保护状态，如日报派发 guard
@@ -314,7 +314,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 附加机制：
 
-- 任务日志绑定与状态落库；detail_json 记录 sub-chunk 计划和执行结果
+- 任务运行记录绑定与状态落库；detail_json 记录 sub-chunk 计划和执行结果
 - token quota 检查与 token usage 记录
 - 死锁重试与分析状态回滚
 - 失败时保留原始模型返回摘要片段，方便排查
@@ -431,15 +431,15 @@ DailySummary 1 --- 1 summary_date
   - 结构化事件，记录时间、动作、对象、关注标记（attention）、偏移量等
 - `DailySummary`
   - 按天汇总的结构化结果
-- `TaskLog`
+- `TaskRun`
   - 记录任务状态、目标、消息、重试、队列任务 ID（业务运行生命周期）
-- `TaskDelivery`（派发意图台账，与 `TaskLog` 1:1；由心跳对账重发）
+- `TaskDelivery`（派发意图台账，与 `TaskRun` 1:1；由心跳对账重发）
   - 记录发布意图：Celery 任务名、队列、payload、状态（pending/publishing/published/failed）、重试与租约
   - 独立 publisher 进程以其 `event_id` 作为 broker `task_id`（ADR 0011）
 - `DailySummaryGenerationAttempt`
   - 按 `summary_date` append-only 记录每次日报生成尝试（含失败/超时原因）
 - `PipelineTransitionLog`
-  - 管道状态机（`VideoSession` / `TaskLog`）的 append-only 审计，不随 `TaskLog` 7 天清理丢失
+  - 管道状态机（`VideoSession` / `TaskRun`）的 append-only 审计，不随 `TaskRun` 7 天清理丢失
 - `SessionAnalysisCheckpoint`
   - 分析断点续跑与进度；`/metrics` 的 checkpoint 进度来源
 - `AppRuntimeState`
@@ -543,7 +543,7 @@ DailySummary 1 --- 1 summary_date
 - 会话管理 -> `sessions`
 - 事件管理 -> `events`
 - 日报管理 -> `daily-summaries`
-- 任务中心 -> `tasks/logs`
+- 任务中心 -> `tasks/runs`
 - LLM Provider -> `providers`
 - 家庭画像 -> `home-profile`
 - 系统配置 -> `system-config`
@@ -555,7 +555,7 @@ DailySummary 1 --- 1 summary_date
 ### 9.1 幂等与去重
 
 - 视频文件通过 `file_path_hash` 去重
-- 任务通过 `TaskLog + dedupe_key + singleton guard` 防止重复派发
+- 任务通过 `TaskRun + dedupe_key + singleton guard` 防止重复派发
 - 日报通过 `summary_date` 唯一约束 upsert
 
 ### 9.2 状态机
@@ -569,9 +569,9 @@ Session 分析状态（`analysis_status`）主要包括：
 - `success`
 - `failed`
 
-`pipeline_state.py` 集中定义并执行 `VideoSession` 与 `TaskLog` 的合法状态迁移，同时写入 append-only 的 `PipelineTransitionLog` 审计。扫描构建与任务日志有各自的运行状态集合。
+`pipeline_state.py` 集中定义并执行 `VideoSession` 与 `TaskRun` 的合法状态迁移，同时写入 append-only 的 `PipelineTransitionLog` 审计。扫描构建与任务运行记录有各自的运行状态集合。
 
-`analysis_status` 的初始态是 `open`（不是 `pending`；`pending` 只是历史上残留的列默认值，迁移 `20260928_0027` 已将其归并为 `open`）。同一迁移为 `video_session.analysis_status` 与 `task_log.status` 增加了数据库 CHECK 约束，非法状态无法写入。
+`analysis_status` 的初始态是 `open`（不是 `pending`；`pending` 只是历史上残留的列默认值，迁移 `20260928_0027` 已将其归并为 `open`）。同一迁移为 `video_session.analysis_status` 与 `task_run.status` 增加了数据库 CHECK 约束，非法状态无法写入。
 
 ### 9.3 媒体生命周期与源删除（外键策略）
 
@@ -591,7 +591,7 @@ Session 分析状态（`analysis_status`）主要包括：
 
 ### 9.4 派发与源扫描串行化 + 租约恢复
 
-- 同一视频源同时只允许一类活跃扫描任务（`TaskLog + dedupe_key + singleton guard`），
+- 同一视频源同时只允许一类活跃扫描任务（`TaskRun + dedupe_key + singleton guard`），
   从派发层面避免并发扫描同一目录。
 - 分析任务按优先级进入 `analysis_hot` / `analysis_full` 队列；`vision-worker`
   进程（backend 容器内由 supervisord 托管）以 concurrency=1 串行消费，从执行层面
@@ -660,7 +660,7 @@ Session 分析状态（`analysis_status`）主要包括：
 python3 -m pytest tests/unit -q         # 单元测试（数据库用例统一依赖真实 PostgreSQL）
 python3 -m pytest -m postgres           # 集成测试，同样需真实 PostgreSQL（DATABASE_URL）
 python3 -m alembic upgrade head
-python3 -m alembic heads                # 期望 20261125_0030
+python3 -m alembic heads                # 期望 20261127_0031
 ruff check .
 ruff format --check src tests
 ```

@@ -1,7 +1,7 @@
 """Worker-bind branches: existing-row / pending-candidate / fresh-INSERT.
 
 Each helper implements one of the three behavioural branches of
-:func:`src.services.dispatch.worker_bind.bind_or_create_running_task_log`.
+:func:`src.services.dispatch.worker_bind.bind_or_create_running_task_run`.
 The orchestrator dispatches between them based on the
 ``queue_task_id`` and the candidate-scan results.
 """
@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import TaskStatus
-from src.models.task_log import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskLog
+from src.models.task_run import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskRun
 from src.services.dispatch.constants import TERMINAL_TASK_STATUSES
 from src.services.dispatch.dedupe import ensure_dict_detail
 from src.services.dispatch.worker_bind._state import (
@@ -28,7 +28,7 @@ from src.services.dispatch.worker_bind._state import (
 def bind_existing_queue_row(
     db: Session,
     *,
-    existing: TaskLog,
+    existing: TaskRun,
     detail_payload: dict[str, Any],
     task_type: str,
     task_target_id: int | None,
@@ -36,7 +36,7 @@ def bind_existing_queue_row(
     queue_task_id: str | None,
     now: datetime,
     lease_seconds: int,
-) -> TaskLog | None:
+) -> TaskRun | None:
     """Rebind a row whose ``queue_task_id`` matches the current broker message.
 
     Returns ``None`` when the row is already terminal (the "stale
@@ -82,16 +82,16 @@ def bind_pending_candidate(
     queue_task_id: str | None,
     now: datetime,
     lease_seconds: int,
-) -> TaskLog | None:
-    """Bind the latest PENDING TaskLog candidate that matches the dedupe-key.
+) -> TaskRun | None:
+    """Bind the latest PENDING TaskRun candidate that matches the dedupe-key.
 
     Returns ``None`` when no PENDING candidate matches; the caller
     then falls through to the fresh-INSERT branch.
     """
     pending_candidates = (
-        db.query(TaskLog)
-        .filter(TaskLog.task_type == task_type, TaskLog.status == TaskStatus.PENDING)
-        .order_by(TaskLog.id.desc())
+        db.query(TaskRun)
+        .filter(TaskRun.task_type == task_type, TaskRun.status == TaskStatus.PENDING)
+        .order_by(TaskRun.id.desc())
         .all()
     )
     for item in pending_candidates:
@@ -135,8 +135,8 @@ def insert_fresh_running_row(
     queue_task_id: str | None,
     now: datetime,
     lease_seconds: int,
-) -> TaskLog | None:
-    """INSERT a brand-new RUNNING TaskLog and return it (or ``None`` on race).
+) -> TaskRun | None:
+    """INSERT a brand-new RUNNING TaskRun and return it (or ``None`` on race).
 
     The partial unique index is the silent race net
     (``on_conflict_do_nothing`` returns ``inserted_id=None``).
@@ -154,19 +154,19 @@ def insert_fresh_running_row(
         "detail_json": detail_payload,
     }
     stmt = (
-        postgresql_insert(TaskLog)
+        postgresql_insert(TaskRun)
         .values(**row_values)
         .on_conflict_do_nothing(
-            index_elements=[TaskLog.dedupe_key],
+            index_elements=[TaskRun.dedupe_key],
             index_where=text(ACTIVE_DEDUPE_INDEX_PREDICATE),
         )
-        .returning(TaskLog.id)
+        .returning(TaskRun.id)
     )
     inserted_id = db.execute(stmt).scalar_one_or_none()
     db.flush()
     if inserted_id is None:
         return None
-    return db.query(TaskLog).filter(TaskLog.id == inserted_id).one()
+    return db.query(TaskRun).filter(TaskRun.id == inserted_id).one()
 
 
 __all__ = [

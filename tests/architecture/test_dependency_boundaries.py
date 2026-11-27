@@ -1243,10 +1243,18 @@ def _orm_fingerprints(
     *,
     path: Path,
     rule: OrmWriteRule,
-) -> Counter[tuple[str, str, str]]:
+) -> Counter[tuple[str, str]]:
+    """Count ORM calls by ``(method, receiver)`` only.
+
+    The enclosing scope is deliberately EXCLUDED from the delta key. A pure
+    rename (``delete_task_log`` -> ``delete_task_run``) changes the scope of
+    every call it contains while adding none, and this gate exists to catch
+    *added* persistence, not renamed functions. The scope is still reported
+    in the failure message below.
+    """
     rel = str(path.relative_to(PROJECT_ROOT))
     return Counter(
-        violation.fingerprint()
+        (violation.method_name, violation.receiver)
         for violation in _detect_orm_writes_in_source(source, source_path=rel, rule=rule)
     )
 

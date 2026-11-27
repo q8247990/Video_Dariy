@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
@@ -25,9 +25,9 @@ def _seed_stale_daily_summary_run(
     now: datetime,
     *,
     cancel_requested: bool = False,
-) -> tuple[TaskLog, DailySummaryGenerationAttempt]:
-    """One RUNNING daily-summary TaskLog + its active attempt, both lease-expired."""
-    task_log = TaskLog(
+) -> tuple[TaskRun, DailySummaryGenerationAttempt]:
+    """One RUNNING daily-summary TaskRun + its active attempt, both lease-expired."""
+    task_run = TaskRun(
         task_type=TaskType.DAILY_SUMMARY_GENERATION,
         task_target_id=None,
         status=TaskStatus.RUNNING,
@@ -37,20 +37,20 @@ def _seed_stale_daily_summary_run(
         cancel_requested=cancel_requested,
         detail_json={"target_date": "2026-11-24"},
     )
-    db.add(task_log)
+    db.add(task_run)
     db.flush()
     attempt = DailySummaryGenerationAttempt(
         summary_date=datetime(2026, 11, 24).date(),
         attempt_no=1,
         status="running",
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
         triggered_by="schedule",
         started_at=now - timedelta(hours=2),
         claimed_at=now - timedelta(hours=2),
     )
     db.add(attempt)
     db.commit()
-    return task_log, attempt
+    return task_run, attempt
 
 
 def test_daily_summary_lease_timeout_terminalizes_correlated_attempt(
@@ -63,8 +63,8 @@ def test_daily_summary_lease_timeout_terminalizes_correlated_attempt(
     )
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        task_log, attempt = _seed_stale_daily_summary_run(db, now)
-        task_log_id, attempt_id = int(task_log.id), int(attempt.id)
+        task_run, attempt = _seed_stale_daily_summary_run(db, now)
+        task_run_id, attempt_id = int(task_run.id), int(attempt.id)
 
     with Session(postgres_migrated_engine) as db:
         recovered = recover_timed_out_tasks(
@@ -77,7 +77,7 @@ def test_daily_summary_lease_timeout_terminalizes_correlated_attempt(
         assert recovered == 1
 
     with Session(postgres_migrated_engine) as db:
-        refreshed_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed_log = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         refreshed_attempt = (
             db.query(DailySummaryGenerationAttempt)
             .filter(DailySummaryGenerationAttempt.id == attempt_id)
@@ -92,14 +92,14 @@ def test_daily_summary_cancelled_lease_terminalizes_correlated_attempt(
     postgres_migrated_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lease-expired cancel_requested daily-summary row: TaskLog + attempt CANCELLED."""
+    """Lease-expired cancel_requested daily-summary row: TaskRun + attempt CANCELLED."""
     monkeypatch.setattr(
         "src.core.celery_app.celery_app.control.revoke", lambda *args, **kwargs: None
     )
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        task_log, attempt = _seed_stale_daily_summary_run(db, now, cancel_requested=True)
-        task_log_id, attempt_id = int(task_log.id), int(attempt.id)
+        task_run, attempt = _seed_stale_daily_summary_run(db, now, cancel_requested=True)
+        task_run_id, attempt_id = int(task_run.id), int(attempt.id)
 
     with Session(postgres_migrated_engine) as db:
         recovered = recover_timed_out_tasks(
@@ -112,7 +112,7 @@ def test_daily_summary_cancelled_lease_terminalizes_correlated_attempt(
         assert recovered == 1
 
     with Session(postgres_migrated_engine) as db:
-        refreshed_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed_log = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         refreshed_attempt = (
             db.query(DailySummaryGenerationAttempt)
             .filter(DailySummaryGenerationAttempt.id == attempt_id)
@@ -146,7 +146,7 @@ def test_terminalized_daily_summary_date_can_be_claimed_again(
 
     with Session(postgres_migrated_engine) as db:
         repo = DailySummaryAttemptRepository(db)
-        claim_log = TaskLog(
+        claim_log = TaskRun(
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             status=TaskStatus.RUNNING,
             started_at=now,
@@ -158,7 +158,7 @@ def test_terminalized_daily_summary_date_can_be_claimed_again(
             summary_date=datetime(2026, 11, 24).date(),
             attempt_no=repo.next_attempt_no(datetime(2026, 11, 24).date()),
             triggered_by="manual",
-            task_log_id=int(claim_log.id),
+            task_run_id=int(claim_log.id),
         )
         db.commit()
         assert outcome.created is True
@@ -175,16 +175,16 @@ def test_daily_summary_timeout_without_attempt_terminalizes_row_only(
     )
     now = datetime.now(timezone.utc)
     with Session(postgres_migrated_engine) as db:
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.DAILY_SUMMARY_GENERATION,
             status=TaskStatus.RUNNING,
             started_at=now - timedelta(hours=2),
             last_heartbeat_at=now - timedelta(hours=2),
             lease_expires_at=now - timedelta(hours=1),
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
-        task_log_id = int(task_log.id)
+        task_run_id = int(task_run.id)
 
     with Session(postgres_migrated_engine) as db:
         recovered = recover_timed_out_tasks(
@@ -197,7 +197,7 @@ def test_daily_summary_timeout_without_attempt_terminalizes_row_only(
         assert recovered == 1
 
     with Session(postgres_migrated_engine) as db:
-        refreshed_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).one()
+        refreshed_log = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         assert refreshed_log.status == TaskStatus.TIMEOUT
 
 
@@ -225,7 +225,7 @@ def test_concurrent_lost_analysis_recovery_creates_one_resume(
         )
         db.add(session)
         db.flush()
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type=TaskType.SESSION_ANALYSIS,
             task_target_id=session.id,
             status=TaskStatus.RUNNING,
@@ -244,7 +244,7 @@ def test_concurrent_lost_analysis_recovery_creates_one_resume(
             event_payload={"events": []},
             completed_at=datetime.now(timezone.utc) - timedelta(hours=2),
         )
-        db.add_all([task_log, checkpoint])
+        db.add_all([task_run, checkpoint])
         db.commit()
         session_id = session.id
 
@@ -274,11 +274,11 @@ def test_concurrent_lost_analysis_recovery_creates_one_resume(
 
     with Session(postgres_migrated_engine) as db:
         assert (
-            db.query(func.count(TaskLog.id))
+            db.query(func.count(TaskRun.id))
             .filter(
-                TaskLog.task_type == TaskType.SESSION_ANALYSIS,
-                TaskLog.task_target_id == session_id,
-                TaskLog.status == TaskStatus.TIMEOUT,
+                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
+                TaskRun.task_target_id == session_id,
+                TaskRun.status == TaskStatus.TIMEOUT,
             )
             .scalar()
             == 1

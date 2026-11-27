@@ -29,7 +29,7 @@ from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
@@ -417,7 +417,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
         )
         db.add(session)
         db.flush()
-        task_log = TaskLog(
+        task_run = TaskRun(
             task_type="session_analysis",
             task_target_id=session.id,
             queue_task_id="q-rerun",
@@ -426,11 +426,11 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
             lease_owner="q-rerun",
             detail_json={"priority": "hot", "analysis_run_id": "rerun-run"},
         )
-        db.add(task_log)
+        db.add(task_run)
         db.commit()
 
         guards = ClaimGuards(
-            task_log_id=task_log.id,
+            task_run_id=task_run.id,
             analysis_run_id="rerun-run",
             lease_owner="q-rerun",
         )

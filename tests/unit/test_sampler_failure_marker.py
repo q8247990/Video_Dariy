@@ -12,7 +12,7 @@ Four groups of tests:
 * **Failure classification (PostgreSQL)** — the orchestration failure
   path driven through the public ``analyze_session_task`` entry: a fake
   frame port raising :class:`SamplerUnavailable` records
-  ``TaskLog.detail_json["failure_kind"] == "sampler_unavailable"`` on
+  ``TaskRun.detail_json["failure_kind"] == "sampler_unavailable"`` on
   both the ``PARTIAL`` and the ``FAILED`` session transitions, with the
   per-provider failure counter incremented and ``calls_total`` untouched;
   an LLM-side failure records the non-sampler value (``"llm"``) and
@@ -38,7 +38,7 @@ from src.models.app_runtime_state import AppRuntimeState
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -240,7 +240,7 @@ def analyzer_pg_env(
         )
         conn.execute(sql_text("TRUNCATE TABLE event_record RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE task_log RESTART IDENTITY CASCADE"))
+        conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE app_runtime_state RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_file RESTART IDENTITY CASCADE"))
@@ -393,22 +393,22 @@ def _cache_hit_frame_set() -> FrameSet:
     )
 
 
-def _latest_task_log(db: Session, session_id: int) -> TaskLog:
-    task_log = (
-        db.query(TaskLog)
-        .filter(TaskLog.task_target_id == session_id, TaskLog.task_type == "session_analysis")
-        .order_by(TaskLog.id.desc())
+def _latest_task_run(db: Session, session_id: int) -> TaskRun:
+    task_run = (
+        db.query(TaskRun)
+        .filter(TaskRun.task_target_id == session_id, TaskRun.task_type == "session_analysis")
+        .order_by(TaskRun.id.desc())
         .first()
     )
-    assert task_log is not None
-    return task_log
+    assert task_run is not None
+    return task_run
 
 
 @pytest.mark.postgres
 def test_sampler_failure_records_failure_kind_and_counter(
     analyzer_pg_env: Engine, tmp_path: Path
 ) -> None:
-    """Fake frame port raising SamplerUnavailable → TaskLog failure_kind
+    """Fake frame port raising SamplerUnavailable → TaskRun failure_kind
     ``sampler_unavailable``, session PARTIAL, zero events, failure counter
     +1 with calls_total unchanged."""
     engine = analyzer_pg_env
@@ -429,9 +429,9 @@ def test_sampler_failure_records_failure_kind_and_counter(
         analyze_session_task.run(session_id=session_id)
 
     with Session(engine) as db:
-        task_log = _latest_task_log(db, session_id)
-        assert task_log.status == "failed"
-        detail: dict[str, Any] = task_log.detail_json or {}
+        task_run = _latest_task_run(db, session_id)
+        assert task_run.status == "failed"
+        detail: dict[str, Any] = task_run.detail_json or {}
         assert detail["failure_kind"] == "sampler_unavailable"
         # The pre-sampler frame-plan write survived the failure merge.
         assert "frame_plan" in detail
@@ -485,9 +485,9 @@ def test_sampler_failure_records_failure_kind_on_failed_transition(
         analyze_session_task.run(session_id=session_id)
 
     with Session(engine) as db:
-        task_log = _latest_task_log(db, session_id)
-        assert task_log.status == "failed"
-        detail: dict[str, Any] = task_log.detail_json or {}
+        task_run = _latest_task_run(db, session_id)
+        assert task_run.status == "failed"
+        detail: dict[str, Any] = task_run.detail_json or {}
         assert detail["failure_kind"] == "sampler_unavailable"
         video_session = db.query(VideoSession).filter_by(id=session_id).one()
         assert video_session.analysis_status == "failed"
@@ -519,9 +519,9 @@ def test_llm_failure_records_llm_kind_and_leaves_sampler_counters(
         analyze_session_task.run(session_id=session_id)
 
     with Session(engine) as db:
-        task_log = _latest_task_log(db, session_id)
-        assert task_log.status == "failed"
-        detail: dict[str, Any] = task_log.detail_json or {}
+        task_run = _latest_task_run(db, session_id)
+        assert task_run.status == "failed"
+        detail: dict[str, Any] = task_run.detail_json or {}
         assert detail["failure_kind"] == "llm"
         video_session = db.query(VideoSession).filter_by(id=session_id).one()
         assert video_session.analysis_status == "partial"

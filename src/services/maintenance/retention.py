@@ -1,9 +1,9 @@
-"""Retention cleanup — delete terminal TaskLog rows older than the threshold.
+"""Retention cleanup — delete terminal TaskRun rows older than the threshold.
 
-The :func:`cleanup_old_task_logs` policy runs **once per hour** from
+The :func:`cleanup_old_task_runs` policy runs **once per hour** from
 the heartbeat aggregator (when ``now.minute == 0``). Three side tables
-carry a ``task_log_id`` FK with ``ON DELETE SET NULL`` and therefore
-outlive the TaskLog window: ``pipeline_transition_log``,
+carry a ``task_run_id`` FK with ``ON DELETE SET NULL`` and therefore
+outlive the TaskRun window: ``pipeline_transition_log``,
 ``daily_summary_attempt`` and ``outbox_event`` — the operational
 audit / delivery ledgers are independent of the per-task lifecycle
 history. Because the ``outbox_event`` FK no longer blocks the bulk
@@ -12,10 +12,10 @@ heartbeat raise ``ForeignKeyViolation`` and permanently kill both the
 retention and the missing-file sweep), the policy additionally prunes
 terminal (``published`` / ``failed``) outbox rows past the threshold
 so that ledger cannot grow forever. It deletes those rows **before**
-the TaskLog sweep.
+the TaskRun sweep.
 
 The threshold is :data:`src.services.maintenance.constants.CLEANUP_DAYS`
-(``7``); ``cleanup_old_task_logs`` accepts ``now`` as an explicit
+(``7``); ``cleanup_old_task_runs`` accepts ``now`` as an explicit
 parameter so tests can pin the deletion window deterministically.
 
 The bulk ``DELETE`` uses ``synchronize_session=False`` so SQLAlchemy
@@ -32,7 +32,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from src.models.outbox import OutboxEvent
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.services.dispatch.constants import TERMINAL_TASK_STATUSES
 from src.services.maintenance.constants import cleanup_threshold
 
@@ -42,13 +42,13 @@ logger = logging.getLogger(__name__)
 TERMINAL_OUTBOX_STATUSES: tuple[str, ...] = ("published", "failed")
 
 
-def cleanup_old_task_logs(db: Session, now: datetime) -> int:
-    """Delete terminal TaskLog rows whose ``created_at`` is older than 7 days.
+def cleanup_old_task_runs(db: Session, now: datetime) -> int:
+    """Delete terminal TaskRun rows whose ``created_at`` is older than 7 days.
 
     Prunes terminal ``outbox_event`` rows past the same threshold first
-    so the TaskLog bulk DELETE cannot be blocked by a RESTRICT-style
-    reference, then deletes the TaskLog rows. Returns the deterministic
-    count of deleted ``task_log`` rows (the heartbeat aggregator
+    so the TaskRun bulk DELETE cannot be blocked by a RESTRICT-style
+    reference, then deletes the TaskRun rows. Returns the deterministic
+    count of deleted ``task_run`` rows (the heartbeat aggregator
     reports it as ``logs_deleted``).
     """
     threshold = cleanup_threshold(now)
@@ -68,14 +68,14 @@ def cleanup_old_task_logs(db: Session, now: datetime) -> int:
             threshold,
         )
     deleted = (
-        db.query(TaskLog)
+        db.query(TaskRun)
         .filter(
-            TaskLog.created_at < threshold,
-            TaskLog.status.in_(TERMINAL_TASK_STATUSES),
+            TaskRun.created_at < threshold,
+            TaskRun.status.in_(TERMINAL_TASK_STATUSES),
         )
         .delete(synchronize_session=False)
     )
     return int(deleted or 0)
 
 
-__all__ = ["TERMINAL_OUTBOX_STATUSES", "cleanup_old_task_logs"]
+__all__ = ["TERMINAL_OUTBOX_STATUSES", "cleanup_old_task_runs"]

@@ -21,9 +21,9 @@ Endpoints covered:
 
 * ``POST /api/v1/tasks/{id}/build/full``
 * ``POST /api/v1/tasks/analyze/{session_id}``
-* ``POST /api/v1/tasks/logs/{id}/stop``
-* ``POST /api/v1/tasks/logs/{id}/retry``
-* ``DELETE /api/v1/tasks/logs/{id}``
+* ``POST /api/v1/tasks/runs/{id}/stop``
+* ``POST /api/v1/tasks/runs/{id}/retry``
+* ``DELETE /api/v1/tasks/runs/{id}``
 
 Assertions focus on the **port contract** (HTTP status + JSON body +
 dispatcher recorded command shape) rather than the fake's private state.
@@ -55,7 +55,7 @@ from src.core.pipeline_constants import (
     TaskType,
 )
 from src.models.pipeline_transition_log import PipelineTransitionLog
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder
@@ -169,7 +169,7 @@ def _make_session(
     return session
 
 
-def _make_task_log(
+def _make_task_run(
     pg_db: Session,
     *,
     task_type: TaskType,
@@ -178,8 +178,8 @@ def _make_task_log(
     queue_task_id: str | None = None,
     detail_json: dict | None = None,
     created_at: datetime | None = None,
-) -> TaskLog:
-    log = TaskLog(
+) -> TaskRun:
+    log = TaskRun(
         task_type=task_type,
         task_target_id=target_id,
         status=status,
@@ -242,7 +242,7 @@ def test_build_full_rejects_when_full_scan_already_running(
     client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
 ) -> None:
     source = _make_source(pg_db, name="门口")
-    _make_task_log(
+    _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=source.id,
@@ -472,12 +472,12 @@ def test_analyze_returns_conflict_when_state_changes_mid_request(
 
 
 # ===========================================================================
-# POST /api/v1/tasks/logs/{id}/stop
+# POST /api/v1/tasks/runs/{id}/stop
 # ===========================================================================
 
 
 def test_stop_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
-    response = anonymous_client.post("/api/v1/tasks/logs/1/stop")
+    response = anonymous_client.post("/api/v1/tasks/runs/1/stop")
 
     assert response.status_code == 401
 
@@ -485,16 +485,16 @@ def test_stop_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
 def test_stop_with_invalid_path_segment_returns_422(
     client: TestClient,
 ) -> None:
-    response = client.post("/api/v1/tasks/logs/not-int/stop")
+    response = client.post("/api/v1/tasks/runs/not-int/stop")
 
     assert response.status_code == 422
     body = response.json()
     assert "detail" in body
 
 
-def test_stop_returns_404_when_task_log_missing(client: TestClient, pg_db: Session) -> None:
+def test_stop_returns_404_when_task_run_missing(client: TestClient, pg_db: Session) -> None:
     del pg_db
-    response = client.post("/api/v1/tasks/logs/987654/stop")
+    response = client.post("/api/v1/tasks/runs/987654/stop")
 
     assert response.status_code == 404
     body = response.json()
@@ -507,7 +507,7 @@ def test_stop_running_task_returns_200_with_cancel_requested_payload(
     del fake_dispatcher  # stop uses task_control, not dispatcher
     source = _make_source(pg_db, name="客厅")
     session = _make_session(pg_db, source.id, status=SessionAnalysisStatus.ANALYZING)
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_ANALYSIS,
         target_id=session.id,
@@ -515,25 +515,25 @@ def test_stop_running_task_returns_200_with_cancel_requested_payload(
         queue_task_id="running-analysis-task",
     )
 
-    response = client.post(f"/api/v1/tasks/logs/{log.id}/stop")
+    response = client.post(f"/api/v1/tasks/runs/{log.id}/stop")
 
     assert response.status_code == 200
     body = response.json()
     assert body["code"] == 0
-    assert body["data"]["task_log_id"] == log.id
+    assert body["data"]["task_run_id"] == log.id
     assert body["data"]["cancel_requested"] is True
     assert body["data"]["status"] == TaskStatus.RUNNING.value
 
 
 def test_stop_non_active_task_returns_409(client: TestClient, pg_db: Session) -> None:
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=1,
         status=TaskStatus.SUCCESS,
     )
 
-    response = client.post(f"/api/v1/tasks/logs/{log.id}/stop")
+    response = client.post(f"/api/v1/tasks/runs/{log.id}/stop")
 
     assert response.status_code == 409
     body = response.json()
@@ -541,12 +541,12 @@ def test_stop_non_active_task_returns_409(client: TestClient, pg_db: Session) ->
 
 
 # ===========================================================================
-# POST /api/v1/tasks/logs/{id}/retry
+# POST /api/v1/tasks/runs/{id}/retry
 # ===========================================================================
 
 
 def test_retry_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
-    response = anonymous_client.post("/api/v1/tasks/logs/1/retry")
+    response = anonymous_client.post("/api/v1/tasks/runs/1/retry")
 
     assert response.status_code == 401
 
@@ -554,16 +554,16 @@ def test_retry_unauthenticated_returns_401(anonymous_client: TestClient) -> None
 def test_retry_with_invalid_path_segment_returns_422(
     client: TestClient,
 ) -> None:
-    response = client.post("/api/v1/tasks/logs/abc/retry")
+    response = client.post("/api/v1/tasks/runs/abc/retry")
 
     assert response.status_code == 422
     body = response.json()
     assert "detail" in body
 
 
-def test_retry_returns_404_when_task_log_missing(client: TestClient, pg_db: Session) -> None:
+def test_retry_returns_404_when_task_run_missing(client: TestClient, pg_db: Session) -> None:
     del pg_db
-    response = client.post("/api/v1/tasks/logs/424242/retry")
+    response = client.post("/api/v1/tasks/runs/424242/retry")
 
     assert response.status_code == 404
     body = response.json()
@@ -580,7 +580,7 @@ def test_retry_session_analysis_dispatches_analyze_command_and_resets_session(
         status=SessionAnalysisStatus.FAILED,
         priority="full",
     )
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_ANALYSIS,
         target_id=session.id,
@@ -588,7 +588,7 @@ def test_retry_session_analysis_dispatches_analyze_command_and_resets_session(
         detail_json={"priority": "full"},
     )
 
-    response = client.post(f"/api/v1/tasks/logs/{log.id}/retry")
+    response = client.post(f"/api/v1/tasks/runs/{log.id}/retry")
 
     assert response.status_code == 200
     body = response.json()
@@ -606,14 +606,14 @@ def test_retry_rejects_duplicate_running_with_409_and_existing_task_id(
 ) -> None:
     source = _make_source(pg_db, name="门口")
     dedupe_key = f"session_build|{source.id}|hot"
-    failed = _make_task_log(
+    failed = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=source.id,
         status=TaskStatus.FAILED,
         detail_json={"scan_mode": "hot", "dedupe_key": dedupe_key},
     )
-    _make_task_log(
+    _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=source.id,
@@ -622,7 +622,7 @@ def test_retry_rejects_duplicate_running_with_409_and_existing_task_id(
         detail_json={"scan_mode": "hot", "dedupe_key": dedupe_key},
     )
 
-    response = client.post(f"/api/v1/tasks/logs/{failed.id}/retry")
+    response = client.post(f"/api/v1/tasks/runs/{failed.id}/retry")
 
     assert response.status_code == 409
     body = response.json()
@@ -633,12 +633,12 @@ def test_retry_rejects_duplicate_running_with_409_and_existing_task_id(
 
 
 # ===========================================================================
-# DELETE /api/v1/tasks/logs/{id}
+# DELETE /api/v1/tasks/runs/{id}
 # ===========================================================================
 
 
 def test_delete_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
-    response = anonymous_client.delete("/api/v1/tasks/logs/1")
+    response = anonymous_client.delete("/api/v1/tasks/runs/1")
 
     assert response.status_code == 401
 
@@ -646,16 +646,16 @@ def test_delete_unauthenticated_returns_401(anonymous_client: TestClient) -> Non
 def test_delete_with_invalid_path_segment_returns_422(
     client: TestClient,
 ) -> None:
-    response = client.delete("/api/v1/tasks/logs/not-int")
+    response = client.delete("/api/v1/tasks/runs/not-int")
 
     assert response.status_code == 422
     body = response.json()
     assert "detail" in body
 
 
-def test_delete_returns_404_when_task_log_missing(client: TestClient, pg_db: Session) -> None:
+def test_delete_returns_404_when_task_run_missing(client: TestClient, pg_db: Session) -> None:
     del pg_db
-    response = client.delete("/api/v1/tasks/logs/424242")
+    response = client.delete("/api/v1/tasks/runs/424242")
 
     assert response.status_code == 404
     body = response.json()
@@ -663,37 +663,37 @@ def test_delete_returns_404_when_task_log_missing(client: TestClient, pg_db: Ses
 
 
 def test_delete_running_task_returns_409(client: TestClient, pg_db: Session) -> None:
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=1,
         status=TaskStatus.RUNNING,
     )
 
-    response = client.delete(f"/api/v1/tasks/logs/{log.id}")
+    response = client.delete(f"/api/v1/tasks/runs/{log.id}")
 
     assert response.status_code == 409
     body = response.json()
     assert body["code"] == 4004
-    assert pg_db.query(TaskLog).filter(TaskLog.id == log.id).one() is not None
+    assert pg_db.query(TaskRun).filter(TaskRun.id == log.id).one() is not None
 
 
 def test_delete_finished_task_returns_200_and_removes_row(
     client: TestClient, pg_db: Session
 ) -> None:
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=1,
         status=TaskStatus.SUCCESS,
     )
 
-    response = client.delete(f"/api/v1/tasks/logs/{log.id}")
+    response = client.delete(f"/api/v1/tasks/runs/{log.id}")
 
     assert response.status_code == 200
     body = response.json()
     assert body["code"] == 0
-    assert pg_db.query(TaskLog).filter(TaskLog.id == log.id).one_or_none() is None
+    assert pg_db.query(TaskRun).filter(TaskRun.id == log.id).one_or_none() is None
 
 
 # ===========================================================================
@@ -730,7 +730,7 @@ def test_stop_returns_502_when_revoke_raises(
     try:
         source = _make_source(pg_db, name="客厅")
         session = _make_session(pg_db, source.id, status=SessionAnalysisStatus.ANALYZING)
-        log = _make_task_log(
+        log = _make_task_run(
             pg_db,
             task_type=TaskType.SESSION_ANALYSIS,
             target_id=session.id,
@@ -741,7 +741,7 @@ def test_stop_returns_502_when_revoke_raises(
             [(tasks.router, "/api/v1/tasks")],
             middleware=[ResponseStatusMiddleware],
         ) as test_client:
-            response = test_client.post(f"/api/v1/tasks/logs/{log.id}/stop")
+            response = test_client.post(f"/api/v1/tasks/runs/{log.id}/stop")
 
         assert response.status_code == 502
         body = response.json()
@@ -751,20 +751,20 @@ def test_stop_returns_502_when_revoke_raises(
         container_holder._container = original
 
 
-def test_task_logs_rejects_out_of_range_pagination(client: TestClient) -> None:
+def test_task_runs_rejects_out_of_range_pagination(client: TestClient) -> None:
     """``page_size`` 超上限、``page`` 低于下界时由 Query 校验返回 422。"""
-    oversized = client.get("/api/v1/tasks/logs", params={"page_size": 1000})
-    underflow = client.get("/api/v1/tasks/logs", params={"page": 0})
+    oversized = client.get("/api/v1/tasks/runs", params={"page_size": 1000})
+    underflow = client.get("/api/v1/tasks/runs", params={"page": 0})
 
     assert oversized.status_code == 422
     assert underflow.status_code == 422
 
 
 # ===========================================================================
-# GET /api/v1/tasks/logs — list / pagination shape
+# GET /api/v1/tasks/runs — list / pagination shape
 # ===========================================================================
 
-#: The shared PG database may hold task_log rows from other tests, so the
+#: The shared PG database may hold task_run rows from other tests, so the
 #: list tests below isolate their rows via a task_type sentinel instead of
 #: relying on empty-table or autoincrement-id assumptions.
 SENTINEL_TASK_TYPE = "sentinel_tasks_http_list"
@@ -772,21 +772,21 @@ SENTINEL_ALT_TASK_TYPE = "sentinel_tasks_http_alt"
 
 
 def test_list_unauthenticated_returns_401(anonymous_client: TestClient) -> None:
-    response = anonymous_client.get("/api/v1/tasks/logs")
+    response = anonymous_client.get("/api/v1/tasks/runs")
 
     assert response.status_code == 401
 
 
 def test_list_returns_paginated_envelope_newest_first(client: TestClient, pg_db: Session) -> None:
     """Envelope shape: code/data.list/data.pagination, items newest-first."""
-    oldest = _make_task_log(
+    oldest = _make_task_run(
         pg_db,
         task_type=SENTINEL_TASK_TYPE,
         target_id=1,
         status=TaskStatus.SUCCESS,
         created_at=datetime(2026, 3, 16, 10, 0, tzinfo=timezone.utc),
     )
-    middle = _make_task_log(
+    middle = _make_task_run(
         pg_db,
         task_type=SENTINEL_TASK_TYPE,
         target_id=2,
@@ -794,7 +794,7 @@ def test_list_returns_paginated_envelope_newest_first(client: TestClient, pg_db:
         queue_task_id="queue-mid",
         created_at=datetime(2026, 3, 16, 11, 0, tzinfo=timezone.utc),
     )
-    newest = _make_task_log(
+    newest = _make_task_run(
         pg_db,
         task_type=SENTINEL_TASK_TYPE,
         target_id=None,
@@ -802,7 +802,7 @@ def test_list_returns_paginated_envelope_newest_first(client: TestClient, pg_db:
         created_at=datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc),
     )
 
-    response = client.get("/api/v1/tasks/logs", params={"task_type": SENTINEL_TASK_TYPE})
+    response = client.get("/api/v1/tasks/runs", params={"task_type": SENTINEL_TASK_TYPE})
 
     assert response.status_code == 200
     body = response.json()
@@ -821,21 +821,21 @@ def test_list_returns_paginated_envelope_newest_first(client: TestClient, pg_db:
 
 
 def test_list_filters_by_task_type_and_status(client: TestClient, pg_db: Session) -> None:
-    type_success = _make_task_log(
+    type_success = _make_task_run(
         pg_db,
         task_type=SENTINEL_TASK_TYPE,
         target_id=1,
         status=TaskStatus.SUCCESS,
         created_at=datetime(2026, 3, 16, 10, 0, tzinfo=timezone.utc),
     )
-    type_failed = _make_task_log(
+    type_failed = _make_task_run(
         pg_db,
         task_type=SENTINEL_TASK_TYPE,
         target_id=2,
         status=TaskStatus.FAILED,
         created_at=datetime(2026, 3, 16, 11, 0, tzinfo=timezone.utc),
     )
-    alt_failed = _make_task_log(
+    alt_failed = _make_task_run(
         pg_db,
         task_type=SENTINEL_ALT_TASK_TYPE,
         target_id=3,
@@ -843,12 +843,12 @@ def test_list_filters_by_task_type_and_status(client: TestClient, pg_db: Session
         created_at=datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc),
     )
 
-    by_type = client.get("/api/v1/tasks/logs", params={"task_type": SENTINEL_TASK_TYPE})
+    by_type = client.get("/api/v1/tasks/runs", params={"task_type": SENTINEL_TASK_TYPE})
     by_type_and_status = client.get(
-        "/api/v1/tasks/logs",
+        "/api/v1/tasks/runs",
         params={"task_type": SENTINEL_TASK_TYPE, "status": "failed"},
     )
-    by_status = client.get("/api/v1/tasks/logs", params={"status": "failed"})
+    by_status = client.get("/api/v1/tasks/runs", params={"status": "failed"})
 
     assert by_type.status_code == 200
     assert [item["id"] for item in by_type.json()["data"]["list"]] == [
@@ -869,7 +869,7 @@ def test_list_filters_by_task_type_and_status(client: TestClient, pg_db: Session
 
 def test_list_paginates_beyond_first_page(client: TestClient, pg_db: Session) -> None:
     for i in range(3):
-        _make_task_log(
+        _make_task_run(
             pg_db,
             task_type=SENTINEL_TASK_TYPE,
             target_id=i,
@@ -878,7 +878,7 @@ def test_list_paginates_beyond_first_page(client: TestClient, pg_db: Session) ->
         )
 
     response = client.get(
-        "/api/v1/tasks/logs",
+        "/api/v1/tasks/runs",
         params={"page": 2, "page_size": 2, "task_type": SENTINEL_TASK_TYPE},
     )
 
@@ -930,30 +930,30 @@ def test_summarize_defaults_to_none_target_date(
 
 
 # ===========================================================================
-# DELETE /api/v1/tasks/logs/{id} — PENDING guard
+# DELETE /api/v1/tasks/runs/{id} — PENDING guard
 # ===========================================================================
 
 
 def test_delete_pending_task_returns_409(client: TestClient, pg_db: Session) -> None:
     """PENDING is as protected as RUNNING: refuse with 4004, keep the row."""
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=1,
         status=TaskStatus.PENDING,
     )
 
-    response = client.delete(f"/api/v1/tasks/logs/{log.id}")
+    response = client.delete(f"/api/v1/tasks/runs/{log.id}")
 
     assert response.status_code == 409
     body = response.json()
     assert body["code"] == 4004
-    assert pg_db.query(TaskLog).filter(TaskLog.id == log.id).one_or_none() is not None
+    assert pg_db.query(TaskRun).filter(TaskRun.id == log.id).one_or_none() is not None
 
 
 def test_retry_success_task_returns_409(client: TestClient, pg_db: Session) -> None:
     """SUCCESS is a terminal, non-retryable status: 4004, nothing dispatched."""
-    log = _make_task_log(
+    log = _make_task_run(
         pg_db,
         task_type=TaskType.SESSION_BUILD,
         target_id=1,
@@ -961,7 +961,7 @@ def test_retry_success_task_returns_409(client: TestClient, pg_db: Session) -> N
         detail_json={"scan_mode": "hot"},
     )
 
-    response = client.post(f"/api/v1/tasks/logs/{log.id}/retry")
+    response = client.post(f"/api/v1/tasks/runs/{log.id}/retry")
 
     assert response.status_code == 409
     body = response.json()

@@ -3,21 +3,21 @@
 Every successful compare-and-set call writes **two** audit records, both
 in the same transaction as the business UPDATE:
 
-1. ``TaskLog.detail_json["transition"]`` — kept for backward compat
+1. ``TaskRun.detail_json["transition"]`` — kept for backward compat
    with the pre-Todo-17 audit shape, so the inline
    ``detail_json`` payload a worker log always carries still has the
    ``from`` / ``to`` / ``reason`` / ``source`` fields the existing
    tests / dashboards expect.
 2. ``PipelineTransitionLog`` row — the new append-only history in
    :mod:`src.models.pipeline_transition_log`. This is the durable
-   audit: the row outlives the 7-day ``TaskLog`` cleanup because
+   audit: the row outlives the 7-day ``TaskRun`` cleanup because
    the FK is ``ON DELETE SET NULL`` rather than ``CASCADE`` or
    ``RESTRICT``.
 
 Both writes happen in the caller's session so a single ``commit()``
 persists them atomically with the CAS UPDATE itself; a lost race
 (CAS matches zero rows) writes **neither**, by construction.
-:func:`finalize_task_log_cas` is the terminal variant of the same
+:func:`finalize_task_run_cas` is the terminal variant of the same
 rule: one conditional UPDATE stamps ``status`` + ``finished_at`` +
 ``message`` (+ ``detail_json`` merge) and the audit rows only if the
 UPDATE applied.
@@ -29,7 +29,7 @@ Aggregate type             ``from_status`` / ``to_status``
 =========================  ======================================================
 ``"VideoSession"``         ``SessionAnalysisStatus`` literal (open / sealed /
                            analyzing / partial / success / failed)
-``"TaskLog"``              ``TaskStatus`` literal (pending / running / success /
+``"TaskRun"``              ``TaskStatus`` literal (pending / running / success /
                            skipped / failed / timeout / cancelled)
 =========================  ======================================================
 
@@ -43,10 +43,10 @@ from typing import Any, Final
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.orchestration.transition_log import (
-    AGGREGATE_TYPE_TASK_LOG,
+    AGGREGATE_TYPE_TASK_RUN,
     AGGREGATE_TYPE_VIDEO_SESSION,
 )
 from src.orchestration.transition_log import (
@@ -72,7 +72,7 @@ SESSION_ALLOWED_TRANSITIONS: Final[frozenset[SessionTransition]] = frozenset(
     }
 )
 
-TASK_LOG_ALLOWED_TRANSITIONS: Final[frozenset[TaskTransition]] = frozenset(
+TASK_RUN_ALLOWED_TRANSITIONS: Final[frozenset[TaskTransition]] = frozenset(
     {
         (TaskStatus.PENDING, TaskStatus.RUNNING),
         (TaskStatus.PENDING, TaskStatus.CANCELLED),
@@ -106,20 +106,20 @@ class TransitionResult:
 
 
 def _record_transition(
-    task_log: TaskLog,
+    task_run: TaskRun,
     from_status: str,
     to_status: str,
     reason: str,
     source: str,
 ) -> None:
-    detail = dict(task_log.detail_json) if isinstance(task_log.detail_json, dict) else {}
+    detail = dict(task_run.detail_json) if isinstance(task_run.detail_json, dict) else {}
     detail["transition"] = {
         "from": from_status,
         "to": to_status,
         "reason": reason,
         "source": source,
     }
-    task_log.detail_json = detail
+    task_run.detail_json = detail
 
 
 def transition_session(
@@ -130,15 +130,15 @@ def transition_session(
     *,
     reason: str,
     source: str,
-    task_log: TaskLog | None = None,
+    task_run: TaskRun | None = None,
     force: bool = False,
 ) -> TransitionResult:
     """Compare-and-set a session state, the inline audit, and the append-only audit row.
 
-    The CAS UPDATE, the ``task_log.detail_json`` embed, and the
+    The CAS UPDATE, the ``task_run.detail_json`` embed, and the
     ``PipelineTransitionLog`` row all sit in the caller's session; a
     single ``commit()`` persists them atomically. A lost race (CAS
-    matches zero rows, or the optional ``task_log.cancel_requested``
+    matches zero rows, or the optional ``task_run.cancel_requested``
     short-circuit fires) writes **none** of the three.
 
     Args:
@@ -152,15 +152,15 @@ def transition_session(
             ``detail_json`` embed and the ``pipeline_transition_log``
             row).
         source: Caller identity (function / module name). Required.
-        task_log: Optional driving ``TaskLog``. When supplied, the
+        task_run: Optional driving ``TaskRun``. When supplied, the
             inline ``detail_json`` embed is updated so the same row
             that drove the transition still carries a one-step audit;
             the append-only audit row correlates with the row via
-            ``task_log_id``.
-        force: When ``True`` the ``task_log.cancel_requested``
+            ``task_run_id``.
+        force: When ``True`` the ``task_run.cancel_requested``
             short-circuit is bypassed. Reserved for system-initiated
             cancel transitions that need to roll the session back to
-            ``SEALED`` despite the driving task log being in
+            ``SEALED`` despite the driving task run being in
             ``cancel_requested=True`` state.
 
     Returns:
@@ -177,7 +177,7 @@ def transition_session(
     """
     if (from_status, to_status) not in SESSION_ALLOWED_TRANSITIONS:
         raise PipelineTransitionConflict("VideoSession", from_status.value, to_status.value)
-    if not force and task_log is not None and task_log.cancel_requested:
+    if not force and task_run is not None and task_run.cancel_requested:
         return TransitionResult(applied=False)
 
     updated = (
@@ -190,8 +190,8 @@ def transition_session(
     )
     if not updated:
         return TransitionResult(applied=False)
-    if task_log is not None:
-        _record_transition(task_log, from_status.value, to_status.value, reason, source)
+    if task_run is not None:
+        _record_transition(task_run, from_status.value, to_status.value, reason, source)
     synced_session = db.get(VideoSession, session_id)
     if synced_session is not None:
         synced_session.analysis_status = to_status
@@ -203,53 +203,53 @@ def transition_session(
         to_status=to_status.value,
         reason=reason,
         source=source,
-        task_log_id=task_log.id if task_log is not None else None,
+        task_run_id=task_run.id if task_run is not None else None,
     )
     return TransitionResult(applied=True)
 
 
 def apply_task_status(
     db: Session,
-    task_log: TaskLog,
+    task_run: TaskRun,
     to_status: TaskStatus,
     *,
     reason: str,
     source: str,
 ) -> None:
-    """Write a TaskLog status through the central state machine.
+    """Write a TaskRun status through the central state machine.
 
     Use this for rows the caller already owns (the worker-bind /
     locked-row path in :mod:`src.services.dispatch.worker_bind`,
     supersede / timeout sweeps). Worker terminal paths must use
-    :func:`finalize_task_log_cas` instead so the terminal write is a
+    :func:`finalize_task_run_cas` instead so the terminal write is a
     CAS against the worker's own row. It records the same inline and
-    append-only audit rows as :func:`transition_task_log` but does not
+    append-only audit rows as :func:`transition_task_run` but does not
     issue a CAS UPDATE, so it fits code paths holding a locked /
     freshly-loaded ORM row. An illegal transition raises
     :class:`PipelineTransitionConflict`; a same-status call is a no-op.
     """
-    from_status = TaskStatus(task_log.status)
+    from_status = TaskStatus(task_run.status)
     if from_status == to_status:
         return
-    if (from_status, to_status) not in TASK_LOG_ALLOWED_TRANSITIONS:
-        raise PipelineTransitionConflict("TaskLog", from_status.value, to_status.value)
-    task_log.status = to_status
-    _record_transition(task_log, from_status.value, to_status.value, reason, source)
+    if (from_status, to_status) not in TASK_RUN_ALLOWED_TRANSITIONS:
+        raise PipelineTransitionConflict("TaskRun", from_status.value, to_status.value)
+    task_run.status = to_status
+    _record_transition(task_run, from_status.value, to_status.value, reason, source)
     record_transition_audit(
         db,
-        aggregate_type=AGGREGATE_TYPE_TASK_LOG,
-        aggregate_id=task_log.id,
+        aggregate_type=AGGREGATE_TYPE_TASK_RUN,
+        aggregate_id=task_run.id,
         from_status=from_status.value,
         to_status=to_status.value,
         reason=reason,
         source=source,
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
     )
 
 
-def transition_task_log(
+def transition_task_run(
     db: Session,
-    task_log_id: int,
+    task_run_id: int,
     from_status: TaskStatus,
     to_status: TaskStatus,
     *,
@@ -258,18 +258,18 @@ def transition_task_log(
 ) -> TransitionResult:
     """Compare-and-set a task status, the inline audit, and the append-only audit row.
 
-    Mirrors :func:`transition_session` for the ``TaskLog`` aggregate.
-    The single matching ``TaskLog`` row is fetched first so the
-    "transition had no driving TaskLog" audit row that follows the
-    CAS UPDATE carries the post-transition ``task_log_id``; the same
+    Mirrors :func:`transition_session` for the ``TaskRun`` aggregate.
+    The single matching ``TaskRun`` row is fetched first so the
+    "transition had no driving TaskRun" audit row that follows the
+    CAS UPDATE carries the post-transition ``task_run_id``; the same
     row drives the inline ``detail_json`` embed.
 
     Args:
         db: Caller-owned SQLAlchemy session.
-        task_log_id: ``task_log.id`` to transition.
+        task_run_id: ``task_run.id`` to transition.
         from_status: Pre-transition status.
         to_status: Post-transition status. Must be in
-            :data:`TASK_LOG_ALLOWED_TRANSITIONS` from ``from_status``,
+            :data:`TASK_RUN_ALLOWED_TRANSITIONS` from ``from_status``,
             else :class:`PipelineTransitionConflict` raises.
         reason: Operator-facing reason.
         source: Caller identity.
@@ -283,32 +283,32 @@ def transition_task_log(
     Raises:
         :class:`PipelineTransitionConflict`: when
             ``(from_status, to_status)`` is not in
-            :data:`TASK_LOG_ALLOWED_TRANSITIONS`.
+            :data:`TASK_RUN_ALLOWED_TRANSITIONS`.
     """
-    if (from_status, to_status) not in TASK_LOG_ALLOWED_TRANSITIONS:
-        raise PipelineTransitionConflict("TaskLog", from_status.value, to_status.value)
+    if (from_status, to_status) not in TASK_RUN_ALLOWED_TRANSITIONS:
+        raise PipelineTransitionConflict("TaskRun", from_status.value, to_status.value)
 
-    task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).first()
-    if task_log is None or task_log.status != from_status:
+    task_run = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
+    if task_run is None or task_run.status != from_status:
         return TransitionResult(applied=False)
     updated = (
-        db.query(TaskLog)
-        .filter(TaskLog.id == task_log_id, TaskLog.status == from_status)
-        .update({TaskLog.status: to_status}, synchronize_session=False)
+        db.query(TaskRun)
+        .filter(TaskRun.id == task_run_id, TaskRun.status == from_status)
+        .update({TaskRun.status: to_status}, synchronize_session=False)
     )
     if not updated:
         return TransitionResult(applied=False)
-    task_log.status = to_status
-    _record_transition(task_log, from_status.value, to_status.value, reason, source)
+    task_run.status = to_status
+    _record_transition(task_run, from_status.value, to_status.value, reason, source)
     record_transition_audit(
         db,
-        aggregate_type=AGGREGATE_TYPE_TASK_LOG,
-        aggregate_id=task_log.id,
+        aggregate_type=AGGREGATE_TYPE_TASK_RUN,
+        aggregate_id=task_run.id,
         from_status=from_status.value,
         to_status=to_status.value,
         reason=reason,
         source=source,
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
     )
     return TransitionResult(applied=True)
 
@@ -319,15 +319,15 @@ class _AnyLeaseOwner:
     __slots__ = ()
 
 
-#: Pass as ``finalize_task_log_cas(..., lease_owner=ANY_LEASE_OWNER)`` (the
+#: Pass as ``finalize_task_run_cas(..., lease_owner=ANY_LEASE_OWNER)`` (the
 #: default) to gate the CAS on ``status`` only — for callers that own the
 #: row without a captured lease owner (e.g. the user-cancel path).
 ANY_LEASE_OWNER: Final = _AnyLeaseOwner()
 
 
-def finalize_task_log_cas(
+def finalize_task_run_cas(
     db: Session,
-    task_log_id: int,
+    task_run_id: int,
     from_status: TaskStatus,
     to_status: TaskStatus,
     *,
@@ -341,11 +341,11 @@ def finalize_task_log_cas(
     """Single-CAS terminal write: status + ``finished_at`` + message (+ detail merge).
 
     The worker terminal path of the state machine: merges what used to
-    be ``transition_task_log(...)`` + ``finalize_task_log(...)`` (two
+    be ``transition_task_run(...)`` + ``finalize_task_run(...)`` (two
     writes for one logical transition) into ONE conditional UPDATE
     gated on ``id AND status = from_status`` and — when a lease owner
     is supplied — ``AND lease_owner = lease_owner``. Because recovery
-    always terminalizes the old row (and issues a fresh TaskLog), a
+    always terminalizes the old row (and issues a fresh TaskRun), a
     zombie worker's CAS can never apply: ``applied=False`` writes
     **nothing** (no status, no stamps, no audit rows) and returns the
     explicit not-applied result for the caller to act on; it never
@@ -366,17 +366,17 @@ def finalize_task_log_cas(
     written in the caller's session, and a single ``commit()`` by the
     caller persists everything atomically.
     """
-    if (from_status, to_status) not in TASK_LOG_ALLOWED_TRANSITIONS:
-        raise PipelineTransitionConflict("TaskLog", from_status.value, to_status.value)
+    if (from_status, to_status) not in TASK_RUN_ALLOWED_TRANSITIONS:
+        raise PipelineTransitionConflict("TaskRun", from_status.value, to_status.value)
 
-    predicates = [TaskLog.id == task_log_id, TaskLog.status == from_status]
+    predicates = [TaskRun.id == task_run_id, TaskRun.status == from_status]
     if lease_owner is not ANY_LEASE_OWNER:
-        predicates.append(TaskLog.lease_owner == lease_owner)
+        predicates.append(TaskRun.lease_owner == lease_owner)
 
-    task_log = db.query(TaskLog).filter(TaskLog.id == task_log_id).first()
-    if task_log is None or task_log.status != from_status:
+    task_run = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
+    if task_run is None or task_run.status != from_status:
         return TransitionResult(applied=False)
-    if lease_owner is not ANY_LEASE_OWNER and task_log.lease_owner != lease_owner:
+    if lease_owner is not ANY_LEASE_OWNER and task_run.lease_owner != lease_owner:
         return TransitionResult(applied=False)
 
     now = datetime.now(timezone.utc)
@@ -384,33 +384,33 @@ def finalize_task_log_cas(
     # same in-memory sync, below) as status + finished_at: no second write
     # may split a terminal flip from its message / cancel_requested flag.
     optional_stamps: tuple[tuple[Any, Any], ...] = (
-        (TaskLog.message, message),
-        (TaskLog.cancel_requested, cancel_requested),
+        (TaskRun.message, message),
+        (TaskRun.cancel_requested, cancel_requested),
     )
-    values: dict[Any, Any] = {TaskLog.status: to_status, TaskLog.finished_at: now}
+    values: dict[Any, Any] = {TaskRun.status: to_status, TaskRun.finished_at: now}
     values.update({column: value for column, value in optional_stamps if value is not None})
-    updated = db.query(TaskLog).filter(*predicates).update(values, synchronize_session=False)
+    updated = db.query(TaskRun).filter(*predicates).update(values, synchronize_session=False)
     if not updated:
         return TransitionResult(applied=False)
 
-    task_log.status = to_status
-    task_log.finished_at = now
+    task_run.status = to_status
+    task_run.finished_at = now
     for column, value in optional_stamps:
         if value is not None:
-            setattr(task_log, column.key, value)
+            setattr(task_run, column.key, value)
     if detail_json:
-        merged = dict(task_log.detail_json) if isinstance(task_log.detail_json, dict) else {}
+        merged = dict(task_run.detail_json) if isinstance(task_run.detail_json, dict) else {}
         merged.update(detail_json)
-        task_log.detail_json = merged
-    _record_transition(task_log, from_status.value, to_status.value, reason, source)
+        task_run.detail_json = merged
+    _record_transition(task_run, from_status.value, to_status.value, reason, source)
     record_transition_audit(
         db,
-        aggregate_type=AGGREGATE_TYPE_TASK_LOG,
-        aggregate_id=task_log.id,
+        aggregate_type=AGGREGATE_TYPE_TASK_RUN,
+        aggregate_id=task_run.id,
         from_status=from_status.value,
         to_status=to_status.value,
         reason=reason,
         source=source,
-        task_log_id=task_log.id,
+        task_run_id=task_run.id,
     )
     return TransitionResult(applied=True)

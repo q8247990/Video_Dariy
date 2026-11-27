@@ -22,7 +22,7 @@
     the ``AppRuntimeState`` snapshot),
     :func:`is_frame_acquisition_failure` (sampler-failure classification)
     and :func:`classify_failure_kind` (the
-    ``TaskLog.detail_json["failure_kind"]`` marker).
+    ``TaskRun.detail_json["failure_kind"]`` marker).
 """
 
 from __future__ import annotations

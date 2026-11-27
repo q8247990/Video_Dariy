@@ -18,9 +18,9 @@ from sqlalchemy.orm import Session
 
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.home_profile import HomeProfile
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.schemas.home_profile import HomeEntityUpdate, HomeProfileUpsert
-from src.services.dispatch import create_pending_task_log
+from src.services.dispatch import create_pending_task_run
 from src.services.home_profile import (
     create_member,
     create_pet,
@@ -147,18 +147,18 @@ def test_disable_entity_flush_is_rollbackable(pg_db: Session) -> None:
     assert refreshed.is_enabled is True
 
 
-def test_create_pending_task_log_flush_is_rollbackable(pg_db: Session) -> None:
-    task_log, created = create_pending_task_log(
+def test_create_pending_task_run_flush_is_rollbackable(pg_db: Session) -> None:
+    task_run, created = create_pending_task_run(
         pg_db,
         task_type="session_build",
         task_target_id=1,
         detail_json={"scan_mode": "hot"},
     )
     assert created is True
-    assert task_log.id is not None
+    assert task_run.id is not None
 
     pg_db.rollback()
-    assert pg_db.query(TaskLog).count() == 0
+    assert pg_db.query(TaskRun).count() == 0
 
 
 def test_transaction_composition_rollback_reverts_all(pg_db: Session) -> None:

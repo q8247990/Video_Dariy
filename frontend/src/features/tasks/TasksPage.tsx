@@ -8,7 +8,7 @@ import { Pager } from '../../components/common/Pager'
 import { LoadingBlock } from '../../components/common/LoadingBlock'
 import { ApiErrorAlert } from '../../components/common/ApiErrorAlert'
 import { StatusTag } from '../../components/common/StatusTag'
-import { deleteTaskLog, getTaskLogs, retryTaskLog, stopTaskLog } from './api'
+import { deleteTaskRun, getTaskRuns, retryTaskRun, stopTaskRun } from './api'
 import { taskTypeLabel } from './labels'
 
 const TASK_TYPE_VALUES = [
@@ -96,39 +96,39 @@ export function TasksPage() {
   }
 
   const queryKey = useMemo(
-    () => ['task-logs', { page, taskType, status }],
+    () => ['task-runs', { page, taskType, status }],
     [page, taskType, status],
   )
 
   const query = useQuery({
     queryKey,
-    queryFn: () => getTaskLogs({ page, pageSize: 20, taskType, status }),
+    queryFn: () => getTaskRuns({ page, pageSize: 20, taskType, status }),
     refetchInterval: 10_000,
   })
 
   const deleteMutation = useMutation({
-    mutationFn: deleteTaskLog,
+    mutationFn: deleteTaskRun,
     onSuccess: () => {
       setMessage(t('tasks.delete_success'))
-      queryClient.invalidateQueries({ queryKey: ['task-logs'] })
+      queryClient.invalidateQueries({ queryKey: ['task-runs'] })
     },
     onError: (error) => setMessage((error as Error).message),
   })
 
   const stopMutation = useMutation({
-    mutationFn: stopTaskLog,
+    mutationFn: stopTaskRun,
     onSuccess: () => {
       setMessage(t('tasks.stop_success'))
-      queryClient.invalidateQueries({ queryKey: ['task-logs'] })
+      queryClient.invalidateQueries({ queryKey: ['task-runs'] })
     },
     onError: (error) => setMessage((error as Error).message),
   })
 
   const retryMutation = useMutation({
-    mutationFn: retryTaskLog,
+    mutationFn: retryTaskRun,
     onSuccess: (data) => {
       setMessage(t('tasks.retry_success', { id: data.task_id }))
-      queryClient.invalidateQueries({ queryKey: ['task-logs'] })
+      queryClient.invalidateQueries({ queryKey: ['task-runs'] })
     },
     onError: (error) => setMessage((error as Error).message),
   })

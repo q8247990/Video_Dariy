@@ -20,7 +20,7 @@ import src.tasks.summarizer
 from src.core.celery_app import celery_app
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus, TaskType
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.services.maintenance.constants import (
     ANALYSIS_BASE_TIMEOUT_SECONDS,
@@ -77,14 +77,14 @@ def test_analysis_base_timeout_exceeds_lease_window() -> None:
     assert settings.ANALYSIS_LEASE_SECONDS < ANALYSIS_BASE_TIMEOUT_SECONDS
 
 
-def test_soft_time_limit_error_finalizes_build_task_log_as_failed(
+def test_soft_time_limit_error_finalizes_build_task_run_as_failed(
     pg_db_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """SoftTimeLimitExceeded rides the build wrapper's ``except Exception`` to FAILED.
 
     The recovery timeout ordering (above) assumes the worker-side handler
-    terminalizes the TaskLog; if the envelope ever let the exception escape
+    terminalizes the TaskRun; if the envelope ever let the exception escape
     before the finalize, the row would sit RUNNING until the heartbeat —
     this pins that it does not.
     """
@@ -112,10 +112,10 @@ def test_soft_time_limit_error_finalizes_build_task_log_as_failed(
             _session_build_orchestration.run_hot_build(db, source_id=source_id, queue_task_id="")
 
         build_log = (
-            db.query(TaskLog)
+            db.query(TaskRun)
             .filter(
-                TaskLog.task_type == TaskType.SESSION_BUILD,
-                TaskLog.task_target_id == source_id,
+                TaskRun.task_type == TaskType.SESSION_BUILD,
+                TaskRun.task_target_id == source_id,
             )
             .one()
         )

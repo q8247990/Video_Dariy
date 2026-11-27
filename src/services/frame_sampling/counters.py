@@ -19,7 +19,7 @@ column under the key :data:`~src.db.metrics.FRAME_SAMPLING_COUNTERS_KEY`
 increment to whatever transaction it already owns, so the counter write
 lands atomically with the business write it accompanies — the
 sub-chunk checkpoint ``success`` row (write side) or the checkpoint
-``error`` + TaskLog ``FAILED`` finalisation (failure side). A reader
+``error`` + TaskRun ``FAILED`` finalisation (failure side). A reader
 therefore never observes a counter without its checkpoint row.
 
 **Counting unit: one logical acquisition attempt.** The sampler HTTP
@@ -71,13 +71,13 @@ def is_frame_acquisition_failure(exc: BaseException) -> bool:
     )
 
 
-#: ``TaskLog.detail_json["failure_kind"]`` value recorded when a
+#: ``TaskRun.detail_json["failure_kind"]`` value recorded when a
 #: sub-chunk failed on the frame-sampler acquisition
 #: (:class:`~src.infrastructure.frame_sampler.client.SamplerUnavailable`
 #: / ``SamplerDisabled`).
 FAILURE_KIND_SAMPLER_UNAVAILABLE = "sampler_unavailable"
 
-#: ``TaskLog.detail_json["failure_kind"]`` value recorded for every
+#: ``TaskRun.detail_json["failure_kind"]`` value recorded for every
 #: non-sampler analysis failure — the vision LLM call itself, the
 #: output parsing of its response, and pre-loop provider setup. LLM and
 #: parse failures are deliberately one class: both happen *after* the
@@ -93,7 +93,7 @@ def classify_failure_kind(exc: BaseException) -> str:
     The classification is exhaustive by design: every FAILED / PARTIAL
     finalisation of a session analysis carries exactly one of
     :data:`FAILURE_KIND_SAMPLER_UNAVAILABLE` / :data:`FAILURE_KIND_LLM`
-    in ``TaskLog.detail_json``, so operators can distinguish a sampler
+    in ``TaskRun.detail_json``, so operators can distinguish a sampler
     outage from an LLM-side failure without parsing error text.
     """
     if is_frame_acquisition_failure(exc):

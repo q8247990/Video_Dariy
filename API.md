@@ -102,15 +102,15 @@
 
 前缀：`/api/v1/tasks`
 
-### 任务日志
+### 任务运行记录
 
-- `GET /logs`
-  - 分页查询任务日志，支持 `task_type`、`status`
-- `DELETE /logs/{id}`
-  - 删除已结束任务日志
-- `POST /logs/{id}/stop`
+- `GET /runs`
+  - 分页查询任务运行记录，支持 `task_type`、`status`
+- `DELETE /runs/{id}`
+  - 删除已结束任务运行记录
+- `POST /runs/{id}/stop`
   - 停止运行中/等待中的任务
-- `POST /logs/{id}/retry`
+- `POST /runs/{id}/retry`
   - 重试失败、超时、取消的任务
 
 ### 任务触发
@@ -275,7 +275,7 @@
 - `src/api/v1/endpoints/auth.py` -> 认证
 - `src/api/v1/endpoints/dashboard.py` -> 仪表盘
 - `src/api/v1/endpoints/video_sources.py` -> 视频源
-- `src/api/v1/endpoints/tasks.py` -> 任务与任务日志
+- `src/api/v1/endpoints/tasks.py` -> 任务与任务运行记录
 - `src/api/v1/endpoints/sessions.py` -> Session
 - `src/api/v1/endpoints/events.py` -> 事件
 - `src/api/v1/endpoints/daily_summaries.py` -> 日报
@@ -292,5 +292,5 @@
 - HTTP API 以后台管理为主，天然偏内网/受控环境
 - MCP 是单独的工具调用入口，不走 `/api/v1`
 - 媒体接口用于前端播放，和普通业务接口分开
-- 大部分异步动作不直接执行，而是创建 `TaskLog` 和事务性 `OutboxEvent`，并返回 outbox `event_id` 形式的 Celery `task_id`
+- 大部分异步动作不直接执行，而是创建 `TaskRun` 和事务性 `OutboxEvent`，并返回 outbox `event_id` 形式的 Celery `task_id`
 - `/health` 由前端 Nginx 反代；`/livez`、`/readyz`、`/metrics` 和 `/health/bootstrap` 是后端直连运维端点，若需从前端入口暴露，必须额外配置反代

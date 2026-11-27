@@ -291,7 +291,7 @@ class ScriptedVisionGateway(LLMGatewayPort):
 
     ``on_call`` is invoked once per :meth:`chat_completion` invocation
     *before* the queued response is returned / raised, so a test can
-    flip a ``TaskLog.cancel_requested`` flag mid-run, sample
+    flip a ``TaskRun.cancel_requested`` flag mid-run, sample
     ``pg_stat_activity`` during the call, etc.
     """
 

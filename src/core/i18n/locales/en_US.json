@@ -28,10 +28,10 @@
   "dashboard.alert.video_source_error.action": "Check Video Source",
   "dashboard.alert.daily_summary_error.title": "Daily Summary Task Error",
   "dashboard.alert.daily_summary_error.desc": "The latest daily summary generation failed. Please check logs and retry.",
-  "dashboard.alert.daily_summary_error.action": "View Task Logs",
+  "dashboard.alert.daily_summary_error.action": "View Task Runs",
   "dashboard.alert.analysis_task_error.title": "Analysis Task Error",
   "dashboard.alert.analysis_task_error.desc": "{count} analysis tasks failed in the last 24 hours",
-  "dashboard.alert.analysis_task_error.action": "View Task Logs",
+  "dashboard.alert.analysis_task_error.action": "View Task Runs",
 
   "dashboard.event.unnamed": "Unnamed Event",
 
@@ -85,7 +85,7 @@
   "session.is_open": "Session is open and cannot be analyzed yet",
   "session.state_changed": "Session state changed before re-analysis; please retry",
 
-  "task.log_not_found": "Task log not found",
+  "task.run_not_found": "Task run not found",
   "task.cannot_delete_active": "Running or pending task cannot be deleted",
   "task.only_active_can_stop": "Only pending or running tasks can be stopped",
   "task.stop_failed": "Failed to stop task: {error}",

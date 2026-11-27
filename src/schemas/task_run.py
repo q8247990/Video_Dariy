@@ -4,7 +4,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 
-class TaskLogResponse(BaseModel):
+class TaskRunResponse(BaseModel):
     id: int
     task_type: str
     task_target_id: int | None = None

@@ -20,7 +20,7 @@ from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.system_config import SystemConfig
 from src.models.tag_definition import TagDefinition
 from src.models.task_delivery import TaskDelivery
-from src.models.task_log import TaskLog
+from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
@@ -46,7 +46,7 @@ __all__ = [
     "SystemConfig",
     "TagDefinition",
     "TaskDelivery",
-    "TaskLog",
+    "TaskRun",
     "VideoFile",
     "VideoSession",
     "VideoSessionFileRel",
