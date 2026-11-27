@@ -68,7 +68,6 @@ def _truncate_session_build_tables(postgres_migrated_engine: Engine) -> None:
     with postgres_migrated_engine.begin() as conn:
         conn.execute(sql_text("TRUNCATE TABLE task_delivery RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session_file_rel RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_file RESTART IDENTITY CASCADE"))

@@ -36,7 +36,6 @@ from src.core.pipeline_constants import (
 from src.core.time_utils import _as_utc
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent
-from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -362,21 +361,15 @@ def test_finalize_terminal_stamp(db_session: Session) -> None:
     assert task_run.detail_json["transition"]["to"] == "success"
 
 
-def _count_task_run_transitions(db: Session, task_run_id: int, *, to_status: str) -> int:
-    return (
-        db.query(PipelineTransitionLog)
-        .filter(
-            PipelineTransitionLog.aggregate_type == "TaskRun",
-            PipelineTransitionLog.aggregate_id == task_run_id,
-            PipelineTransitionLog.to_status == to_status,
-        )
-        .count()
-    )
+def _task_run_has_transition(db: Session, task_run_id: int, *, to_status: str) -> bool:
+    task_run = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
+    transition = (task_run.detail_json or {}).get("transition")
+    return isinstance(transition, dict) and transition.get("to") == to_status
 
 
-def test_finalize_task_run_cas_applies_stamp_and_audit(db_session: Session) -> None:
+def test_finalize_task_run_cas_applies_stamp_and_inline_trace(db_session: Session) -> None:
     """``finalize_task_run_cas`` stamps status/finished_at/message/detail and
-    writes exactly one audit row when the CAS matches."""
+    writes the inline transition trace when the CAS matches."""
     db = db_session
     task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
@@ -408,12 +401,12 @@ def test_finalize_task_run_cas_applies_stamp_and_audit(db_session: Session) -> N
     assert task_run.finished_at is not None
     assert task_run.detail_json["priority"] == "hot"
     assert task_run.detail_json["error_type"] == "RuntimeError"
-    assert _count_task_run_transitions(db, task_run.id, to_status="failed") == 1
+    assert _task_run_has_transition(db, task_run.id, to_status="failed") is True
 
 
 def test_finalize_task_run_cas_lost_race_writes_nothing(db_session: Session) -> None:
     """A stale worker's CAS (row already TIMEOUT) reports not-applied, stamps
-    nothing and leaves the append-only audit free of the fake edge."""
+    nothing and leaves the inline trace free of the fake edge."""
     db = db_session
     task_run = TaskRun(
         task_type=TaskType.SESSION_ANALYSIS,
@@ -447,7 +440,7 @@ def test_finalize_task_run_cas_lost_race_writes_nothing(db_session: Session) -> 
     assert task_run.message == "heartbeat already finalized me"
     assert task_run.finished_at == finished_before
     assert "events_created" not in (task_run.detail_json or {})
-    assert _count_task_run_transitions(db, task_run.id, to_status="success") == 0
+    assert _task_run_has_transition(db, task_run.id, to_status="success") is False
 
 
 def test_finalize_task_run_cas_wrong_owner_lost_race(db_session: Session) -> None:
@@ -477,7 +470,7 @@ def test_finalize_task_run_cas_wrong_owner_lost_race(db_session: Session) -> Non
     assert result.applied is False
     assert task_run.status == TaskStatus.RUNNING
     assert task_run.finished_at is None
-    assert _count_task_run_transitions(db, task_run.id, to_status="success") == 0
+    assert _task_run_has_transition(db, task_run.id, to_status="success") is False
 
 
 def test_cancel_sets_cancel_requested(db_session: Session) -> None:
@@ -583,7 +576,7 @@ def test_supersede_terminal_hot_is_noop(db_session: Session) -> None:
     db.refresh(hot_log)
     assert hot_log.status == TaskStatus.SUCCESS
     assert hot_log.cancel_requested is False
-    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 0
+    assert _task_run_has_transition(db, hot_log.id, to_status="cancelled") is False
 
 
 def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
@@ -592,7 +585,7 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     """Supersede a RUNNING HOT with ONE conditional UPDATE, then re-claim in the same tx.
 
     Pins the Patch-B contract end to end: exactly one write stamps
-    CANCELLED + cancel_requested + finished_at + detail (one audit row); the
+    CANCELLED + cancel_requested + finished_at + detail (with inline trace); the
     delayed worker's RUNNING→SUCCESS CAS loses; and the FULL claim's
     ``create_pending_task_run`` succeeds immediately because the CAS already
     released the ``source_scan`` dedupe slot.
@@ -620,8 +613,8 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     assert hot_log.detail_json["superseded"] is True
     assert hot_log.detail_json["superseded_by"] == "full_scan_request"
     assert hot_log.detail_json["scan_mode"] == "hot"
-    # Single CAS → exactly one append-only audit edge for the supersession.
-    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 1
+    # Single CAS -> inline transition trace for the supersession.
+    assert _task_run_has_transition(db, hot_log.id, to_status="cancelled") is True
 
     # The delayed worker's terminal write loses: the row is no longer RUNNING.
     stale = finalize_task_run_cas(
@@ -636,7 +629,7 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     assert stale.applied is False
     db.refresh(hot_log)
     assert hot_log.status == TaskStatus.CANCELLED
-    assert _count_task_run_transitions(db, hot_log.id, to_status="cancelled") == 1
+    assert _task_run_has_transition(db, hot_log.id, to_status="cancelled") is True
 
     # Same transaction: the FULL claim succeeds because the dedupe slot is free.
     full_log, created = create_pending_task_run(
@@ -686,7 +679,7 @@ def test_finalize_task_run_cas_stamps_cancel_requested_in_same_update(db_session
     assert task_run.status == TaskStatus.CANCELLED
     assert task_run.cancel_requested is True
     assert task_run.finished_at is not None
-    assert _count_task_run_transitions(db, task_run.id, to_status="cancelled") == 1
+    assert _task_run_has_transition(db, task_run.id, to_status="cancelled") is True
 
 
 # ===========================================================================

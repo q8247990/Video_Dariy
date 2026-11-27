@@ -14,7 +14,7 @@ companion helper :func:`finalize_cancelled_task_run` additionally sets
 **Worker terminal paths of the session pipeline must not use these
 helpers**: ``src.services.pipeline_state.finalize_task_run_cas`` is
 the single-CAS entry (status + ``finished_at`` + ``message`` + detail
-merge + audit in one gated UPDATE) so a zombie worker whose row was
+merge + inline trace in one gated UPDATE) so a zombie worker whose row was
 terminalized by recovery can never stamp it.
 """
 
@@ -42,8 +42,8 @@ def finalize_task_run(
 
     The status write goes through
     :func:`src.services.pipeline_state.apply_task_status`, so the inline
-    ``detail_json`` audit and the append-only ``pipeline_transition_log``
-    row land in the caller's session together with the business UPDATE.
+    ``detail_json`` trace lands in the caller's session together with
+    the business UPDATE.
 
     Merges ``detail_json`` keyword into the existing
     :attr:`TaskRun.detail_json` payload; existing keys win only when

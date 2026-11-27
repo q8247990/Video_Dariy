@@ -60,6 +60,36 @@ def test_transition_session_applies_every_legal_edge(
     assert session.analysis_status == to_status
 
 
+def test_transition_session_persists_inline_trace_on_driving_task_run(pg_db: Session) -> None:
+    # Given a session and the TaskRun that drives its sealing transition.
+    session = _seed_session(pg_db, SessionAnalysisStatus.OPEN)
+    task_run = TaskRun(task_type=TaskType.SESSION_ANALYSIS, status=TaskStatus.PENDING)
+    pg_db.add(task_run)
+    pg_db.commit()
+
+    # When the state-machine CAS applies.
+    result = transition_session(
+        pg_db,
+        session.id,
+        SessionAnalysisStatus.OPEN,
+        SessionAnalysisStatus.SEALED,
+        reason="full_scan_completed",
+        source="seal_all_open",
+        task_run=task_run,
+    )
+    pg_db.commit()
+
+    # Then the complete inline trace is persisted with the same transaction.
+    pg_db.refresh(task_run)
+    assert result.applied is True
+    assert task_run.detail_json["transition"] == {
+        "from": "open",
+        "to": "sealed",
+        "reason": "full_scan_completed",
+        "source": "seal_all_open",
+    }
+
+
 @pytest.mark.parametrize(
     ("from_status", "to_status"),
     sorted(TASK_RUN_ALLOWED_TRANSITIONS, key=lambda edge: (edge[0].value, edge[1].value)),
@@ -79,7 +109,12 @@ def test_transition_task_run_applies_every_legal_edge(
     pg_db.refresh(task_run)
     assert result.applied is True
     assert task_run.status == to_status
-    assert task_run.detail_json["transition"]["source"] == "test"
+    assert task_run.detail_json["transition"] == {
+        "from": from_status.value,
+        "to": to_status.value,
+        "reason": "test",
+        "source": "test",
+    }
 
 
 def test_transition_session_rejects_open_to_analyzing(pg_db: Session) -> None:

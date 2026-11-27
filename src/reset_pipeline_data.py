@@ -121,8 +121,7 @@ def main() -> None:
                 "outbox_event, event_tag_rel, event_record, daily_summary, "
                 "daily_summary_generation_attempt, chat_query, "
                 "llm_usage, video_session_file_rel, video_session, "
-                "video_file, task_run, "
-                "pipeline_transition_log, session_analysis_checkpoint CASCADE"
+                "video_file, task_run, session_analysis_checkpoint CASCADE"
             )
         )
 

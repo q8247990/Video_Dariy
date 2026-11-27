@@ -49,7 +49,6 @@ from sqlalchemy.orm import Session
 from src.core.config import settings
 from src.core.pipeline_constants import TaskStatus
 from src.models.event_record import EventRecord
-from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
@@ -764,10 +763,9 @@ def test_finalize_session_success_not_applied_when_task_run_terminal(
     so ``finalize_session_success`` with the stale claim reports the
     conflict skip without touching anything.
 
-    The row stays ``timeout`` (no SUCCESS stamps), the append-only
-    ``PipelineTransitionLog`` carries no fake ``running -> success``
-    edge for that task_run, the session is not transitioned, and no
-    ``EventRecord`` replaces happen.
+    The row stays ``timeout`` (no SUCCESS stamps), its inline trace has
+    no fake ``running -> success`` edge, the session is not transitioned,
+    and no ``EventRecord`` replaces happen.
     """
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
     task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-ghost")
@@ -799,17 +797,7 @@ def test_finalize_session_success_not_applied_when_task_run_terminal(
     assert refreshed.status == TaskStatus.TIMEOUT
     assert refreshed.message is None
     assert refreshed.finished_at is None
-    assert (
-        pg_db.query(PipelineTransitionLog)
-        .filter(
-            PipelineTransitionLog.aggregate_type == "TaskRun",
-            PipelineTransitionLog.aggregate_id == task_run.id,
-            PipelineTransitionLog.from_status == "running",
-            PipelineTransitionLog.to_status == "success",
-        )
-        .count()
-        == 0
-    )
+    assert (refreshed.detail_json or {}).get("transition", {}).get("to") != "success"
     refreshed_session = pg_db.query(VideoSession).filter(VideoSession.id == session_id).one()
     assert refreshed_session.analysis_status == "analyzing"
     assert pg_db.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
@@ -876,15 +864,7 @@ def test_failure_marks_checkpoint_failed_and_returns_recovery_signal(
     assert refreshed_task_run.detail_json["failed_sub_chunk_index"] == 0
     assert refreshed_task_run.detail_json["error_type"] == "RuntimeError"
 
-    assert (
-        pg_db.query(PipelineTransitionLog)
-        .filter(
-            PipelineTransitionLog.aggregate_id == session_id,
-            PipelineTransitionLog.aggregate_type == "VideoSession",
-        )
-        .count()
-        == 0
-    )
+    assert refreshed_task_run.detail_json["transition"]["to"] == TaskStatus.FAILED.value
 
 
 # ---------------------------------------------------------------------------

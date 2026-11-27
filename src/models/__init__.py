@@ -14,7 +14,6 @@ from src.models.home_profile import HomeProfile
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
 from src.models.outbox import OutboxEvent
-from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.system_config import SystemConfig
 from src.models.tag_definition import TagDefinition
@@ -39,7 +38,6 @@ __all__ = [
     "LLMProvider",
     "LLMUsage",
     "OutboxEvent",
-    "PipelineTransitionLog",
     "SessionAnalysisCheckpoint",
     "SystemConfig",
     "TagDefinition",

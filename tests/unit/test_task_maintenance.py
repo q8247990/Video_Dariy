@@ -9,11 +9,10 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import func, update
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
-from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
@@ -480,7 +479,7 @@ def test_lease_sweep_cas_loss_does_not_abort_sweep(
     Row C's status is terminalized externally just before its CAS runs (with
     ``synchronize_session=False`` so the sweep loses at the SQL level, exactly
     like a concurrent beat). Row B's dispatcher raises. The sweep must not
-    raise, must count only row A, and row A's audit must survive — proof the
+    raise, must count only row A, and row A's inline trace must survive — proof the
     per-row SAVEPOINTs replaced the old sweep-poisoning rollback.
     """
     db: Session = pg_db_factory()
@@ -523,20 +522,11 @@ def test_lease_sweep_cas_loss_does_not_abort_sweep(
         assert log_c.recovery_attempt == 0
         assert len(dispatcher.dispatched_analyze_session) == 1
 
-        transition_counts = dict(
-            db.query(PipelineTransitionLog.aggregate_id, func.count(PipelineTransitionLog.id))
-            .filter(
-                PipelineTransitionLog.aggregate_type == "TaskRun",
-                PipelineTransitionLog.aggregate_id.in_(list(ids.values())),
-            )
-            .group_by(PipelineTransitionLog.aggregate_id)
-            .all()
-        )
-        # Row A's terminal flip is fully audited; the failed / lost rows wrote
-        # nothing — the signature of savepoint-scoped recovery.
-        assert transition_counts.get(ids["a"], 0) == 1
-        assert ids["b"] not in transition_counts
-        assert ids["c"] not in transition_counts
+        # Only row A's session rollback is traced; the failed / lost rows keep
+        # their prior inline state, the signature of savepoint-scoped recovery.
+        assert (log_a.detail_json or {}).get("transition", {}).get("to") == "sealed"
+        assert (log_b.detail_json or {}).get("transition", {}).get("to") != "sealed"
+        assert (log_c.detail_json or {}).get("transition", {}).get("to") != "sealed"
     finally:
         db.close()
 

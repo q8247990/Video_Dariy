@@ -75,7 +75,6 @@ def _truncate_analysis_tables(postgres_migrated_engine: Engine) -> None:
             sql_text("TRUNCATE TABLE session_analysis_checkpoint RESTART IDENTITY CASCADE")
         )
         conn.execute(sql_text("TRUNCATE TABLE event_record RESTART IDENTITY CASCADE"))
-        conn.execute(sql_text("TRUNCATE TABLE pipeline_transition_log RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE task_run RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE app_runtime_state RESTART IDENTITY CASCADE"))
         conn.execute(sql_text("TRUNCATE TABLE video_session RESTART IDENTITY CASCADE"))

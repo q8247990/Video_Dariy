@@ -1,18 +1,18 @@
 """Retention cleanup — delete terminal TaskRun rows older than the threshold.
 
 The :func:`cleanup_old_task_runs` policy runs **once per hour** from
-the heartbeat aggregator (when ``now.minute == 0``). Three side tables
+the heartbeat aggregator (when ``now.minute == 0``). Two side tables
 carry a ``task_run_id`` FK with ``ON DELETE SET NULL`` and therefore
-outlive the TaskRun window: ``pipeline_transition_log``,
-``daily_summary_attempt`` and ``outbox_event`` — the operational
-audit / delivery ledgers are independent of the per-task lifecycle
-history. Because the ``outbox_event`` FK no longer blocks the bulk
-``DELETE`` (it used to be ``RESTRICT``, which made every hourly
-heartbeat raise ``ForeignKeyViolation`` and permanently kill both the
-retention and the missing-file sweep), the policy additionally prunes
-terminal (``published`` / ``failed``) outbox rows past the threshold
-so that ledger cannot grow forever. It deletes those rows **before**
-the TaskRun sweep.
+outlive the TaskRun window: ``daily_summary_attempt`` and
+``outbox_event`` — the operational audit / delivery ledgers are
+independent of the per-task lifecycle history. Because the
+``outbox_event`` FK no longer blocks the bulk ``DELETE`` (it used to be
+``RESTRICT``, which made every hourly heartbeat raise
+``ForeignKeyViolation`` and permanently kill both the retention and the
+missing-file sweep), the policy additionally prunes terminal
+(``published`` / ``failed``) outbox rows past the threshold so that
+ledger cannot grow forever. It deletes those rows **before** the
+TaskRun sweep.
 
 The threshold is :data:`src.services.maintenance.constants.CLEANUP_DAYS`
 (``7``); ``cleanup_old_task_runs`` accepts ``now`` as an explicit

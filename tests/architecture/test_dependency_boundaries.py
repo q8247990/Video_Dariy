@@ -143,17 +143,10 @@ RULES: tuple[BoundaryRule, ...] = (
         source_root="src/services",
         source_module_prefix="src.services",
         target_module_prefix="src.orchestration",
-        # ``pipeline_state`` calls this write-only audit-row helper so the
-        # append-only row shares the state-machine CAS transaction. Keep the
-        # sole remaining orchestration carve-out until Todo 58. Ports and
-        # commands now live outside ``src.orchestration`` and need no exemption.
-        excluded_target_subprefixes=("src.orchestration.transition_log",),
         owner_todo="Todo 5",
         description=(
             "Services are pure business rules; they must not depend on "
-            "orchestration-layer use cases / orchestrators / schemas. The "
-            "transition_log audit writer is a temporary, transaction-local "
-            "exception until Todo 58."
+            "orchestration-layer use cases / orchestrators / schemas."
         ),
     ),
     BoundaryRule(
@@ -835,7 +828,7 @@ def test_target_matrix_rule_names_and_allowlists() -> None:
         "services_no_orchestration_import": (
             "src/services",
             "src.orchestration",
-            ("src.orchestration.transition_log",),
+            (),
         ),
         "core_only_domain_imports": (
             "src/core",

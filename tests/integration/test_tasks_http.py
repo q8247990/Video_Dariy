@@ -54,7 +54,6 @@ from src.core.pipeline_constants import (
     TaskStatus,
     TaskType,
 )
-from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
@@ -358,15 +357,10 @@ def test_analyze_allows_paused_source_and_resets_success_session_to_sealed(
     assert session.analysis_status == SessionAnalysisStatus.SEALED
 
 
-def test_analyze_resets_failed_session_through_state_machine_with_audit(
+def test_analyze_resets_failed_session_through_state_machine(
     client: TestClient, pg_db: Session, fake_dispatcher: FakeTaskDispatcher
 ) -> None:
-    """FAILED -> SEALED rides :func:`transition_session`: the CAS applies AND audits.
-
-    The ``PipelineTransitionLog`` row (reason=manual_reanalysis, source=api)
-    is the point of the change — a direct ORM assignment re-analysis would
-    silently skip it.
-    """
+    """FAILED -> SEALED rides :func:`transition_session` so the CAS applies."""
     source = _make_source(pg_db, name="卧室")
     session = _make_session(pg_db, source.id, status=SessionAnalysisStatus.FAILED)
 
@@ -376,18 +370,6 @@ def test_analyze_resets_failed_session_through_state_machine_with_audit(
     assert response.json()["code"] == 0
     pg_db.refresh(session)
     assert session.analysis_status == SessionAnalysisStatus.SEALED
-    audit_count = (
-        pg_db.query(PipelineTransitionLog)
-        .filter(
-            PipelineTransitionLog.aggregate_type == "VideoSession",
-            PipelineTransitionLog.aggregate_id == session.id,
-            PipelineTransitionLog.to_status == SessionAnalysisStatus.SEALED.value,
-            PipelineTransitionLog.reason == "manual_reanalysis",
-            PipelineTransitionLog.source == "api",
-        )
-        .count()
-    )
-    assert audit_count == 1
     assert fake_dispatcher.dispatched_analyze_session == [
         AnalyzeSessionCommand(session_id=session.id, priority="hot")
     ]
