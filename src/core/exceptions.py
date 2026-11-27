@@ -1,10 +1,11 @@
-"""Shared exception base classes."""
+"""Compatibility re-export shim for :class:`src.domain.errors.DomainError`.
 
+The canonical definition lives in :mod:`src.domain.errors`; this module keeps the
+historical ``src.core.exceptions`` import path working for out-of-tree importers.
+It re-exports the *same* class object (not a subclass copy) so ``except`` clauses
+and ``app.exception_handlers`` identity checks keep matching.
+"""
 
-class DomainError(ValueError):
-    """Expected, client-facing validation failure raised by service layers.
+from src.domain.errors import DomainError
 
-    The API maps :class:`DomainError` to HTTP 400. Plain :class:`ValueError`
-    is deliberately **not** mapped, so genuine programming errors surface as
-    HTTP 500 instead of being masked as client input errors.
-    """
+__all__ = ["DomainError"]

@@ -9,7 +9,7 @@ exceed the context window and fail with an opaque model-side error.
 :func:`validate_image_frame_plan` is the single entry point used by the
 provider use cases. It returns the computed :class:`FramePlan` for image-mode
 configurations (``None`` for video mode, which is skipped entirely) and raises
-:class:`~src.core.exceptions.DomainError` with an actionable message when the
+:class:`~src.domain.errors.DomainError` with an actionable message when the
 plan cannot be built. The use cases map that exception to business error
 ``4001`` (HTTP 409) — the same code the other provider validation failures
 use — so operators get a fail-fast, machine-readable rejection instead of a
@@ -22,7 +22,7 @@ import logging
 from types import SimpleNamespace
 from typing import Any
 
-from src.core.exceptions import DomainError
+from src.domain.errors import DomainError
 from src.services.frame_sampling.budget import FramePlan
 from src.services.frame_sampling.mode import INPUT_MODE_IMAGE, resolve_input_mode
 from src.services.llm_provider_tester import check_image_frame_plan, frame_plan_error_message

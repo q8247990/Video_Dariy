@@ -44,7 +44,7 @@ def test_compatibility_errors_use_http_statuses_without_changing_payload() -> No
 
 def test_main_maps_only_domain_error_to_400() -> None:
     """只有 DomainError 映射为 400；裸 ValueError 交给 500，避免掩盖编程错误。"""
-    from src.core.exceptions import DomainError
+    from src.domain.errors import DomainError
     from src.main import app
 
     assert DomainError in app.exception_handlers

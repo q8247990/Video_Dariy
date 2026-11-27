@@ -39,7 +39,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.engine import Engine
 
 from src.core.config import settings
-from src.core.time_utils import _as_utc
+from src.core.time_utils import as_utc
 from src.domain.enums import TaskStatus, TaskType
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
@@ -78,7 +78,7 @@ def delivery_metrics(engine: Engine) -> dict[str, Any]:
         oldest = conn.execute(select(func.min(TaskDelivery.created_at))).scalar_one_or_none()
     lag_seconds: int | None = None
     if oldest is not None:
-        lag_seconds = int(max(0, (datetime.now(timezone.utc) - _as_utc(oldest)).total_seconds()))
+        lag_seconds = int(max(0, (datetime.now(timezone.utc) - as_utc(oldest)).total_seconds()))
     return {
         "oldest_pending_seconds": lag_seconds,
         "pending_count": pending_count,
@@ -167,7 +167,7 @@ def pending_backlog_metrics(engine: Engine, *, now: datetime | None = None) -> d
         stale_count = stale_by_type.get(task_type, 0)
         oldest_age: int | None = None
         if oldest is not None:
-            oldest_age = int(max(0, (current - _as_utc(oldest)).total_seconds()))
+            oldest_age = int(max(0, (current - as_utc(oldest)).total_seconds()))
             if oldest_pending_seconds is None or oldest_age > oldest_pending_seconds:
                 oldest_pending_seconds = oldest_age
         threshold = (

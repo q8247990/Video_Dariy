@@ -54,7 +54,7 @@ from sqlalchemy.orm import Session
 
 from src.core.celery_app import celery_app
 from src.core.config import settings
-from src.core.time_utils import _as_utc
+from src.core.time_utils import as_utc
 from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.ports.task_dispatcher import TaskDispatcherPort
@@ -174,7 +174,7 @@ def recover_orphan_pending_tasks(
         if (
             item.cancel_requested
             or item.lease_expires_at is None
-            or _as_utc(item.lease_expires_at) > now
+            or as_utc(item.lease_expires_at) > now
         ):
             continue
         try:

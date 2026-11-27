@@ -27,7 +27,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
-from src.core.time_utils import _as_utc
+from src.core.time_utils import as_utc
 from src.domain.enums import (
     ScanMode,
     SessionAnalysisStatus,
@@ -283,7 +283,7 @@ def test_lease_renew_pushes_expires_forward(db_session: Session) -> None:
     db.refresh(task_run)
     assert applied is True
     assert task_run.lease_expires_at is not None
-    assert _as_utc(task_run.lease_expires_at) > _as_utc(original_expiry)
+    assert as_utc(task_run.lease_expires_at) > as_utc(original_expiry)
 
 
 def test_lease_renew_is_noop_on_non_running(db_session: Session) -> None:
@@ -303,7 +303,7 @@ def test_lease_renew_is_noop_on_non_running(db_session: Session) -> None:
     applied = renew_task_lease(db, task_run.id, lease_owner="queue-lease-2")
     db.refresh(task_run)
     assert applied is False
-    assert _as_utc(task_run.lease_expires_at) == _as_utc(original_expiry)
+    assert as_utc(task_run.lease_expires_at) == as_utc(original_expiry)
 
 
 def test_lease_renew_is_noop_for_wrong_owner(db_session: Session) -> None:
@@ -323,7 +323,7 @@ def test_lease_renew_is_noop_for_wrong_owner(db_session: Session) -> None:
     applied = renew_task_lease(db, task_run.id, lease_owner="queue-owner-zombie")
     db.refresh(task_run)
     assert applied is False
-    assert _as_utc(task_run.lease_expires_at) == _as_utc(original_expiry)
+    assert as_utc(task_run.lease_expires_at) == as_utc(original_expiry)
     assert task_run.lease_owner == "queue-owner-active"
 
 

@@ -21,13 +21,13 @@ from src.api.mcp.server import router as mcp_router
 from src.api.v1.api import api_router
 from src.core.celery_app import celery_app  # noqa: F401
 from src.core.config import settings
-from src.core.exceptions import DomainError
 from src.core.i18n import get_system_default_locale, normalize_locale
 from src.core.logging_config import configure_logging, set_correlation_id
 from src.db.init_db import get_current_alembic_revision, get_registered_table_names, init_db
 from src.db.metrics import metrics_snapshot
 from src.db.readiness import readiness_checks
 from src.db.session import engine
+from src.domain.errors import DomainError
 
 UVICORN_LOG_CONFIG: dict[str, Any] = {
     "version": 1,

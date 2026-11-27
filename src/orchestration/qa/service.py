@@ -2,8 +2,8 @@ import logging
 
 from sqlalchemy.orm import Session
 
-from src.core.exceptions import DomainError
 from src.core.provider_key_crypto import decrypt_provider_api_key
+from src.domain.errors import DomainError
 from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.orchestration.qa.errors import QAProviderNotConfiguredError
 from src.orchestration.qa.schemas import QARequest, QAResult

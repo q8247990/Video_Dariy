@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.exceptions import DomainError
 from src.core.i18n import t
 from src.core.provider_key_crypto import encrypt_provider_api_key
+from src.domain.errors import DomainError
 from src.models.llm_provider import LLMProvider
 from src.orchestration.bootstrap import Container
 from src.orchestration.llm_providers.frame_plan_validation import validate_image_frame_plan

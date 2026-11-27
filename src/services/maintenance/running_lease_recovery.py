@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 
 from src.core.celery_app import celery_app
 from src.core.config import settings
-from src.core.time_utils import _as_utc
+from src.core.time_utils import as_utc
 from src.domain.enums import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
@@ -167,7 +167,7 @@ def _task_timeout_seconds_for(
 
 
 def _is_lease_expired(item: TaskRun, now: datetime) -> bool:
-    return item.lease_expires_at is not None and _as_utc(item.lease_expires_at) <= now
+    return item.lease_expires_at is not None and as_utc(item.lease_expires_at) <= now
 
 
 def _finalize_cancelled_lease(
@@ -251,14 +251,14 @@ def _handle_running_item(
             on_daily_summary_terminal=on_daily_summary_terminal,
         )
 
-    started_at = _as_utc(item.started_at or item.created_at)
+    started_at = as_utc(item.started_at or item.created_at)
     timeout_seconds = _task_timeout_seconds_for(item, analysis_aggregates=analysis_aggregates)
     last_progress: datetime | None = None
     if item.task_type == TaskType.SESSION_ANALYSIS and item.task_target_id is not None:
         last_progress = last_progress_by_session.get(item.task_target_id)
         if last_progress is not None:
-            last_progress = _as_utc(last_progress)
-    timeout_anchor = _as_utc(last_progress or item.last_heartbeat_at or started_at)
+            last_progress = as_utc(last_progress)
+    timeout_anchor = as_utc(last_progress or item.last_heartbeat_at or started_at)
     if timeout_anchor + timedelta(seconds=timeout_seconds) > now or not lease_expired:
         return False
 

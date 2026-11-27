@@ -2,7 +2,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.core.exceptions import DomainError
+from src.domain.errors import DomainError
 from src.models.home_entity_profile import HomeEntityProfile
 from src.models.home_profile import HomeProfile
 from src.schemas.home_profile import (
