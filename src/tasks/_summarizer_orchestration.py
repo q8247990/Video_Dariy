@@ -25,7 +25,6 @@ from src.contracts.commands import (
     GenerateDailySummaryCommand,
 )
 from src.core.i18n import get_system_default_locale
-from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.domain.enums import TaskStatus
 from src.models.task_run import TaskRun
 from src.orchestration.container_holder import get_container
@@ -50,6 +49,7 @@ from src.services.provider_generation_limits import (
     resolve_max_output_tokens,
 )
 from src.services.provider_request_flags import resolve_one_shot_request_extras
+from src.services.provider_runtime import ProviderPurpose, build_gateway
 from src.services.provider_selector import (
     PROVIDER_TYPE_QA,
     find_required_enabled_provider,
@@ -522,11 +522,10 @@ def _run_generation_pipeline(
     outcome.event_count = len(evidence_obj.events)
     outcome.attempt_no = int(claim_obj.attempt.attempt_no)
 
-    client = container.llm_factory.build(
-        api_base_url=provider_obj.api_base_url,
-        api_key=decrypt_provider_api_key(provider_obj.api_key),
-        model_name=provider_obj.model_name,
-        timeout_seconds=provider_obj.timeout_seconds,
+    client = build_gateway(
+        provider_obj,
+        llm_factory=container.llm_factory,
+        purpose=ProviderPurpose.SUMMARY,
     )
 
     try:

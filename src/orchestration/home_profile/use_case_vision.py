@@ -24,7 +24,6 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 from src.core.i18n import t
-from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.home_entity_profile import HomeEntityProfile
 from src.orchestration.bootstrap import Container
 from src.schemas.home_profile import HomeEntityResponse
@@ -34,6 +33,7 @@ from src.services.provider_generation_limits import (
     SCENE_OUTPUT_TOKENS_ENTITY_APPEARANCE,
     resolve_max_output_tokens,
 )
+from src.services.provider_runtime import ProviderPurpose, build_gateway
 from src.services.provider_selector import PROVIDER_TYPE_VISION, find_enabled_provider
 
 logger = logging.getLogger(__name__)
@@ -124,11 +124,10 @@ def generate_entity_appearance_use_case(
 
     gateway = None
     try:
-        gateway = container.llm_factory.build(
-            api_base_url=provider.api_base_url,
-            api_key=decrypt_provider_api_key(provider.api_key),
-            model_name=provider.model_name,
-            timeout_seconds=provider.timeout_seconds,
+        gateway = build_gateway(
+            provider,
+            llm_factory=container.llm_factory,
+            purpose=ProviderPurpose.VISION,
         )
         result = gateway.chat_completion(
             messages=messages,

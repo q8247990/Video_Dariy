@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.core.i18n import DEFAULT_LOCALE, t
-from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.models.llm_provider import LLMProvider
 from src.ports.llm_gateway import LLMGatewayFactoryPort
 from src.services.frame_sampling.budget import (
@@ -47,6 +46,7 @@ from src.services.provider_generation_limits import (
     get_generation_limits,
     resolve_image_output_tokens,
 )
+from src.services.provider_runtime import ProviderPurpose, build_gateway
 
 logger = logging.getLogger(__name__)
 
@@ -240,13 +240,7 @@ def check_provider_connectivity(
             "production callers must pass container.llm_factory."
         )
 
-    api_key = decrypt_provider_api_key(provider.api_key)
-    gateway = llm_factory.build(
-        api_base_url=provider.api_base_url,
-        api_key=api_key,
-        model_name=provider.model_name,
-        timeout_seconds=provider.timeout_seconds,
-    )
+    gateway = build_gateway(provider, llm_factory=llm_factory, purpose=ProviderPurpose.PROBE)
     try:
         _ = gateway.chat_completion(
             messages=build_connectivity_probe_messages(),
