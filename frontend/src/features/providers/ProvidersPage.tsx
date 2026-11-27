@@ -11,8 +11,6 @@ import {
   deleteProvider,
   getProviderDailyUsage,
   getProviders,
-  setDefaultQaProvider,
-  setDefaultVisionProvider,
   testProvider,
   updateProvider,
 } from './api'
@@ -56,24 +54,6 @@ export function ProvidersPage() {
     onSuccess: () => {
       setEditing(null)
       setMessage(t('providers.update_success'))
-      queryClient.invalidateQueries({ queryKey: ['providers'] })
-    },
-    onError: (error) => setMessage((error as Error).message),
-  })
-
-  const defaultVisionMutation = useMutation({
-    mutationFn: setDefaultVisionProvider,
-    onSuccess: () => {
-      setMessage(t('providers.set_vision_success'))
-      queryClient.invalidateQueries({ queryKey: ['providers'] })
-    },
-    onError: (error) => setMessage((error as Error).message),
-  })
-
-  const defaultQaMutation = useMutation({
-    mutationFn: setDefaultQaProvider,
-    onSuccess: () => {
-      setMessage(t('providers.set_qa_success'))
       queryClient.invalidateQueries({ queryKey: ['providers'] })
     },
     onError: (error) => setMessage((error as Error).message),
@@ -223,24 +203,6 @@ export function ProvidersPage() {
                   <div className="row-actions">
                     <button className="ghost" onClick={() => setEditing(item)}>
                       {t('providers.action_edit')}
-                    </button>
-                    <button
-                      className={
-                        item.id === activeVisionProviderId ? 'ghost role-action-active' : 'ghost'
-                      }
-                      disabled={!item.supports_vision || defaultVisionMutation.isPending}
-                      onClick={() => defaultVisionMutation.mutate(item.id)}
-                    >
-                      {t('providers.set_vision')}
-                    </button>
-                    <button
-                      className={
-                        item.id === activeQaProviderId ? 'ghost role-action-active' : 'ghost'
-                      }
-                      disabled={!item.supports_qa || defaultQaMutation.isPending}
-                      onClick={() => defaultQaMutation.mutate(item.id)}
-                    >
-                      {t('providers.set_qa')}
                     </button>
                     <button className="ghost" onClick={() => testMutation.mutate(item.id)}>
                       {t('providers.test_button')}

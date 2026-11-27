@@ -162,15 +162,19 @@ def test_provider_delete_blocks_in_use(pg_db: Session) -> None:
     assert pg_db.query(LLMProvider).filter(LLMProvider.id == provider.id).first() is not None
 
 
-def test_provider_set_default_rejects_unsupported_capability(pg_db: Session) -> None:
-    from src.orchestration.llm_providers import set_default_provider_use_case
+def test_provider_update_rejects_default_for_unsupported_capability(pg_db: Session) -> None:
+    from src.orchestration.llm_providers import update_provider_use_case
 
     provider = _build_provider(name="qa-only", supports_qa=True, supports_vision=False)
     pg_db.add(provider)
     pg_db.commit()
 
-    result = set_default_provider_use_case(pg_db, provider.id, "vision_provider", "zh-CN")
+    result = update_provider_use_case(pg_db, provider.id, {"is_default_vision": True}, "zh-CN")
+
     assert result.error_code == 4004
+    pg_db.refresh(provider)
+    assert provider.supports_vision is False
+    assert provider.is_default_vision is False
 
 
 def test_provider_create_sets_legacy_provider_type(pg_db: Session) -> None:

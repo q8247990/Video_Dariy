@@ -36,6 +36,11 @@ class LLMProviderCreate(LLMProviderBase):
 
 
 class LLMProviderUpdate(LLMProviderBase):
+    # PUT accepts partial mutations; ``exclude_unset`` in the endpoint keeps
+    # these defaults out of the use-case dump when the fields are omitted.
+    provider_name: str = ""
+    api_base_url: str = ""
+    model_name: str = ""
     api_key: str | None = None
 
 

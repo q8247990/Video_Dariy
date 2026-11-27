@@ -35,14 +35,6 @@ export async function updateProvider(id: number, payload: ProviderUpdate): Promi
   return unwrapApi<Provider>(response)
 }
 
-export async function setDefaultVisionProvider(id: number): Promise<void> {
-  await apiClient.post(`/providers/${id}/set-default-vision`)
-}
-
-export async function setDefaultQaProvider(id: number): Promise<void> {
-  await apiClient.post(`/providers/${id}/set-default-qa`)
-}
-
 export type TestProviderResult = {
   success: boolean
   message: string

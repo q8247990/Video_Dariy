@@ -9,7 +9,6 @@ from src.models.llm_provider import LLMProvider
 from src.orchestration.llm_providers import (
     create_provider_use_case,
     delete_provider_use_case,
-    set_default_provider_use_case,
     test_provider_use_case,
     update_provider_use_case,
 )
@@ -21,11 +20,7 @@ from src.schemas.llm_provider import (
 )
 from src.schemas.response import BaseResponse, PaginatedData, PaginatedResponse, PaginationDetails
 from src.services.llm_qos import get_daily_usage_stats, provider_availability
-from src.services.provider_selector import (
-    PROVIDER_TYPE_QA,
-    PROVIDER_TYPE_VISION,
-    capability_field_for_provider_type,
-)
+from src.services.provider_selector import capability_field_for_provider_type
 
 router = APIRouter()
 
@@ -113,24 +108,6 @@ def get_provider_daily_usage(db: DB, current_user: CurrentUser, days: int = 7) -
     safe_days = min(max(days, 1), 30)
     items = get_daily_usage_stats(db, days=safe_days)
     return BaseResponse(data=[LLMProviderUsageDailyItem.model_validate(item) for item in items])
-
-
-@router.post("/{id}/set-default-vision", response_model=BaseResponse[dict])
-def set_default_vision_provider(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    result = set_default_provider_use_case(db, id, PROVIDER_TYPE_VISION, locale)
-    if result.error_code != 0:
-        return BaseResponse(code=result.error_code, message=result.error_message)
-    db.commit()
-    return BaseResponse(data={})
-
-
-@router.post("/{id}/set-default-qa", response_model=BaseResponse[dict])
-def set_default_qa_provider(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    result = set_default_provider_use_case(db, id, PROVIDER_TYPE_QA, locale)
-    if result.error_code != 0:
-        return BaseResponse(code=result.error_code, message=result.error_message)
-    db.commit()
-    return BaseResponse(data={})
 
 
 @router.post("/{id}/test", response_model=BaseResponse[dict])

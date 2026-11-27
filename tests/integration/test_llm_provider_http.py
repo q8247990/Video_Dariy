@@ -168,6 +168,73 @@ def test_update_provider_renames(client, pg_db: Session) -> None:
     assert pg_db.get(LLMProvider, provider.id).provider_name == "after-rename"
 
 
+def test_update_provider_default_enables_provider_and_resets_sibling(
+    client, pg_db: Session
+) -> None:
+    previous_default = _seed_provider(
+        name="previous-vision-default",
+        supports_vision=True,
+        supports_qa=False,
+        supports_tool_calling=False,
+        is_default_vision=True,
+    )
+    next_default = _seed_provider(
+        name="next-vision-default",
+        supports_vision=True,
+        supports_qa=False,
+        supports_tool_calling=False,
+    )
+    next_default.enabled = False
+    pg_db.add_all([previous_default, next_default])
+    pg_db.flush()
+
+    response = client.put(
+        f"/api/v1/providers/{next_default.id}",
+        json={"is_default_vision": True},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 0
+    assert body["data"]["provider_name"] == "next-vision-default"
+    assert body["data"]["supports_vision"] is True
+    assert body["data"]["enabled"] is True
+    assert body["data"]["is_default_vision"] is True
+
+    list_response = client.get("/api/v1/providers")
+    assert list_response.status_code == 200
+    items = {item["provider_name"]: item for item in list_response.json()["data"]["list"]}
+    assert items["previous-vision-default"]["is_default_vision"] is False
+    assert items["next-vision-default"]["is_default_vision"] is True
+
+    pg_db.expire_all()
+    stored = pg_db.query(LLMProvider).order_by(LLMProvider.id).all()
+    assert [provider.is_default_vision for provider in stored] == [False, True]
+
+
+def test_update_provider_rejects_default_for_unsupported_capability(client, pg_db: Session) -> None:
+    provider = _seed_provider(name="qa-only")
+    pg_db.add(provider)
+    pg_db.flush()
+
+    response = client.put(
+        f"/api/v1/providers/{provider.id}",
+        json={"is_default_vision": True},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 4004
+    pg_db.refresh(provider)
+    assert provider.supports_vision is False
+    assert provider.is_default_vision is False
+
+
+def test_set_default_routes_return_404(client) -> None:
+    for capability in ("vision", "qa"):
+        response = client.post(f"/api/v1/providers/1/set-default-{capability}")
+        assert response.status_code == 404
+
+
 def test_update_unknown_provider_returns_404_business_code(client) -> None:
     response = client.put(
         "/api/v1/providers/999999",

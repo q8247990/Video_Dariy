@@ -14,8 +14,6 @@ from src.services.llm_provider_tester import check_provider_connectivity
 from src.services.provider_selector import (
     PROVIDER_TYPE_QA,
     PROVIDER_TYPE_VISION,
-    capability_field_for_provider_type,
-    default_field_for_provider_type,
     derive_provider_type,
     find_enabled_provider,
     reset_other_default_providers,
@@ -43,6 +41,20 @@ def _err(code: int, message: str) -> ProviderMutationResult:
 
 def _ok(provider: LLMProvider | None = None, payload: dict | None = None) -> ProviderMutationResult:
     return ProviderMutationResult(provider=provider, payload=payload)
+
+
+def _check_requested_default_capabilities(
+    *,
+    dump: dict,
+    supports_vision: bool,
+    supports_qa: bool,
+    locale: str,
+) -> ProviderMutationResult | None:
+    if dump.get("is_default_vision") and not supports_vision:
+        return _err(4004, t(_DEFAULT_MSG_KEY_BY_TYPE[PROVIDER_TYPE_VISION], locale))
+    if dump.get("is_default_qa") and not supports_qa:
+        return _err(4004, t(_DEFAULT_MSG_KEY_BY_TYPE[PROVIDER_TYPE_QA], locale))
+    return None
 
 
 def _validate_update_constraints(
@@ -174,6 +186,12 @@ def update_provider_use_case(
     next_supports_qa = bool(dump.get("supports_qa", provider.supports_qa))
     next_is_default_vision = bool(dump.get("is_default_vision", provider.is_default_vision))
     next_is_default_qa = bool(dump.get("is_default_qa", provider.is_default_qa))
+    default_capability_error = _check_requested_default_capabilities(
+        dump=dump,
+        supports_vision=next_supports_vision,
+        supports_qa=next_supports_qa,
+        locale=locale,
+    )
 
     if not next_supports_vision:
         dump["is_default_vision"] = False
@@ -188,7 +206,7 @@ def update_provider_use_case(
         dump["supports_qa"] = True
         dump["enabled"] = True
 
-    constraint_error = _validate_update_constraints(
+    constraint_error = default_capability_error or _validate_update_constraints(
         dump=dump,
         provider=provider,
         locale=locale,
@@ -242,35 +260,6 @@ def delete_provider_use_case(db: Session, id: int, locale: str) -> ProviderMutat
         db.rollback()
         return _err(4005, t("provider.has_references", locale))
     return _ok()
-
-
-def set_default_provider_use_case(
-    db: Session, id: int, provider_type: str, locale: str
-) -> ProviderMutationResult:
-    provider = db.query(LLMProvider).filter(LLMProvider.id == id).first()
-    if not provider:
-        return _err(4002, t("provider.not_found", locale))
-
-    capability_field = capability_field_for_provider_type(provider_type)
-    default_field = default_field_for_provider_type(provider_type)
-    capability_column = getattr(LLMProvider, capability_field)
-
-    if not getattr(provider, capability_field):
-        return _err(4004, t(_DEFAULT_MSG_KEY_BY_TYPE[provider_type], locale))
-
-    if capability_field == "supports_qa" and not provider.supports_tool_calling:
-        return _err(4004, t("provider.qa_requires_tool_calling", locale))
-
-    db.query(LLMProvider).filter(capability_column.is_(True), LLMProvider.id != id).update(
-        {default_field: False}
-    )
-
-    setattr(provider, default_field, True)
-    provider.enabled = True
-    provider.provider_type = derive_provider_type(
-        supports_vision=provider.supports_vision, supports_qa=provider.supports_qa
-    )
-    return _ok(provider=provider)
 
 
 def test_provider_use_case(

@@ -35,6 +35,8 @@ type FormState = {
   supports_vision: boolean
   supports_qa: boolean
   supports_tool_calling: boolean
+  is_default_vision: boolean
+  is_default_qa: boolean
 }
 
 function readExtraString(value: unknown): string {
@@ -93,6 +95,8 @@ function getInitialState(initialValue?: Provider): FormState {
     supports_vision: initialValue?.supports_vision ?? false,
     supports_qa: initialValue?.supports_qa ?? true,
     supports_tool_calling: initialValue?.supports_tool_calling ?? true,
+    is_default_vision: initialValue?.is_default_vision ?? false,
+    is_default_qa: initialValue?.is_default_qa ?? false,
   }
 }
 
@@ -176,6 +180,8 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
           ...old,
           supports_vision: result.supports_vision,
           supports_tool_calling: result.supports_tool_calling,
+          is_default_vision: result.supports_vision ? old.is_default_vision : false,
+          is_default_qa: result.supports_tool_calling ? old.is_default_qa : false,
         }))
       }
     } catch (e: unknown) {
@@ -199,6 +205,8 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
         supports_vision: form.supports_vision,
         supports_qa: form.supports_qa,
         supports_tool_calling: form.supports_tool_calling,
+        is_default_vision: form.is_default_vision,
+        is_default_qa: form.is_default_qa,
       }
       if (form.api_key.trim()) {
         payload.api_key = form.api_key.trim()
@@ -219,8 +227,8 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
       supports_vision: form.supports_vision,
       supports_qa: form.supports_qa,
       supports_tool_calling: form.supports_tool_calling,
-      is_default_vision: false,
-      is_default_qa: false,
+      is_default_vision: form.is_default_vision,
+      is_default_qa: form.is_default_qa,
     }
     onSubmit(payload)
   }
@@ -239,6 +247,7 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
               setForm((old) => ({
                 ...old,
                 supports_vision: !old.supports_vision,
+                is_default_vision: old.supports_vision ? false : old.is_default_vision,
               }))
             }
           >
@@ -251,6 +260,7 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
               setForm((old) => ({
                 ...old,
                 supports_qa: !old.supports_qa,
+                is_default_qa: old.supports_qa ? false : old.is_default_qa,
               }))
             }
           >
@@ -265,6 +275,7 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
               setForm((old) => ({
                 ...old,
                 supports_tool_calling: !old.supports_tool_calling,
+                is_default_qa: old.supports_tool_calling ? false : old.is_default_qa,
               }))
             }
           >
@@ -275,6 +286,29 @@ export function ProviderForm({ initialValue, pending, onCancel, onSubmit }: Prov
       {capabilityError ? (
         <div className="api-error">{t('providers.capability_required')}</div>
       ) : null}
+
+      <label className="checkbox-field">
+        <input
+          type="checkbox"
+          name="is_default_vision"
+          checked={form.is_default_vision}
+          disabled={!form.supports_vision}
+          onChange={(event) =>
+            setForm((old) => ({ ...old, is_default_vision: event.target.checked }))
+          }
+        />
+        {t('providers.set_vision')}
+      </label>
+      <label className="checkbox-field">
+        <input
+          type="checkbox"
+          name="is_default_qa"
+          checked={form.is_default_qa}
+          disabled={!form.supports_qa || !form.supports_tool_calling}
+          onChange={(event) => setForm((old) => ({ ...old, is_default_qa: event.target.checked }))}
+        />
+        {t('providers.set_qa')}
+      </label>
 
       <label>
         {t('providers.provider_name_label')}
