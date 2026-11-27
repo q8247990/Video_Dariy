@@ -1,7 +1,7 @@
 """Agent QA 策略引用链路测试。
 
 覆盖 bug 修复：AgentQAStrategy 必须把工具调用检索到的事件/会话透出到
-QAResult.referenced_events / referenced_sessions，并在 ChatQueryLog 中
+QAResult.referenced_events / referenced_sessions，并在 ChatQuery 中
 记录真实的事件引用 ID（此前恒为空列表）。
 """
 
@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.video_session import VideoSession
@@ -119,7 +119,7 @@ class FakeProvider:
 
 
 def _fake_provider(provider_id: int) -> FakeProvider:
-    """``chat_query_log.provider_id`` 是 ``llm_provider`` 外键，id 必须指向真实行。"""
+    """``chat_query.provider_id`` 是 ``llm_provider`` 外键，id 必须指向真实行。"""
     provider = FakeProvider()
     provider.id = provider_id
     return provider
@@ -202,7 +202,7 @@ def test_agent_strategy_exposes_referenced_events_and_sessions(db_session: Sessi
     assert result.referenced_sessions[0].summary_text == "测试会话"
 
     # 问答审计日志记录真实引用 ID
-    log = db_session.query(ChatQueryLog).one()
+    log = db_session.query(ChatQuery).one()
     assert log.referenced_event_ids_json == [event_id]
     assert log.parsed_condition_json["mode"] == "agent"
     assert [call["tool"] for call in log.parsed_condition_json["tool_calls"]] == [
@@ -241,7 +241,7 @@ def test_agent_strategy_no_tool_calls_yields_empty_references(db_session: Sessio
     assert result.answer_text == "无工具回答"
     assert result.referenced_events == []
     assert result.referenced_sessions == []
-    log = db_session.query(ChatQueryLog).one()
+    log = db_session.query(ChatQuery).one()
     assert log.referenced_event_ids_json == []
 
 

@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.event_record import EventRecord
 from src.models.video_session import VideoSession
 from src.orchestration.qa.agent import QAAgent
@@ -142,7 +142,7 @@ class AgentQAStrategy:
         tool_calls_log: list[dict[str, Any]],
         referenced_event_ids: list[int],
     ) -> None:
-        log = ChatQueryLog(
+        log = ChatQuery(
             user_question=question,
             parsed_condition_json={"mode": "agent", "tool_calls": tool_calls_log},
             answer_text=answer_text,

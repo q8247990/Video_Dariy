@@ -16,7 +16,7 @@ import src.api.deps as api_deps
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import chat
 from src.core.provider_key_crypto import encrypt_provider_api_key
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
 from tests.fakes.bootstrap_fakes import FakeLLMGateway, FakeLLMGatewayFactory
 
@@ -122,7 +122,7 @@ def test_ask_happy_path_returns_answer(pg_db: Session, make_http_client) -> None
     # The scripted gateway was actually driven through the container dep.
     assert factory.gateways, "QA pipeline should have built a gateway via the container"
 
-    log = pg_db.query(ChatQueryLog).one()
+    log = pg_db.query(ChatQuery).one()
     assert log.user_question == "昨天发生了什么？"
     assert log.answer_text == "家里一切正常。"
 
@@ -165,7 +165,7 @@ def test_chat_history_returns_paginated_log_shape(pg_db: Session, make_http_clie
     provider = _seed_qa_provider(pg_db)
     pg_db.add_all(
         [
-            ChatQueryLog(
+            ChatQuery(
                 user_question="早上有人来吗？",
                 parsed_condition_json={"scene": "qa"},
                 answer_text="没有访客。",
@@ -174,7 +174,7 @@ def test_chat_history_returns_paginated_log_shape(pg_db: Session, make_http_clie
                 provider_name_snapshot=provider.provider_name,
                 created_at=datetime(2026, 3, 24, 8, 0, 0, tzinfo=timezone.utc),
             ),
-            ChatQueryLog(
+            ChatQuery(
                 user_question="晚上发生了什么？",
                 parsed_condition_json={"scene": "qa"},
                 answer_text="一切平稳。",

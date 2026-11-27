@@ -12,7 +12,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from src.api.mcp.auth import log_mcp_call
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
 from src.models.mcp_call_log import McpCallLog
@@ -144,21 +144,21 @@ def test_task_run_pending_writer_insert_columns_and_full_business_snapshot(
     }
 
 
-def test_chat_query_log_writer_insert_columns_and_full_business_snapshot(
+def test_chat_query_writer_insert_columns_and_full_business_snapshot(
     pg_db: Session,
 ) -> None:
     provider = _seed_provider(pg_db, "chat-writer-provider")
     strategy = AgentQAStrategy(pg_db, gateway=object(), provider=provider)
     tool_calls = [{"round": 0, "tool": "search_events", "arguments": {"limit": 1}}]
 
-    with _capture_insert_columns(pg_db, "chat_query_log") as inserts:
+    with _capture_insert_columns(pg_db, "chat_query") as inserts:
         strategy._write_agent_log(
             "昨天发生了什么？",
             "昨天豆豆在客厅活动。",
             tool_calls,
             [11, 12],
         )
-    row = pg_db.query(ChatQueryLog).one()
+    row = pg_db.query(ChatQuery).one()
 
     assert inserts == [
         COMMON_DEFAULT_COLUMNS

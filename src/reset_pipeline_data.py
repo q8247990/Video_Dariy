@@ -8,7 +8,7 @@ from src.core.celery_app import celery_app
 from src.core.config import settings
 from src.db.session import SessionLocal
 from src.models.app_runtime_state import AppRuntimeState
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
@@ -110,7 +110,7 @@ def main() -> None:
             "event_record": db.query(EventRecord).count(),
             "event_tag_rel": db.query(EventTagRel).count(),
             "daily_summary": db.query(DailySummary).count(),
-            "chat_query_log": db.query(ChatQueryLog).count(),
+            "chat_query": db.query(ChatQuery).count(),
             "mcp_call_log": db.query(McpCallLog).count(),
             "app_runtime_state": db.query(AppRuntimeState).count(),
         }
@@ -121,7 +121,7 @@ def main() -> None:
             text(
                 "TRUNCATE TABLE "
                 "outbox_event, event_tag_rel, event_record, daily_summary, "
-                "daily_summary_generation_attempt, chat_query_log, mcp_call_log, "
+                "daily_summary_generation_attempt, chat_query, mcp_call_log, "
                 "llm_usage_log, video_session_file_rel, video_session, "
                 "video_file, task_run, "
                 "pipeline_transition_log, session_analysis_checkpoint CASCADE"
@@ -151,7 +151,7 @@ def main() -> None:
             "event_record": db.query(EventRecord).count(),
             "event_tag_rel": db.query(EventTagRel).count(),
             "daily_summary": db.query(DailySummary).count(),
-            "chat_query_log": db.query(ChatQueryLog).count(),
+            "chat_query": db.query(ChatQuery).count(),
             "mcp_call_log": db.query(McpCallLog).count(),
             "app_runtime_state": db.query(AppRuntimeState).count(),
         }

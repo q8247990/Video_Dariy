@@ -4,7 +4,7 @@ from src.models.base import Base
 
 from src.models.admin_user import AdminUser
 from src.models.app_runtime_state import AppRuntimeState
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord
@@ -30,7 +30,7 @@ __all__ = [
     "Base",
     "AdminUser",
     "AppRuntimeState",
-    "ChatQueryLog",
+    "ChatQuery",
     "DailySummary",
     "DailySummaryGenerationAttempt",
     "EventRecord",

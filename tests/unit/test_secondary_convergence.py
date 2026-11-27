@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.api.error_status import BusinessCode, status_for_response_code
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.qa.service import QAService
@@ -307,7 +307,7 @@ def test_qa_service_routes_to_agent_strategy_when_tool_calling(
     pg_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``QAService.answer`` routes to the agent strategy when ``supports_tool_calling=True``,
-    persists ``ChatQueryLog`` with ``parsed_condition_json["mode"] == "agent"``.
+    persists ``ChatQuery`` with ``parsed_condition_json["mode"] == "agent"``.
     """
     pg_db.add(_build_provider(name="qa", supports_qa=True, is_default_qa=True))
     pg_db.commit()
@@ -330,7 +330,7 @@ def test_qa_service_routes_to_agent_strategy_when_tool_calling(
     )
     assert result.answer_text == "agent"
 
-    log = pg_db.query(ChatQueryLog).filter(ChatQueryLog.user_question == "昨天发生了什么？").one()
+    log = pg_db.query(ChatQuery).filter(ChatQuery.user_question == "昨天发生了什么？").one()
     assert log.parsed_condition_json["mode"] == "agent"
 
 

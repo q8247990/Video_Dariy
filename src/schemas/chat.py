@@ -15,7 +15,7 @@ class ChatAskResponse(BaseModel):
     referenced_sessions: list[dict] | None = None
 
 
-class ChatQueryLogResponse(BaseModel):
+class ChatQueryResponse(BaseModel):
     id: int
     user_question: str
     parsed_condition_json: Any | None = None

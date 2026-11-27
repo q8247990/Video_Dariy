@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from src.api.v1.endpoints import llm_providers
-from src.models.chat_query_log import ChatQueryLog
+from src.models.chat_query import ChatQuery
 from src.models.daily_summary import DailySummary
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage_log import LLMUsageLog
@@ -82,7 +82,7 @@ def test_delete_provider_clears_historical_references_for_non_current_provider(
         )
     )
     pg_db.add(
-        ChatQueryLog(
+        ChatQuery(
             user_question="发生了什么？",
             parsed_condition_json={"scene": "qa"},
             answer_text="一切正常",
@@ -116,7 +116,7 @@ def test_delete_provider_clears_historical_references_for_non_current_provider(
     assert usage_log.provider_id is None
     assert usage_log.provider_name_snapshot == "old-provider"
 
-    query_log = pg_db.query(ChatQueryLog).one()
+    query_log = pg_db.query(ChatQuery).one()
     assert query_log.provider_id is None
     assert query_log.provider_name_snapshot == "old-provider"
 

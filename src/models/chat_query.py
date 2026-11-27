@@ -6,8 +6,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.models.base import Base
 
 
-class ChatQueryLog(Base):
-    __tablename__ = "chat_query_log"
+class ChatQuery(Base):
+    __tablename__ = "chat_query"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_question: Mapped[str] = mapped_column(Text, nullable=False)
@@ -19,4 +19,4 @@ class ChatQueryLog(Base):
     )
     provider_name_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    __table_args__ = (Index("idx_chat_query_log_created_at", "created_at"),)
+    __table_args__ = (Index("idx_chat_query_created_at", "created_at"),)
