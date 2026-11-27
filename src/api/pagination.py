@@ -1,38 +1,15 @@
-"""Shared API helpers.
-
-Provides the pagination helper used by every GET list endpoint so the
-count/offset/limit pattern is not reimplemented per route.
-"""
+"""Shared pagination helper for GET list endpoints."""
 
 from typing import Any, Callable, TypeVar
 
 from pydantic import BaseModel
 
-from src.models.event_record import EventRecord
-from src.models.video_session import VideoSession
+from src.domain.limits import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from src.schemas.response import PaginatedData, PaginatedResponse, PaginationDetails
 
 T = TypeVar("T", bound=BaseModel)
 
-DEFAULT_PAGE_SIZE: int = 20
-
-#: Upper bound for a client-supplied ``page_size`` (guards against oversized pages).
-MAX_PAGE_SIZE: int = 100
-
-
-def event_with_session_payload(
-    event: EventRecord,
-    session: VideoSession,
-    **extra: Any,
-) -> dict[str, Any]:
-    """事件行 + session 投影的单一序列化实现（events 详情 / session 子事件共用）。"""
-    return {
-        **event.__dict__,
-        "session_start_time": session.session_start_time,
-        "session_total_duration_seconds": session.total_duration_seconds,
-        "session_analysis_status": session.analysis_status,
-        **extra,
-    }
+__all__ = ["DEFAULT_PAGE_SIZE", "MAX_PAGE_SIZE", "paginate"]
 
 
 def paginate(

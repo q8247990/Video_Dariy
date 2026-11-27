@@ -29,6 +29,7 @@ from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import record_token_usage
 from src.services.pipeline_state import finalize_task_run_cas
 from src.services.provider_generation_limits import (
+    SCENE_OUTPUT_TOKENS_ANALYSIS,
     resolve_image_output_tokens,
     resolve_max_output_tokens,
     resolve_num_frames,
@@ -303,7 +304,9 @@ def execute_sub_chunk(
     if has_frames:
         max_output_tokens = resolve_image_output_tokens(provider)
     else:
-        max_output_tokens = resolve_max_output_tokens(provider, scene_default=8192)
+        max_output_tokens = resolve_max_output_tokens(
+            provider, scene_default=SCENE_OUTPUT_TOKENS_ANALYSIS
+        )
     if video_data_url is None and not has_frames:
         # Only the raw_mp4 path builds the video data URL. Image mode
         # must never read / base64 the whole video — the frames are the

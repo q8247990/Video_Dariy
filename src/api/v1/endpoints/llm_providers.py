@@ -2,9 +2,9 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
-from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
 from src.api.error_status import BusinessCode
+from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.models.llm_provider import LLMProvider
 from src.orchestration.llm_providers import (
     create_provider_use_case,

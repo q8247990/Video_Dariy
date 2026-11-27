@@ -24,6 +24,11 @@ KEY_NUM_FRAMES = "num_frames"
 NUM_FRAMES_MIN = 1
 NUM_FRAMES_MAX = 600
 
+SCENE_OUTPUT_TOKENS_ANALYSIS = 8192
+SCENE_OUTPUT_TOKENS_SUMMARY = 8192
+SCENE_OUTPUT_TOKENS_ENTITY_APPEARANCE = 300
+SCENE_OUTPUT_TOKENS_IMAGE = 4096
+
 
 @dataclass(frozen=True)
 class GenerationLimits:
@@ -92,7 +97,9 @@ def resolve_max_output_tokens(provider: Any, *, scene_default: int | None) -> in
     return get_generation_limits(provider).output_tokens(scene_default=scene_default)
 
 
-def resolve_image_output_tokens(provider: Any, *, scene_default: int = 4096) -> int:
+def resolve_image_output_tokens(
+    provider: Any, *, scene_default: int = SCENE_OUTPUT_TOKENS_IMAGE
+) -> int:
     """The output cap for the image frame-sampling plan (single source of truth).
 
     Reads ``frame_sampling.max_output_tokens`` first, then the top-level
@@ -136,6 +143,10 @@ __all__ = [
     "KEY_NUM_FRAMES",
     "NUM_FRAMES_MAX",
     "NUM_FRAMES_MIN",
+    "SCENE_OUTPUT_TOKENS_ANALYSIS",
+    "SCENE_OUTPUT_TOKENS_ENTITY_APPEARANCE",
+    "SCENE_OUTPUT_TOKENS_IMAGE",
+    "SCENE_OUTPUT_TOKENS_SUMMARY",
     "get_generation_limits",
     "resolve_image_output_tokens",
     "resolve_max_output_tokens",

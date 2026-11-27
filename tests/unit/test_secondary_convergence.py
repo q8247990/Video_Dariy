@@ -3,7 +3,7 @@
 Covers the Wave-6 splits that keep each concern independently testable:
 
 * error enum -> HTTP mapping (``src.api.error_status``);
-* the shared pagination helper (``src.api.common.paginate``);
+* the shared pagination helper (``src.api.pagination.paginate``);
 * the provider mutation use cases (``src.orchestration.llm_providers``);
 * the dashboard query / presenter split (``src.services.dashboard``);
 * the QA agent strategy (``src.orchestration.qa``).
@@ -77,7 +77,7 @@ def test_error_enum_keeps_http_unchanged_for_unmapped_codes() -> None:
 
 
 def test_paginate_returns_typed_paginated_response(pg_db: Session) -> None:
-    from src.api.common import paginate
+    from src.api.pagination import paginate
     from src.schemas.llm_provider import LLMProviderResponse
 
     pg_db.add_all([_build_provider(name=f"p{i}") for i in range(3)])
@@ -98,7 +98,7 @@ def test_paginate_returns_typed_paginated_response(pg_db: Session) -> None:
 
 
 def test_paginate_supports_transform(pg_db: Session) -> None:
-    from src.api.common import paginate
+    from src.api.pagination import paginate
     from src.schemas.llm_provider import LLMProviderResponse
 
     pg_db.add(_build_provider(name="transformable"))

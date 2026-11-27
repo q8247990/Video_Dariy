@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
+from src.domain.limits import DEFAULT_TOOL_LIMIT
 from src.orchestration.query.schemas import (
     DateRange,
     EventFilters,
@@ -101,7 +102,7 @@ class ToolQueryService:
         keywords: list[str] | None = None,
         event_types: list[str] | None = None,
         attention: bool | None = None,
-        limit: int = 20,
+        limit: int = DEFAULT_TOOL_LIMIT,
     ) -> dict:
         time_range = self._parse_time_range(start_time, end_time)
 
@@ -135,7 +136,7 @@ class ToolQueryService:
         start_time: str | None,
         end_time: str | None,
         subjects: list[str] | None = None,
-        limit: int = 20,
+        limit: int = DEFAULT_TOOL_LIMIT,
     ) -> dict:
         time_range = self._parse_time_range(start_time, end_time)
 
@@ -276,14 +277,14 @@ def dispatch_tool(
             keywords=arguments.get("keywords"),
             event_types=arguments.get("event_types"),
             attention=arguments.get("attention"),
-            limit=arguments.get("limit", 20),
+            limit=arguments.get("limit", DEFAULT_TOOL_LIMIT),
         )
     if tool_name == "get_sessions":
         return service.get_sessions(
             start_time=arguments.get("start_time"),
             end_time=arguments.get("end_time"),
             subjects=arguments.get("subjects"),
-            limit=arguments.get("limit", 20),
+            limit=arguments.get("limit", DEFAULT_TOOL_LIMIT),
         )
     if tool_name == "get_daily_summary":
         return service.get_daily_summary(

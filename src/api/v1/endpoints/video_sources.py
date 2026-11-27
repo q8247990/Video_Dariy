@@ -4,9 +4,9 @@ from typing import Any
 from fastapi import APIRouter, Query
 from sqlalchemy import or_
 
-from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, CurrentUser, Locale
 from src.api.error_status import BusinessCode
+from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.core.i18n import t
 from src.domain.enums import ValidationStatus
 from src.models.event_record import EventRecord

@@ -10,6 +10,7 @@ from typing import Any, cast
 from sqlalchemy import ColumnElement, func, or_, text
 from sqlalchemy.orm import Query, Session
 
+from src.domain.limits import DEFAULT_TOOL_LIMIT, clamp_limit
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.home_profile import HomeProfile
@@ -30,14 +31,6 @@ from src.services.attention import attention_focus_keys, is_attention_event
 from src.services.measures.queries import attention_condition
 
 logger = logging.getLogger(__name__)
-
-#: 上限与 HTTP 分页的 ``MAX_PAGE_SIZE`` 对齐，防止工具参数拉走整表。
-_LIMIT_MAX = 100
-
-
-def _clamp_limit(value: int) -> int:
-    """将调用方传入的行数上限夹紧到 1..100。"""
-    return max(1, min(int(value), _LIMIT_MAX))
 
 
 class HomeQueryService:
@@ -134,7 +127,7 @@ class HomeQueryService:
                 query = query.filter(or_(*keyword_conditions))
 
         query = query.order_by(EventRecord.event_start_time.desc())
-        rows = query.limit(_clamp_limit(filters.limit)).all()
+        rows = query.limit(clamp_limit(filters.limit)).all()
 
         return [self._event_to_result(row) for row in rows]
 
@@ -146,7 +139,7 @@ class HomeQueryService:
         self,
         time_range: TimeRange,
         subjects: list[str] | None = None,
-        limit: int = 20,
+        limit: int = DEFAULT_TOOL_LIMIT,
     ) -> list[SessionResult]:
         """按时间和主体查询 session 摘要列表。"""
         query = self.db.query(VideoSession).filter(
@@ -172,7 +165,7 @@ class HomeQueryService:
                 query = query.filter(or_(*subject_conditions))
 
         query = query.order_by(VideoSession.session_start_time.desc())
-        rows = query.limit(_clamp_limit(limit)).all()
+        rows = query.limit(clamp_limit(limit)).all()
 
         return [
             SessionResult(
@@ -192,7 +185,7 @@ class HomeQueryService:
     # ------------------------------------------------------------------
 
     def session_list_query(self, filters: SessionListFilters | None = None) -> Query:
-        """Session 列表查询（过滤 + 排序）；分页交给 ``api.common.paginate``。"""
+        """Session 列表查询（过滤 + 排序）；分页交给 ``api.pagination.paginate``。"""
         effective = filters or SessionListFilters()
         query = self.db.query(VideoSession)
         if effective.source_id:

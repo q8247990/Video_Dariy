@@ -4,9 +4,9 @@ from typing import Any
 from fastapi import APIRouter, Query
 from kombu.exceptions import OperationalError
 
-from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale, Orchestrator
 from src.api.error_status import BusinessCode
+from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.contracts.commands import (
     AnalyzeSessionCommand,
     GenerateDailySummaryCommand,

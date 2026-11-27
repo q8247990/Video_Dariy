@@ -2,9 +2,9 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from src.api.common import event_with_session_payload
 from src.api.deps import DB, CurrentUser, Locale
 from src.api.error_status import BusinessCode
+from src.api.presenters.event import event_with_session_payload
 from src.core.i18n import t
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel

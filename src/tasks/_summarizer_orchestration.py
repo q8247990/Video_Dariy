@@ -45,7 +45,10 @@ from src.services.pipeline_state import finalize_task_run_cas
 from src.services.prompt_builder.compiler import compile_daily_summary_prompt
 from src.services.prompt_builder.contracts import DailySummaryPromptInput
 from src.services.prompt_builder.locale_directive import get_summary_title
-from src.services.provider_generation_limits import resolve_max_output_tokens
+from src.services.provider_generation_limits import (
+    SCENE_OUTPUT_TOKENS_SUMMARY,
+    resolve_max_output_tokens,
+)
 from src.services.provider_request_flags import resolve_one_shot_request_extras
 from src.services.provider_selector import (
     PROVIDER_TYPE_QA,
@@ -355,7 +358,10 @@ def _run_llm_phase(
             client=client,
             provider_id=provider.id,
             provider_name_snapshot=provider.provider_name,
-            max_tokens=resolve_max_output_tokens(provider, scene_default=8192) or 8192,
+            max_tokens=(
+                resolve_max_output_tokens(provider, scene_default=SCENE_OUTPUT_TOKENS_SUMMARY)
+                or SCENE_OUTPUT_TOKENS_SUMMARY
+            ),
             request_extra_body=request_extra_body,
             target_date=target_date,
             time_range_start=evidence.time_range_start,
@@ -375,7 +381,10 @@ def _run_llm_phase(
             client=client,
             provider_id=provider.id,
             provider_name_snapshot=provider.provider_name,
-            max_tokens=resolve_max_output_tokens(provider, scene_default=8192) or 8192,
+            max_tokens=(
+                resolve_max_output_tokens(provider, scene_default=SCENE_OUTPUT_TOKENS_SUMMARY)
+                or SCENE_OUTPUT_TOKENS_SUMMARY
+            ),
             request_extra_body=request_extra_body,
             events=evidence.events,
             prompt=evidence.prompt,

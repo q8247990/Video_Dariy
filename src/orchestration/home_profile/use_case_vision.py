@@ -30,7 +30,10 @@ from src.orchestration.bootstrap import Container
 from src.schemas.home_profile import HomeEntityResponse
 from src.services.home_profile import get_entity_by_id
 from src.services.prompt_builder.v2.entity_appearance import build_entity_appearance_prompt
-from src.services.provider_generation_limits import resolve_max_output_tokens
+from src.services.provider_generation_limits import (
+    SCENE_OUTPUT_TOKENS_ENTITY_APPEARANCE,
+    resolve_max_output_tokens,
+)
 from src.services.provider_selector import PROVIDER_TYPE_VISION, find_enabled_provider
 
 logger = logging.getLogger(__name__)
@@ -130,7 +133,9 @@ def generate_entity_appearance_use_case(
         result = gateway.chat_completion(
             messages=messages,
             temperature=0.3,
-            max_tokens=resolve_max_output_tokens(provider, scene_default=300),
+            max_tokens=resolve_max_output_tokens(
+                provider, scene_default=SCENE_OUTPUT_TOKENS_ENTITY_APPEARANCE
+            ),
         )
     except Exception as exc:
         logger.error("Vision LLM call failed for entity %s: %s", entity_id, exc)

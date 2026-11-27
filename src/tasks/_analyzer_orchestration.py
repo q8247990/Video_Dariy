@@ -95,6 +95,7 @@ from src.services.prompt_builder.contracts import (
 )
 from src.services.prompt_builder.v2.video_recognition import build_strategy_note
 from src.services.provider_generation_limits import (
+    SCENE_OUTPUT_TOKENS_ANALYSIS,
     get_generation_limits,
     resolve_image_output_tokens,
     resolve_num_frames,
@@ -489,7 +490,9 @@ def run_session_analysis(
                     raw_mp4_num_frames=resolve_num_frames(
                         provider, scene_default=RAW_MP4_NUM_FRAMES
                     ),
-                    media_input_budget=generation_limits.input_tokens(scene_default=8192),
+                    media_input_budget=generation_limits.input_tokens(
+                        scene_default=SCENE_OUTPUT_TOKENS_ANALYSIS
+                    ),
                     parse_modes=parse_modes,
                     replace_session_events_fn=ports.replace_session_events,
                 )

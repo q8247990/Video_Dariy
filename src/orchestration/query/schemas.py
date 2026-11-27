@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from src.domain.limits import DEFAULT_TOOL_LIMIT, MAX_TOOL_RESULT_LIMIT
+
 # ---------------------------------------------------------------------------
 # 查询参数
 # ---------------------------------------------------------------------------
@@ -24,23 +26,17 @@ class DateRange:
     end_date: date
 
 
-#: Hard upper bound for :attr:`EventFilters.limit`. The QA/MCP tool schemas
-#: expose ``limit`` as a free integer, so the service layer must not trust a
-#: caller asking for an unbounded payload.
-MAX_EVENT_FILTER_LIMIT = 200
-
-
 @dataclass
 class EventFilters:
     subjects: list[str] = field(default_factory=list)
     keywords: list[str] = field(default_factory=list)
     event_types: list[str] = field(default_factory=list)
     attention: bool | None = None
-    limit: int = 20
+    limit: int = DEFAULT_TOOL_LIMIT
 
     def __post_init__(self) -> None:
-        if self.limit > MAX_EVENT_FILTER_LIMIT:
-            self.limit = MAX_EVENT_FILTER_LIMIT
+        if self.limit > MAX_TOOL_RESULT_LIMIT:
+            self.limit = MAX_TOOL_RESULT_LIMIT
 
 
 @dataclass
