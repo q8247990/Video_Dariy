@@ -45,10 +45,12 @@ class _RecordingGateway:
     def close(self) -> None:
         return None
 
-    def probe_vision(self) -> bool:
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return True
 
-    def probe_tool_calling(self) -> bool:
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return False
 
 

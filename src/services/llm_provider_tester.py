@@ -38,6 +38,11 @@ from src.services.frame_sampling.budget import (
 )
 from src.services.frame_sampling.mode import INPUT_MODE_IMAGE, resolve_input_mode
 from src.services.frame_sampling.policy import parse_frame_policy
+from src.services.prompt_builder.v2.provider_probe import (
+    build_connectivity_probe_messages,
+    build_tool_calling_probe_messages,
+    build_vision_probe_messages,
+)
 from src.services.provider_generation_limits import (
     get_generation_limits,
     resolve_image_output_tokens,
@@ -244,10 +249,7 @@ def check_provider_connectivity(
     )
     try:
         _ = gateway.chat_completion(
-            messages=[
-                {"role": "system", "content": "You are a connectivity test assistant."},
-                {"role": "user", "content": "Reply with 'pong'."},
-            ],
+            messages=build_connectivity_probe_messages(),
             temperature=0,
         )
         test_status = "success"
@@ -255,8 +257,10 @@ def check_provider_connectivity(
     except Exception as e:
         test_message = str(e)[:512]
     else:
-        vision_result = gateway.probe_vision()
-        tool_calling_result = gateway.probe_tool_calling()
+        vision_result = gateway.probe_vision(messages=build_vision_probe_messages())
+        tool_calling_result = gateway.probe_tool_calling(
+            messages=build_tool_calling_probe_messages()
+        )
 
         capabilities = []
         if vision_result:

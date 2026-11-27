@@ -48,11 +48,11 @@ class OpenAICompatGateway(LLMGatewayPort):
     def close(self) -> None:
         self.client.close()
 
-    def probe_vision(self) -> bool:
-        return self.client.probe_vision()
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        return self.client.probe_vision(messages=messages)
 
-    def probe_tool_calling(self) -> bool:
-        return self.client.probe_tool_calling()
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        return self.client.probe_tool_calling(messages=messages)
 
 
 class OpenAICompatGatewayFactory(LLMGatewayFactoryPort):

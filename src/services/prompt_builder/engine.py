@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader, Undefined
+from jinja2 import Environment, FileSystemLoader, StrictUndefined, Undefined
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
 
@@ -43,10 +43,10 @@ def _truncate_cjk(value: str, max_len: int) -> str:
     return f"{text[: max_len - 1]}…"
 
 
-def _build_environment() -> Environment:
+def _build_environment(*, strict: bool = False) -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(_TEMPLATE_DIR)),
-        undefined=Undefined,
+        undefined=StrictUndefined if strict else Undefined,
         trim_blocks=True,
         lstrip_blocks=True,
         keep_trailing_newline=False,
@@ -60,17 +60,22 @@ def _build_environment() -> Environment:
 
 
 _env: Environment | None = None
+_strict_env: Environment | None = None
 
 
-def _get_env() -> Environment:
-    global _env
+def _get_env(*, strict: bool = False) -> Environment:
+    global _env, _strict_env
+    if strict:
+        if _strict_env is None:
+            _strict_env = _build_environment(strict=True)
+        return _strict_env
     if _env is None:
         _env = _build_environment()
     return _env
 
 
-def render_template(template_name: str, **context: Any) -> str:
-    """渲染指定模板并返回字符串。"""
-    env = _get_env()
+def render_template(template_name: str, *, strict: bool = False, **context: Any) -> str:
+    """渲染指定模板；``strict=True`` 时缺变量直接抛出 ``UndefinedError``。"""
+    env = _get_env(strict=strict)
     template = env.get_template(template_name)
     return template.render(**context)

@@ -29,8 +29,6 @@ from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.domain.enums import TaskStatus
 from src.models.task_run import TaskRun
 from src.orchestration.container_holder import get_container
-from src.orchestration.prompt.compiler import compile_daily_summary_prompt
-from src.orchestration.prompt.contracts import DailySummaryPromptInput
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.orchestration.summary_publication import (
     AttemptNotInValidStateError,
@@ -44,6 +42,8 @@ from src.services.dispatch import (
 )
 from src.services.llm_qos import enforce_token_quota, record_token_usage
 from src.services.pipeline_state import finalize_task_run_cas
+from src.services.prompt_builder.compiler import compile_daily_summary_prompt
+from src.services.prompt_builder.contracts import DailySummaryPromptInput
 from src.services.prompt_builder.locale_directive import get_summary_title
 from src.services.provider_generation_limits import resolve_max_output_tokens
 from src.services.provider_request_flags import resolve_one_shot_request_extras

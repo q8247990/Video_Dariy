@@ -29,6 +29,7 @@ from src.models.home_entity_profile import HomeEntityProfile
 from src.orchestration.bootstrap import Container
 from src.schemas.home_profile import HomeEntityResponse
 from src.services.home_profile import get_entity_by_id
+from src.services.prompt_builder.v2.entity_appearance import build_entity_appearance_prompt
 from src.services.provider_generation_limits import resolve_max_output_tokens
 from src.services.provider_selector import PROVIDER_TYPE_VISION, find_enabled_provider
 
@@ -105,19 +106,13 @@ def generate_entity_appearance_use_case(
             error_message=t("entity.image_read_failed", locale),
         )
 
-    entity_label = "宠物" if entity.entity_type == "pet" else "家庭成员"
     messages = [
         {
             "role": "user",
             "content": [
                 {
                     "type": "text",
-                    "text": (
-                        f"请仔细观察图片中的{entity_label}，用中文描述其外观特征。"
-                        f"描述应包括：体型、毛发/发型发色、面部特征、常见穿着风格等可观察到的外观信息。"
-                        f"只描述外观，不要推测性格或行为。"
-                        f"描述控制在 150 字以内，语言简洁自然。"
-                    ),
+                    "text": build_entity_appearance_prompt(entity_type=entity.entity_type),
                 },
                 {"type": "image_url", "image_url": {"url": data_url}},
             ],

@@ -32,13 +32,6 @@ from src.domain.enums import SessionAnalysisStatus, SourceType, TaskStatus
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
-from src.orchestration.prompt.compiler import compile_video_recognition_prompt
-from src.orchestration.prompt.contracts import (
-    SessionPromptContext,
-    StrategyPromptContext,
-    VideoRecognitionPromptInput,
-    VideoSourcePromptContext,
-)
 from src.services.analysis import (
     RAW_MP4_NUM_FRAMES,
     ClaimGuards,
@@ -93,6 +86,13 @@ from src.services.home_profile import build_home_context
 from src.services.llm_output_utils import truncate_text
 from src.services.llm_qos import enforce_token_quota, record_token_usage
 from src.services.pipeline_state import finalize_task_run_cas, transition_session
+from src.services.prompt_builder.compiler import compile_video_recognition_prompt
+from src.services.prompt_builder.contracts import (
+    SessionPromptContext,
+    StrategyPromptContext,
+    VideoRecognitionPromptInput,
+    VideoSourcePromptContext,
+)
 from src.services.prompt_builder.v2.video_recognition import build_strategy_note
 from src.services.provider_generation_limits import (
     get_generation_limits,
@@ -130,11 +130,9 @@ def _build_prompts(
     the raw_mp4 path renders byte-identically; image mode passes ``"image"``
     plus the timestamps of the frames actually sent to the model.
 
-    Lives in the task layer (and not in ``src.services.analysis``)
-    because the assembly calls
-    ``src.orchestration.prompt.compiler.compile_video_recognition_prompt``
-    — a contract/compiler pair the service layer is not allowed to
-    reach. The Celery task layer has free application access.
+    The task entry point supplies the typed prompt input; the reusable
+    contract/compiler pair lives in ``src.services.prompt_builder`` so this
+    dependency follows the allowed task-to-services direction.
     """
     ingest_type = _resolve_ingest_type(source)
     strategy_note = build_strategy_note(ingest_type=ingest_type, source_type=source.source_type)

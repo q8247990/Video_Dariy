@@ -177,6 +177,7 @@ class FakeLLMGateway(LLMGatewayPort):
         self.replies: list[str] = []
         self.completion_calls: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
+        self.probe_calls: list[dict[str, Any]] = []
         self.last_usage: dict[str, int] | None = None
         self.last_raw_response_text: str | None = None
         self._closed = False
@@ -221,10 +222,12 @@ class FakeLLMGateway(LLMGatewayPort):
     def close(self) -> None:
         self._closed = True
 
-    def probe_vision(self) -> bool:
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        self.probe_calls.append({"capability": "vision", "messages": messages})
         return False
 
-    def probe_tool_calling(self) -> bool:
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        self.probe_calls.append({"capability": "tool_calling", "messages": messages})
         return self.supports_tool_calling
 
 
@@ -373,10 +376,12 @@ class ScriptedVisionGateway(LLMGatewayPort):
     def close(self) -> None:
         self._closed = True
 
-    def probe_vision(self) -> bool:
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return True
 
-    def probe_tool_calling(self) -> bool:
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return False
 
 

@@ -4,6 +4,11 @@ from typing import Any
 
 import httpx
 
+from src.services.prompt_builder.v2.provider_probe import (
+    build_tool_calling_probe_messages,
+    build_vision_probe_messages,
+)
+
 logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
@@ -183,11 +188,8 @@ class OpenAIClient:
             )
             raise
 
-    def probe_tool_calling(self) -> bool:
-        """探测模型是否支持 tool_calling。
-
-        发送一个带 dummy tool 的最小请求，检查响应中是否包含 tool_calls。
-        """
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        """探测模型是否支持 tool_calling；无参调用沿用既有探针消息。"""
         dummy_tools = [
             {
                 "type": "function",
@@ -202,13 +204,10 @@ class OpenAIClient:
                 },
             }
         ]
-        messages = [
-            {"role": "system", "content": "You are a helpful assistant. Use tools when needed."},
-            {"role": "user", "content": "What time is it now?"},
-        ]
+        probe_messages = messages if messages is not None else build_tool_calling_probe_messages()
         try:
             _, tool_calls = self.chat_completion_with_tools(
-                messages=messages,
+                messages=probe_messages,
                 tools=dummy_tools,
                 temperature=0,
                 max_tokens=64,
@@ -218,29 +217,12 @@ class OpenAIClient:
             logger.info("probe_tool_calling failed: %s", e)
             return False
 
-    def probe_vision(self) -> bool:
-        """探测模型是否支持视觉输入。
-
-        发送一个带 1x1 像素图片的最小请求，检查模型是否正常响应。
-        """
-        # 1x1 白色 PNG，base64 编码
-        tiny_image = (
-            "data:image/png;base64,"
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4"
-            "nGP4z8BQDwAEgAF/pooBPQAAAABJRU5ErkJggg=="
-        )
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "Describe this image in one word."},
-                    {"type": "image_url", "image_url": {"url": tiny_image}},
-                ],
-            },
-        ]
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        """探测模型是否支持视觉输入；无参调用沿用既有探针消息。"""
+        probe_messages = messages if messages is not None else build_vision_probe_messages()
         try:
             result = self.chat_completion(
-                messages=messages,
+                messages=probe_messages,
                 temperature=0,
                 max_tokens=16,
             )

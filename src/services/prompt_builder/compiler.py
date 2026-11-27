@@ -1,4 +1,4 @@
-from src.orchestration.prompt.contracts import (
+from src.services.prompt_builder.contracts import (
     DailySummaryPromptInput,
     VideoRecognitionPromptInput,
 )

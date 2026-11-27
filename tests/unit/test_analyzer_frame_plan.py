@@ -51,13 +51,6 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
-from src.orchestration.prompt.compiler import compile_video_recognition_prompt
-from src.orchestration.prompt.contracts import (
-    SessionPromptContext,
-    StrategyPromptContext,
-    VideoRecognitionPromptInput,
-    VideoSourcePromptContext,
-)
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.budget import (
     compute_frame_plan,
@@ -68,6 +61,13 @@ from src.services.frame_sampling.budget import (
 from src.services.frame_sampling.policy import parse_frame_policy
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.home_profile import build_home_context
+from src.services.prompt_builder.compiler import compile_video_recognition_prompt
+from src.services.prompt_builder.contracts import (
+    SessionPromptContext,
+    StrategyPromptContext,
+    VideoRecognitionPromptInput,
+    VideoSourcePromptContext,
+)
 from src.services.prompt_builder.v2.video_recognition import build_strategy_note
 from src.services.video_analysis.enums import VIDEO_EVENT_TYPES
 from src.services.video_analysis.schemas import (

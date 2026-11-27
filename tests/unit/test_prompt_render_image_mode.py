@@ -10,8 +10,8 @@ from datetime import datetime
 
 import pytest
 
-from src.orchestration.prompt.compiler import compile_video_recognition_prompt
-from src.orchestration.prompt.contracts import (
+from src.services.prompt_builder.compiler import compile_video_recognition_prompt
+from src.services.prompt_builder.contracts import (
     SessionPromptContext,
     StrategyPromptContext,
     VideoRecognitionPromptInput,

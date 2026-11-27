@@ -62,10 +62,12 @@ class _RecordingGateway:
     def get_last_raw_response_text(self) -> str | None:
         return None
 
-    def probe_vision(self) -> bool:
+    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return False
 
-    def probe_tool_calling(self) -> bool:
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
+        del messages
         return self.supports_tool_calling
 
     def close(self) -> None:
