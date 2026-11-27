@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from src.contracts.commands import SessionBuildCommand
-from src.core.pipeline_constants import ScanMode
+from src.domain.enums import ScanMode
 from src.models.video_source import VideoSource
 from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.system_config_registry import SCAN_INTERVAL_SECONDS, get_config

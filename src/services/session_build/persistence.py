@@ -47,7 +47,7 @@ from typing import Callable
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import SessionAnalysisStatus, TaskType
+from src.domain.enums import SessionAnalysisStatus, TaskType
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession

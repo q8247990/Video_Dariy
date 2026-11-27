@@ -1,3 +1,5 @@
+"""Domain enums and derived sets for video-pipeline state and source types."""
+
 from enum import Enum
 
 

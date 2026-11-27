@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,

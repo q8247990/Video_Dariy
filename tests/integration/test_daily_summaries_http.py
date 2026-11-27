@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import daily_summaries as daily_summaries_module
 from src.contracts.commands import GenerateDailySummaryCommand
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,

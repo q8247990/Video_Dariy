@@ -7,7 +7,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.contracts.commands import SessionBuildCommand
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile

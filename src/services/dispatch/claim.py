@@ -18,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.models.task_run import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskRun
 from src.services.dispatch.dedupe import (
     _ensure_dedupe_key,
@@ -42,7 +42,7 @@ def create_pending_task_run(
 
     Args:
         db: Caller-owned SQLAlchemy session.
-        task_type: :class:`src.core.pipeline_constants.TaskType`.
+        task_type: :class:`src.domain.enums.TaskType`.
         task_target_id: ``VideoSource.id`` / ``VideoSession.id`` /
             ``None`` for summary rows.
         detail_json: Per-call metadata (scan mode, priority,

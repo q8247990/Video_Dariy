@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from src.api.v1.endpoints import events as events_module
 from src.api.v1.endpoints import sessions as sessions_module
-from src.core.pipeline_constants import SessionAnalysisStatus
+from src.domain.enums import SessionAnalysisStatus
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
 from src.models.tag_definition import TagDefinition

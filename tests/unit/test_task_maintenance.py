@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import SessionAnalysisStatus, TaskStatus, TaskType
+from src.domain.enums import SessionAnalysisStatus, TaskStatus, TaskType
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile

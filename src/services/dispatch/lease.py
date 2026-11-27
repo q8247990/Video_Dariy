@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.models.task_run import TaskRun
 
 

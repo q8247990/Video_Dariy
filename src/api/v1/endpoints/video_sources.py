@@ -8,7 +8,7 @@ from src.api.common import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.deps import DB, CurrentUser, Locale
 from src.api.error_status import BusinessCode
 from src.core.i18n import t
-from src.core.pipeline_constants import ValidationStatus
+from src.domain.enums import ValidationStatus
 from src.models.event_record import EventRecord
 from src.models.video_source import VideoSource
 from src.schemas.response import BaseResponse, PaginatedResponse

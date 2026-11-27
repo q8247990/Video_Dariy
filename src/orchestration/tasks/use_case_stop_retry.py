@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from src.core.i18n import t
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.models.task_run import TaskRun
 from src.orchestration.bootstrap import Container
 from src.orchestration.tasks.use_case_retry import retry_task

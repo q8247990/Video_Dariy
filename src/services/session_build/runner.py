@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import AnalysisPriority, ScanMode, SessionAnalysisStatus
+from src.domain.enums import AnalysisPriority, ScanMode, SessionAnalysisStatus
 from src.models.video_session import VideoSession
 from src.services.pipeline_state import transition_session
 from src.services.session_build import discovery, persistence

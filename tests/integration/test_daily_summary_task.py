@@ -57,7 +57,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import src.db.session as db_session_module
-from src.core.pipeline_constants import TaskType
+from src.domain.enums import TaskType
 from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.event_record import EventRecord

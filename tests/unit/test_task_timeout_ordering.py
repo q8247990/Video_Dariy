@@ -19,7 +19,7 @@ import src.tasks.session_build
 import src.tasks.summarizer
 from src.core.celery_app import celery_app
 from src.core.config import settings
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
 from src.services.maintenance.constants import (

@@ -4,7 +4,7 @@ from typing import cast
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.daily_summary import DailySummary
 from src.models.home_profile import HomeProfile
 from src.models.task_run import TaskRun

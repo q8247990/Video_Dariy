@@ -26,7 +26,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import src.models  # noqa: F401 — registers every model on Base.metadata
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.task_delivery import TaskDelivery
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession

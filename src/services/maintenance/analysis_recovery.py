@@ -52,7 +52,7 @@ from sqlalchemy.orm import Session
 
 from src.contracts.commands import AnalyzeSessionCommand
 from src.core.config import settings
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,

@@ -33,7 +33,7 @@ from sqlalchemy import delete
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,

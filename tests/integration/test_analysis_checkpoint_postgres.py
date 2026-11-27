@@ -24,7 +24,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage

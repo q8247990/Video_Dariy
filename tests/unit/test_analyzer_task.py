@@ -35,8 +35,8 @@ import pytest
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import ProviderKeyDecryptionError
+from src.domain.enums import TaskStatus
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint

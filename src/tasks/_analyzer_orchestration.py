@@ -27,8 +27,8 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from src.core.pipeline_constants import SessionAnalysisStatus, SourceType, TaskStatus
 from src.db.session import task_db_session
+from src.domain.enums import SessionAnalysisStatus, SourceType, TaskStatus
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource

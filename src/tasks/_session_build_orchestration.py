@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from src.adapters.xiaomi_parser import XiaomiDirectoryParser
 from src.contracts.commands import AnalyzeSessionCommand
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     AnalysisPriority,
     ScanMode,
     SourceType,

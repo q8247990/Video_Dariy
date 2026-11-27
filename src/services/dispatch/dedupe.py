@@ -18,7 +18,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 
 

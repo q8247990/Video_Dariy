@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.models.task_run import ACTIVE_DEDUPE_INDEX_PREDICATE, TaskRun
 from src.services.dispatch.constants import TERMINAL_TASK_STATUSES
 from src.services.dispatch.dedupe import ensure_dict_detail

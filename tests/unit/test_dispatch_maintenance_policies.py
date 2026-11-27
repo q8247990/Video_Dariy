@@ -27,13 +27,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import (
+from src.core.time_utils import _as_utc
+from src.domain.enums import (
     ScanMode,
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,
 )
-from src.core.time_utils import _as_utc
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.outbox import OutboxEvent
 from src.models.task_run import TaskRun

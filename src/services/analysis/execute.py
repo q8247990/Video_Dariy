@@ -13,8 +13,8 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus
 from src.core.provider_key_crypto import decrypt_provider_api_key
+from src.domain.enums import TaskStatus
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.ports.llm_gateway import LLMGatewayFactoryPort, LLMGatewayPort

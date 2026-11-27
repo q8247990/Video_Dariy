@@ -28,7 +28,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
     TaskType,

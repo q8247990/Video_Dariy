@@ -39,8 +39,8 @@ from sqlalchemy import case, func, select
 from sqlalchemy.engine import Engine
 
 from src.core.config import settings
-from src.core.pipeline_constants import TaskStatus, TaskType
 from src.core.time_utils import _as_utc
+from src.domain.enums import TaskStatus, TaskType
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery

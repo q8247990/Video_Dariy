@@ -9,7 +9,7 @@ from src.api.deps import DB, CurrentUser, Locale, Orchestrator
 from src.api.error_status import BusinessCode
 from src.contracts.commands import GenerateDailySummaryCommand
 from src.core.i18n import t
-from src.core.pipeline_constants import SessionAnalysisStatus, TaskType
+from src.domain.enums import SessionAnalysisStatus, TaskType
 from src.models.daily_summary import DailySummary
 from src.models.video_session import VideoSession
 from src.orchestration.daily_summary import to_daily_summary_response

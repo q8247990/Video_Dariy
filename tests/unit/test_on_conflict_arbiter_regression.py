@@ -52,7 +52,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskType
+from src.domain.enums import TaskType
 from src.models.task_delivery import TaskDelivery
 from src.services.dispatch.claim import create_pending_task_run
 from src.services.dispatch.outbox import new_task_id, record_delivery

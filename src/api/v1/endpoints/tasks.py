@@ -13,7 +13,7 @@ from src.contracts.commands import (
     SessionBuildCommand,
 )
 from src.core.i18n import t
-from src.core.pipeline_constants import (
+from src.domain.enums import (
     ScanMode,
     SessionAnalysisStatus,
     TaskStatus,

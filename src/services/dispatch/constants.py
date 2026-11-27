@@ -9,7 +9,7 @@ This module owns the constants that several policies share so each
 policy module stays free of duplicated enum literals and the
 :data:`TERMINAL_TASK_STATUSES` tuple is computed once.
 
-The terminal status set mirrors :class:`src.core.pipeline_constants.TaskStatus`
+The terminal status set mirrors :class:`src.domain.enums.TaskStatus`
 and is the canonical "no further transitions allowed" set used by
 both the lease verification helpers and the worker-bind stale-message
 short-circuit. It must stay in lock-step with
@@ -19,7 +19,7 @@ every status the state-machine refuses to leave is terminal.
 
 from __future__ import annotations
 
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 
 TERMINAL_TASK_STATUSES: tuple[str, ...] = (
     TaskStatus.SUCCESS,

@@ -1,4 +1,4 @@
-from src.core.pipeline_constants import SUPPORTED_SCAN_SOURCE_TYPES, ValidationStatus
+from src.domain.enums import SUPPORTED_SCAN_SOURCE_TYPES, ValidationStatus
 from src.models.video_source import VideoSource
 
 

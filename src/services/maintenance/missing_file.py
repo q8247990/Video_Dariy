@@ -23,7 +23,7 @@ import logging
 
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import SourceType
+from src.domain.enums import SourceType
 from src.models.video_source import VideoSource
 from src.services.session_video import mark_missing_source_video_files
 

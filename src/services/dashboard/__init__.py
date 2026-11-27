@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 
 from src.core.i18n import DEFAULT_LOCALE, t
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.schemas.dashboard import (
     DashboardAction,
     DashboardAlert,

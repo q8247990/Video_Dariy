@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import ScanMode, SessionAnalysisStatus
+from src.domain.enums import ScanMode, SessionAnalysisStatus
 from src.models.video_file import VideoFile, build_file_path_hash
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource

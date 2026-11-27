@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from src.api.error_status import ResponseStatusMiddleware
 from src.api.v1.endpoints import video_sources
 from src.core.config import settings
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.event_record import EventRecord
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession

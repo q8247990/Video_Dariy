@@ -39,7 +39,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.core.pipeline_constants import TaskStatus
+from src.domain.enums import TaskStatus
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider

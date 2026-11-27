@@ -7,7 +7,7 @@ from src.contracts.commands import (
     GenerateDailySummaryCommand,
     SessionBuildCommand,
 )
-from src.core.pipeline_constants import ScanMode, TaskType
+from src.domain.enums import ScanMode, TaskType
 from src.models.task_run import TaskRun
 from src.ports.task_dispatcher import TaskDispatcherPort
 from src.services.dispatch import (

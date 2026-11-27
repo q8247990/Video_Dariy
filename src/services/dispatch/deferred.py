@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from src.core.pipeline_constants import TaskStatus, TaskType
+from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.services.dispatch.dedupe import build_dedupe_key, ensure_dict_detail
 from src.services.pipeline_state import finalize_task_run_cas
