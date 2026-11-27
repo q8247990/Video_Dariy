@@ -17,7 +17,6 @@ from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
 from src.models.llm_provider import LLMProvider
-from src.models.mcp_call_log import McpCallLog
 from src.models.tag_definition import TagDefinition
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
@@ -116,12 +115,6 @@ def test_call_tool_get_daily_summary_success_and_log(
     assert result["isError"] is False
     assert result["structuredContent"]["summaries"][0]["date"] == "2026-02-26"
     assert result["structuredContent"]["summaries"][0]["event_count"] == 1
-    rows = pg_db.query(McpCallLog).all()
-    assert len(rows) == 1
-    assert rows[0].tool_name == "get_daily_summary"
-    assert rows[0].request_json is not None
-    assert rows[0].request_json["_meta"]["session_id"] == "session-a"
-    assert rows[0].status == "success"
 
     file_logs = _mcp_file_logs(caplog)
     assert len(file_logs) == 1
@@ -140,11 +133,18 @@ def test_call_tool_get_daily_summary_success_and_log(
     assert file_log["source"] == "robot-a"
     assert file_log["session_id"] == "session-a"
     assert file_log["user_agent"] == "pytest"
-    assert json.loads(file_log["request"]) == rows[0].request_json
-    assert json.loads(file_log["response"]) == rows[0].response_json
+    assert json.loads(file_log["request"]) == {
+        "arguments": {"start_date": "2026-02-26"},
+        "_meta": {
+            "source": "robot-a",
+            "user_agent": "pytest",
+            "session_id": "session-a",
+        },
+    }
+    assert json.loads(file_log["response"]) == result
 
 
-def test_mcp_file_log_truncates_text_fields_but_preserves_db_payload(
+def test_mcp_file_log_truncates_text_fields_and_preserves_audit_metadata(
     pg_db: Session,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -166,10 +166,9 @@ def test_mcp_file_log_truncates_text_fields_but_preserves_db_payload(
         assert len(file_log[field]) == MCP_LOG_FIELD_MAX_CHARS
         assert file_log[field].endswith(MCP_LOG_TRUNCATION_MARKER)
     assert file_log["status"] == "error"
-    row = pg_db.query(McpCallLog).one()
-    assert row.request_json == request
-    assert row.response_json == response
-    assert row.status == "failed"
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["session_id"] == "session-truncate"
+    assert file_log["user_agent"] == "pytest"
 
 
 def test_mcp_file_log_never_emits_mcp_token_or_authorization(
@@ -358,4 +357,11 @@ def test_call_tool_invalid_argument_returns_tool_error(
     error_message = response_summary["structuredContent"]["error"]["message"]
     assert error_message
     assert response_summary == result
-    assert pg_db.query(McpCallLog).one().status == "failed"
+    assert json.loads(file_log["request"]) == {
+        "arguments": {"date": "bad-date"},
+        "_meta": {
+            "source": "unknown",
+            "user_agent": "unknown",
+            "session_id": "session-d",
+        },
+    }

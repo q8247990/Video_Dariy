@@ -14,7 +14,6 @@ from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
 from src.models.llm_provider import LLMProvider
-from src.models.mcp_call_log import McpCallLog
 from src.models.system_config import SystemConfig
 from src.models.tag_definition import TagDefinition
 from src.models.video_session import VideoSession
@@ -313,12 +312,6 @@ def test_mcp_errors_and_logs(
     assert no_session_response.status_code == 200
     assert len(no_session_response.json()["result"]["tools"]) == 5
 
-    row = pg_db.query(McpCallLog).filter(McpCallLog.tool_name == "get_daily_summary").one()
-    assert row.status == "failed"
-    assert row.request_json is not None
-    assert row.request_json["_meta"]["source"] == "log-checker"
-    assert row.request_json["_meta"]["user_agent"] == "pytest-agent"
-
     file_logs = _mcp_file_logs(caplog)
     assert len(file_logs) == 1
     file_log = file_logs[0]
@@ -327,6 +320,14 @@ def test_mcp_errors_and_logs(
     assert file_log["source"] == "log-checker"
     assert file_log["session_id"] == session_id
     assert file_log["user_agent"] == "pytest-agent"
+    assert json.loads(file_log["request"]) == {
+        "arguments": {"start_date": "bad-date"},
+        "_meta": {
+            "source": "log-checker",
+            "user_agent": "pytest-agent",
+            "session_id": session_id,
+        },
+    }
     response_summary = json.loads(file_log["response"])
     assert response_summary == invalid_response.json()["result"]
     assert response_summary["structuredContent"]["error"]["message"]

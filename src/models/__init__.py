@@ -13,7 +13,6 @@ from src.models.home_entity_profile import HomeEntityProfile
 from src.models.home_profile import HomeProfile
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
-from src.models.mcp_call_log import McpCallLog
 from src.models.outbox import OutboxEvent
 from src.models.pipeline_transition_log import PipelineTransitionLog
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
@@ -42,7 +41,6 @@ __all__ = [
     "OutboxEvent",
     "PipelineTransitionLog",
     "SessionAnalysisCheckpoint",
-    "McpCallLog",
     "SystemConfig",
     "TagDefinition",
     "TaskDelivery",

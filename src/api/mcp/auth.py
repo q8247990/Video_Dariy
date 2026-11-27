@@ -3,11 +3,9 @@ import json
 import logging
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.core.logging_config import redact
-from src.models.mcp_call_log import McpCallLog
 from src.services.system_config_registry import MCP_ENABLED, get_config, get_mcp_token
 
 logger = logging.getLogger(__name__)
@@ -78,30 +76,5 @@ def log_mcp_call(
     response_json: dict[str, Any],
     status: str,
 ) -> None:
-    """Emit a bounded file audit record and persist the legacy database row.
-
-    The file record is emitted first so it survives a database logging failure.
-    The audit row uses its own short transaction so a failed log write can
-    never roll back the tool's business changes. ``SQLAlchemyError`` is the
-    only expected failure mode (constraint/connectivity); programming errors
-    still propagate.
-    """
+    """Emit a bounded file audit record; MCP audit persistence is file-only."""
     _emit_mcp_file_log(tool_name, request_json, response_json, status)
-    try:
-        db.add(
-            McpCallLog(
-                tool_name=tool_name,
-                request_json=request_json,
-                response_json=response_json,
-                status=status,
-            )
-        )
-        db.commit()
-    except SQLAlchemyError:
-        db.rollback()
-        logger.warning(
-            "Failed to persist MCP audit log (tool=%s, status=%s)",
-            tool_name,
-            status,
-            exc_info=True,
-        )

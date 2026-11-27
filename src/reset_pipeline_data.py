@@ -12,7 +12,6 @@ from src.models.chat_query import ChatQuery
 from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
-from src.models.mcp_call_log import McpCallLog
 from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
@@ -111,7 +110,6 @@ def main() -> None:
             "event_tag_rel": db.query(EventTagRel).count(),
             "daily_summary": db.query(DailySummary).count(),
             "chat_query": db.query(ChatQuery).count(),
-            "mcp_call_log": db.query(McpCallLog).count(),
             "app_runtime_state": db.query(AppRuntimeState).count(),
         }
 
@@ -121,7 +119,7 @@ def main() -> None:
             text(
                 "TRUNCATE TABLE "
                 "outbox_event, event_tag_rel, event_record, daily_summary, "
-                "daily_summary_generation_attempt, chat_query, mcp_call_log, "
+                "daily_summary_generation_attempt, chat_query, "
                 "llm_usage, video_session_file_rel, video_session, "
                 "video_file, task_run, "
                 "pipeline_transition_log, session_analysis_checkpoint CASCADE"
@@ -152,7 +150,6 @@ def main() -> None:
             "event_tag_rel": db.query(EventTagRel).count(),
             "daily_summary": db.query(DailySummary).count(),
             "chat_query": db.query(ChatQuery).count(),
-            "mcp_call_log": db.query(McpCallLog).count(),
             "app_runtime_state": db.query(AppRuntimeState).count(),
         }
 

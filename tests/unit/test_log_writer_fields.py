@@ -1,21 +1,24 @@
-"""Freeze real log-table INSERT column sets and persisted business fields."""
+"""Freeze real database writer fields and the MCP structured file audit snapshot."""
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Any
 
+import pytest
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from src.api.mcp.auth import log_mcp_call
+from src.core.logging_config import RedactingJsonFormatter
 from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
-from src.models.mcp_call_log import McpCallLog
 from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.services.dispatch.claim import create_pending_task_run
 from src.services.llm_qos import record_token_usage
@@ -40,7 +43,7 @@ def _insert_target(statement: str) -> tuple[str, frozenset[str]] | None:
 
 
 @contextmanager
-def _capture_insert_columns(db: Session, table_name: str) -> Iterator[list[frozenset[str]]]:
+def _capture_insert_columns(db: Session, table_name: str | None) -> Iterator[list[frozenset[str]]]:
     captured: list[frozenset[str]] = []
     bind = db.get_bind()
 
@@ -53,7 +56,7 @@ def _capture_insert_columns(db: Session, table_name: str) -> Iterator[list[froze
         _executemany: bool,
     ) -> None:
         target = _insert_target(statement)
-        if target is not None and target[0] == table_name:
+        if target is not None and (table_name is None or target[0] == table_name):
             captured.append(target[1])
 
     event.listen(bind, "before_cursor_execute", _before_cursor_execute)
@@ -229,26 +232,32 @@ def test_llm_usage_writer_insert_columns_and_full_business_snapshot(
     }
 
 
-def test_mcp_call_log_writer_insert_columns_and_full_business_snapshot(
+def test_mcp_file_log_writer_avoids_db_and_preserves_full_business_snapshot(
     pg_db: Session,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO, logger="src.api.mcp.auth")
     request = {
         "arguments": {"start_date": "2026-11-25"},
         "_meta": {"source": "robot", "user_agent": "pytest", "session_id": "mcp-7"},
     }
     response = {"content": [{"type": "text", "text": "ok"}], "isError": False}
 
-    with _capture_insert_columns(pg_db, "mcp_call_log") as inserts:
+    with _capture_insert_columns(pg_db, None) as inserts:
         log_mcp_call(pg_db, "get_daily_summary", request, response, "success")
-    row = pg_db.query(McpCallLog).one()
 
-    assert inserts == [
-        COMMON_DEFAULT_COLUMNS | {"tool_name", "request_json", "response_json", "status"}
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "src.api.mcp.auth" and record.getMessage() == "MCP tool call"
     ]
-    _assert_common_row_shape(row)
-    assert _business_snapshot(row) == {
-        "tool_name": "get_daily_summary",
-        "request_json": request,
-        "response_json": response,
-        "status": "success",
-    }
+    assert inserts == []
+    assert len(records) == 1
+    file_log = json.loads(RedactingJsonFormatter().format(records[0]))
+    assert file_log["tool_name"] == "get_daily_summary"
+    assert file_log["status"] == "ok"
+    assert file_log["source"] == "robot"
+    assert file_log["session_id"] == "mcp-7"
+    assert file_log["user_agent"] == "pytest"
+    assert json.loads(file_log["request"]) == request
+    assert json.loads(file_log["response"]) == response
