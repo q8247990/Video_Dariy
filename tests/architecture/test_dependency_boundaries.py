@@ -31,9 +31,9 @@ including lazy imports inside functions and conditional branches — so a
 cannot hide.
 
 The target-matrix rules for ``orchestration`` / ``ports`` / ``contracts`` /
-``domain`` are declared before those packages exist. A missing source root is
-skipped deliberately; creating the root in its documented wave activates the
-rule without a test-file change. The API ORM detector is likewise AST-only.
+``domain`` use the same AST scan as the earlier layer rules. A missing source
+root is skipped deliberately so future package declarations activate when the
+root appears. The API ORM detector is likewise AST-only.
 It guards changed files against new Session calls immediately, while the
 fail-closed whole-tree gate waits for the Wave 4 endpoint migration.
 """
@@ -41,6 +41,7 @@ fail-closed whole-tree gate waits for the Wave 4 endpoint migration.
 from __future__ import annotations
 
 import ast
+import importlib
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -110,7 +111,7 @@ RULES: tuple[BoundaryRule, ...] = (
         target_module_prefix="src.infrastructure",
         owner_todo="Todo 6",
         description=(
-            "API endpoints must route through application use cases; "
+            "API endpoints must route through orchestration use cases; "
             "binding Celery or LLM adapters directly from src/api is forbidden."
         ),
     ),
@@ -121,7 +122,7 @@ RULES: tuple[BoundaryRule, ...] = (
         target_module_prefix="src.infrastructure",
         owner_todo="Todo 6",
         description=(
-            "MCP server and tools must call application services; "
+            "MCP server and tools must call orchestration services; "
             "binding Celery or LLM adapters directly from src/api/mcp is forbidden."
         ),
     ),
@@ -138,50 +139,21 @@ RULES: tuple[BoundaryRule, ...] = (
         ),
     ),
     BoundaryRule(
-        name="services_no_application_import",
+        name="services_no_orchestration_import",
         source_root="src/services",
         source_module_prefix="src.services",
         target_module_prefix="src.orchestration",
-        # Port Protocols are shared types by design: every layer may
-        # import them. ``src.orchestration.transition_log`` is a
-        # write-only audit-row helper called from ``src.services.pipeline_state``
-        # so the append-only audit row sits in the same transaction as
-        # the state-machine CAS UPDATE — it is the same shape of
-        # shared helper as ``src.ports`` (by-design
-        # importable from every layer; not an orchestrator / use case /
-        # schema).
-        #
-        # ``src.contracts.commands`` carries the
-        # ``SessionBuildCommand`` / ``AnalyzeSessionCommand`` / etc.
-        # frozen DTOs the ``TaskDispatcherPort`` Protocol references
-        # by name; a service that drives a dispatch must be able to
-        # instantiate them. Pure dataclasses — no orchestrator / use
-        # case / schema logic — importable from every layer for the
-        # same reason ``ports`` are.
-        #
-        # ``src.contracts.commands`` / ``src.ports.*``
-        # are the write-only dispatch-command seam the lease-recovery
-        # policy uses to bind the ``OutboxEvent`` to the recovered
-        # ``task_log`` in the **same** transaction as the recovery's
-        # ``TIMEOUT`` CAS UPDATE — the same "audit-row helper that
-        # sits in the same transaction as the state-machine CAS"
-        # shape that justifies ``src.orchestration.transition_log``.
-        excluded_target_subprefixes=(
-            "src.ports",
-            "src.orchestration.transition_log",
-            "src.contracts.commands",
-            "src.contracts.commands",
-            "src.ports",
-        ),
+        # ``pipeline_state`` calls this write-only audit-row helper so the
+        # append-only row shares the state-machine CAS transaction. Keep the
+        # sole remaining orchestration carve-out until Todo 58. Ports and
+        # commands now live outside ``src.orchestration`` and need no exemption.
+        excluded_target_subprefixes=("src.orchestration.transition_log",),
         owner_todo="Todo 5",
         description=(
             "Services are pure business rules; they must not depend on "
-            "application-layer use cases / orchestrators / schemas. "
-            "``src.ports.*`` Protocol definitions, "
-            "``src.orchestration.transition_log.*`` audit-row writers, "
-            "``src.contracts.commands.*`` command DTOs, and "
-            "``src.orchestration.outbox.{contracts,enqueue}.*`` outbox-row "
-            "writers are intentionally importable from every layer."
+            "orchestration-layer use cases / orchestrators / schemas. The "
+            "transition_log audit writer is a temporary, transaction-local "
+            "exception until Todo 58."
         ),
     ),
     BoundaryRule(
@@ -208,14 +180,15 @@ RULES: tuple[BoundaryRule, ...] = (
         ),
     ),
     BoundaryRule(
-        name="core_no_application_import",
+        name="core_only_domain_imports",
         source_root="src/core",
         source_module_prefix="src.core",
-        target_module_prefix="src.orchestration",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.core", "src.domain"),
         owner_todo="Todo 8",
         description=(
-            "src/core provides primitives (config, i18n, logging, crypto); "
-            "it must not depend on application-layer adapters."
+            "src/core provides shared primitives and may import only stdlib, "
+            "third-party packages, core-local modules, and domain leaf values."
         ),
     ),
     BoundaryRule(
@@ -266,18 +239,6 @@ RULES: tuple[BoundaryRule, ...] = (
         ),
     ),
     BoundaryRule(
-        name="application_no_infrastructure_import",
-        source_root="src/orchestration",
-        source_module_prefix="src.orchestration",
-        target_module_prefix="src.infrastructure",
-        excluded_source_subpaths=("src/orchestration/bootstrap.py",),
-        owner_todo="Todo 5",
-        description=(
-            "Only the composition root may bind infrastructure adapters; "
-            "use cases receive ports from bootstrap."
-        ),
-    ),
-    BoundaryRule(
         name="core_no_db_session_import",
         source_root="src/core",
         source_module_prefix="src.core",
@@ -288,7 +249,7 @@ RULES: tuple[BoundaryRule, ...] = (
             "i18n DB lookups belong in an orchestration/system-config provider."
         ),
     ),
-    # Wave 1 / todo 9 creates src/orchestration from src/orchestration.
+    # Todo 9 renamed the former application package to src/orchestration.
     BoundaryRule(
         name="orchestration_no_api_import",
         source_root="src/orchestration",
@@ -849,12 +810,11 @@ def test_rules_cover_all_target_layers() -> None:
         ("src/services", "src.orchestration", "Todo 5"),
         ("src/services", "src.infrastructure", "Todo 5"),
         ("src/services", "src.tasks", "Todo 5"),
-        ("src/core", "src.orchestration", "Todo 8"),
+        ("src/core", "src", "Todo 8"),
         ("src/core", "src.db.session", "Todo 8"),
         ("src/db", "src.services", "Todo 8"),
         ("src/models", "src.services", "Todo 5"),
         ("src/schemas", "src.services", "Todo 5"),
-        ("src/orchestration", "src.infrastructure", "Todo 5"),
         ("src/orchestration", "src.api", "Todo 8"),
         ("src/orchestration", "src.tasks", "Todo 8"),
         ("src/orchestration", "src.infrastructure", "Todo 8"),
@@ -872,6 +832,16 @@ def test_rules_cover_all_target_layers() -> None:
 
 def test_target_matrix_rule_names_and_allowlists() -> None:
     expected = {
+        "services_no_orchestration_import": (
+            "src/services",
+            "src.orchestration",
+            ("src.orchestration.transition_log",),
+        ),
+        "core_only_domain_imports": (
+            "src/core",
+            "src",
+            ("src.core", "src.domain"),
+        ),
         "mcp_no_api_import": ("src/api/mcp", "src.api", ("src.api.mcp",)),
         "orchestration_no_api_import": ("src/orchestration", "src.api", ()),
         "orchestration_no_tasks_import": ("src/orchestration", "src.tasks", ()),
@@ -1011,13 +981,22 @@ def test_orchestration_bootstrap_does_not_expose_test_seams() -> None:
     ``bootstrap.py`` keeps only the real bootstrap surface.
     """
 
-    import importlib
-
     module = importlib.import_module("src.orchestration.bootstrap")
     assert not hasattr(module, "bootstrap_for_tests")
     assert not hasattr(module, "install_test_locale_provider")
     assert "bootstrap_for_tests" not in getattr(module, "__all__", ())
     assert not importlib.util.find_spec("src.orchestration.bootstrap_fakes")
+
+
+def test_main_and_every_task_module_import_cleanly() -> None:
+    task_modules = [
+        _path_to_module(path, root=PROJECT_ROOT)
+        for path in _iter_python_files(PROJECT_ROOT / "src" / "tasks")
+    ]
+    assert task_modules, "Import smoke discovered no modules under src/tasks"
+
+    for module in ("src.main", *task_modules):
+        importlib.import_module(module)
 
 
 def test_exactly_one_declarative_base_subclass() -> None:
