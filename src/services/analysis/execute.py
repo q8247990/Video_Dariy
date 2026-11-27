@@ -13,7 +13,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.provider_key_crypto import decrypt_provider_api_key
 from src.domain.enums import TaskStatus
 from src.models.llm_provider import LLMProvider
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
@@ -34,10 +33,7 @@ from src.services.provider_generation_limits import (
     resolve_max_output_tokens,
     resolve_num_frames,
 )
-from src.services.provider_selector import (
-    PROVIDER_TYPE_VISION,
-    find_required_enabled_provider,
-)
+from src.services.provider_runtime import ProviderPurpose, open_runtime
 from src.services.session_analysis_video import build_video_data_url
 from src.services.video_analysis.schemas import RecognitionResultDTO
 
@@ -108,14 +104,7 @@ def build_provider_client(
     :class:`LLMGatewayPort` (and underlying ``OpenAIClient``) per
     call, which the slim Celery task closes in its error branch.
     """
-    provider = find_required_enabled_provider(db, PROVIDER_TYPE_VISION)
-    client = llm_factory.build(
-        api_base_url=provider.api_base_url,
-        api_key=decrypt_provider_api_key(provider.api_key),
-        model_name=provider.model_name,
-        timeout_seconds=provider.timeout_seconds,
-    )
-    return client, provider
+    return open_runtime(db, ProviderPurpose.VISION, llm_factory=llm_factory)
 
 
 # --- sub_chunk_runner.py ---

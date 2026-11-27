@@ -20,9 +20,9 @@ from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
 from src.models.task_run import TaskRun
 from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
-from src.orchestration.qa import service as qa_service_module
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.qa.service import QAService
+from src.services import provider_runtime
 from src.services.analysis.execute import build_provider_client
 from src.services.llm_provider_tester import check_provider_connectivity
 from src.tasks import _summarizer_orchestration as summarizer
@@ -180,13 +180,13 @@ def test_qa_builds_tool_gateway_after_quota_check(
 ) -> None:
     provider = _seed_provider(pg_db, name="qa", purpose="qa")
     events: list[str] = []
-    real_enforce_quota = qa_service_module.enforce_token_quota
+    real_enforce_quota = provider_runtime.enforce_token_quota
 
     def _record_quota(db: Session, selected: LLMProvider) -> None:
         events.append("quota")
         real_enforce_quota(db, selected)
 
-    monkeypatch.setattr(qa_service_module, "enforce_token_quota", _record_quota)
+    monkeypatch.setattr(provider_runtime, "enforce_token_quota", _record_quota)
     factory = _RecordingFactory(on_build=lambda: events.append("build"))
 
     result = QAService(pg_db, llm_factory=factory).answer(
