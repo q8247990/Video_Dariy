@@ -56,6 +56,20 @@ class ChangePasswordResult:
     message: str = ""
 
 
+def load_admin_user(db: Session, user_id: int) -> AdminUser | None:
+    """Fetch an admin account by primary key (``None`` when absent).
+
+    Single source for the bearer-token user lookup behind the HTTP auth
+    dependency :func:`src.api.deps.get_current_user`. The transport keeps the
+    JWT decode and the 401 mapping; the Session read itself must not live in
+    ``src/api`` (architecture gate ``api_no_orm_writes``, whole-tree fail-closed
+    since Todo 52). Semantics are the verbatim legacy query: first row whose
+    ``AdminUser.id`` matches, no eager options, no commit.
+    """
+
+    return db.query(AdminUser).filter(AdminUser.id == user_id).first()
+
+
 def login_use_case(
     db: Session,
     *,

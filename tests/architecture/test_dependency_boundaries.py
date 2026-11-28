@@ -31,11 +31,16 @@ including lazy imports inside functions and conditional branches — so a
 cannot hide.
 
 The target-matrix rules for ``orchestration`` / ``ports`` / ``contracts`` /
-``domain`` use the same AST scan as the earlier layer rules. A missing source
-root is skipped deliberately so future package declarations activate when the
-root appears. The API ORM detector is likewise AST-only.
-It guards changed files against new Session calls immediately, while the
-fail-closed whole-tree gate waits for the Wave 4 endpoint migration.
+``domain`` / ``infrastructure`` use the same AST scan as the earlier layer
+rules. A missing source root is skipped deliberately so future package
+declarations activate when the root appears. The API ORM detector is likewise
+AST-only and, since the Wave 4 endpoint migration closed out (Todo 52),
+fail-closed across the **whole** ``src/api`` tree via
+``test_api_orm_write_gate_is_whole_tree_zero_hits``: zero Session verbs
+(``query`` / ``add`` / ``commit`` / ``delete`` / ``flush`` / ``rollback``).
+``test_no_new_orm_writes_introduced`` survives only as a redundant
+attribution layer; the tree gate is authoritative and must never be relaxed
+back to diff-only semantics.
 """
 
 from __future__ import annotations
@@ -315,6 +320,38 @@ RULES: tuple[BoundaryRule, ...] = (
             "any other src module, including core or sibling domain modules."
         ),
     ),
+    # Wave 4 / todo 52 closes the matrix with the adapter layer, mirroring the
+    # ADR 0018 §4 row for ``src/infrastructure/``. deny-by-default allowlist
+    # (same pattern as ports/contracts): adapters implement ports and may
+    # depend downward on persistence / services / providers, but importing
+    # ``src.api`` (incl. ``src.api.mcp``), ``src.tasks`` or ``src.orchestration``
+    # inverts the direction — wiring toward transports only happens in the
+    # composition root (``src/orchestration/bootstrap.py``), which imports
+    # *them*.
+    BoundaryRule(
+        name="infrastructure_only_downward_imports",
+        source_root="src/infrastructure",
+        source_module_prefix="src.infrastructure",
+        target_module_prefix="src",
+        excluded_target_subprefixes=(
+            "src.infrastructure",
+            "src.ports",
+            "src.contracts",
+            "src.domain",
+            "src.core",
+            "src.models",
+            "src.db",
+            "src.services",
+            "src.providers",
+        ),
+        owner_todo="Todo 8",
+        description=(
+            "Infrastructure adapters may import only adapter-local modules, "
+            "ports/contracts/domain/core seams, models/db, services and "
+            "providers; src.api, src.tasks and src.orchestration are upward "
+            "dependencies that belong to the composition root only."
+        ),
+    ),
     # Wave 2 / todo 11 moves the test doubles and the hermetic test
     # container out of the production package into ``tests/fakes`` /
     # ``tests/support``. Production code must never import test code.
@@ -356,7 +393,10 @@ ORM_WRITE_RULES: tuple[OrmWriteRule, ...] = (
         name="api_no_orm_writes",
         source_root="src/api",
         source_module_prefix="src.api",
-        session_method_names=("query", "add", "commit", "delete"),
+        # Todo 52 final verb set: the Wave 4 thinning removed every one of
+        # these from src/api, so the whole-tree gate (see
+        # test_api_orm_write_gate_is_whole_tree_zero_hits) is fail-closed.
+        session_method_names=("query", "add", "commit", "delete", "flush", "rollback"),
         # Reserved for the operational probe extraction in todo 53. The path
         # does not exist yet and must not be created by this gate definition.
         excluded_source_subpaths=("src/api/ops/",),
@@ -697,6 +737,122 @@ def write_row(db: Session, row: object, seen: set[object]) -> None:
     )
 
 
+def test_orm_write_detector_catches_flush_and_rollback() -> None:
+    """Todo 52 extended the verb set: ``db.flush()`` / ``*.rollback()`` count."""
+
+    rule = ORM_WRITE_RULES[0]
+    source = """\
+def sync_writes(db, user_session, local_db):
+    db.flush()
+    user_session.rollback()
+    local_db.flush()
+"""
+    hits = _detect_orm_writes_in_source(
+        source, source_path="<synthetic:src/api/_flush_probe.py>", rule=rule
+    )
+
+    assert [(hit.receiver, hit.method_name, hit.lineno) for hit in hits] == [
+        ("db", "flush", 2),
+        ("user_session", "rollback", 3),
+        ("local_db", "flush", 4),
+    ]
+    print(
+        "Flush/rollback detector hits: "
+        + ", ".join(f"{hit.receiver}.{hit.method_name}()@{hit.lineno}" for hit in hits)
+    )
+
+
+def test_orm_write_detector_ignores_transport_and_container_verbs() -> None:
+    """Negative coverage for the false-positive classes Wave 4 endpoints use.
+
+    ``@router.delete(...)`` decorators, HTTP-client verbs (``httpx``,
+    ``request.delete``), ``response.delete_cookie``, dict ``pop``/``get`` and
+    ``set.add`` must never register as Session calls — the receiver gate, not
+    just the method name, decides.
+    """
+
+    rule = ORM_WRITE_RULES[0]
+    source = """\
+from fastapi import APIRouter
+
+import httpx
+
+router = APIRouter()
+
+
+@router.delete("/{item_id}")
+async def remove_item(item_id: int, request, response, payload, cache_store):
+    upstream = httpx.AsyncClient()
+    await upstream.delete(f"/internal/{item_id}")
+    await request.delete(f"/internal/{item_id}")
+    response.delete_cookie("session_token")
+    payload.pop("mcp_token", None)
+    payload.get("db")
+    cache_store.delete(item_id)
+    seen = set()
+    seen.add(item_id)
+    return {"removed": item_id}
+
+
+class ScopeGuard:
+    def delete(self, key: str) -> None:
+        self.guard_delete(key)
+"""
+    hits = _detect_orm_writes_in_source(
+        source, source_path="<synthetic:src/api/_false_positive_probe.py>", rule=rule
+    )
+    assert hits == [], "Transport/container verbs must not match the ORM detector"
+
+
+def test_orm_write_rule_declaration_is_final() -> None:
+    """Pin the Todo 52 end state of the ``api_no_orm_writes`` declaration.
+
+    Todo 58 may extend this file (counts / docs), but the six persistence
+    verbs and the dormant ``src/api/ops/`` exemption (todo 53 kept the probes
+    in ``main.py``) must survive.
+    """
+
+    rule = ORM_WRITE_RULES[0]
+    assert rule.name == "api_no_orm_writes"
+    assert rule.source_root == "src/api"
+    assert rule.source_module_prefix == "src.api"
+    assert set(rule.session_method_names) == {
+        "query",
+        "add",
+        "commit",
+        "delete",
+        "flush",
+        "rollback",
+    }
+    assert rule.excluded_source_subpaths == ("src/api/ops/",)
+
+
+def test_api_orm_write_gate_is_whole_tree_zero_hits() -> None:
+    """Wave-4 closing gate (Todo 52): fail-closed over the WHOLE ``src/api`` tree.
+
+    The Wave 0 baseline (63 API Session calls) was migrated endpoint by
+    endpoint; the last one — the bearer-token user lookup in
+    ``src/api/deps.get_current_user`` — now goes through
+    :func:`src.orchestration.auth.use_cases.load_admin_user`. Any hit is a
+    regression: move persistence into orchestration/services. Do NOT
+    re-introduce a grace list, do NOT widen ``excluded_source_subpaths``, and
+    do NOT fall back to the diff-only semantics of
+    ``test_no_new_orm_writes_introduced`` (kept only as a redundant
+    attribution layer).
+    """
+
+    violations = _detect_orm_writes()
+    assert not violations, (
+        "The whole-tree api_no_orm_writes gate found Session calls in "
+        "src/api:\n  - "
+        + "\n  - ".join(
+            f"{v.source_path}:{v.lineno}: {v.scope}: "
+            f"{v.receiver}.{v.method_name}() (rule={v.rule_name})"
+            for v in violations
+        )
+    )
+
+
 def test_known_violations_have_valid_owner_todo() -> None:
     """Every entry must be tagged with one of Todo 5/6/7/8."""
 
@@ -814,6 +970,7 @@ def test_rules_cover_all_target_layers() -> None:
         ("src/ports", "src", "Todo 8"),
         ("src/contracts", "src", "Todo 8"),
         ("src/domain", "src", "Todo 8"),
+        ("src/infrastructure", "src", "Todo 8"),
         ("src", "tests", "Todo 8"),
     }
     actual_layers = {(r.source_root, r.target_module_prefix, r.owner_todo) for r in RULES}
@@ -854,6 +1011,21 @@ def test_target_matrix_rule_names_and_allowlists() -> None:
             ("src.contracts", "src.domain"),
         ),
         "domain_no_src_imports": ("src/domain", "src", ()),
+        "infrastructure_only_downward_imports": (
+            "src/infrastructure",
+            "src",
+            (
+                "src.infrastructure",
+                "src.ports",
+                "src.contracts",
+                "src.domain",
+                "src.core",
+                "src.models",
+                "src.db",
+                "src.services",
+                "src.providers",
+            ),
+        ),
     }
     rules_by_name = {rule.name: rule for rule in RULES}
     actual = {
@@ -1253,7 +1425,14 @@ def _orm_fingerprints(
 
 
 def test_no_new_orm_writes_introduced() -> None:
-    """Block new API Session calls while the Wave 4 whole-tree gate is pending."""
+    """Diff-vs-HEAD attribution layer (redundant since the Todo 52 tree gate).
+
+    A clean whole-tree scan makes this check un-triggerable; it is kept
+    deliberately because the Counter delta names the changed file with
+    method/receiver counts, which is a friendlier message than raw
+    path/lineno while ``test_api_orm_write_gate_is_whole_tree_zero_hits``
+    stays the authoritative gate. Fix the code on failure; never relax either.
+    """
 
     offenders: list[str] = []
     for path in _modified_python_paths("HEAD"):
@@ -1265,9 +1444,9 @@ def test_no_new_orm_writes_introduced() -> None:
                 raise RuntimeError(f"failed to read {path}: {exc}") from exc
             before = _orm_fingerprints(before_source, path=path, rule=rule)
             after = _orm_fingerprints(after_source, path=path, rule=rule)
-            for (scope, method, receiver), count in sorted((after - before).items()):
+            for (method, receiver), count in sorted((after - before).items()):
                 offenders.append(
-                    f"{path.relative_to(PROJECT_ROOT)}: {scope}: "
+                    f"{path.relative_to(PROJECT_ROOT)}: "
                     f"{receiver}.{method}() x{count} (rule={rule.name})"
                 )
 
@@ -1329,7 +1508,7 @@ def test_report_current_violations() -> None:
     print(f"  total rule declarations: {len(RULES) + len(ORM_WRITE_RULES)}")
     print(f"  declared exceptions: {len(KNOWN_VIOLATIONS)}")
     print(f"  detected import violations: {len(actual)}")
-    print(f"  existing API ORM calls (diff-gated until Wave 4): {len(orm_writes)}")
+    print(f"  API ORM calls (whole-tree gate, must be 0): {len(orm_writes)}")
     grouped: dict[str, list[tuple[str, str, int]]] = {}
     for path, module, lineno, owner in actual:
         grouped.setdefault(owner, []).append((path, module, lineno))

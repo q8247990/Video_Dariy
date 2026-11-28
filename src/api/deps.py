@@ -10,6 +10,7 @@ from src.core.i18n import DEFAULT_LOCALE
 from src.core.security import ALGORITHM
 from src.db.session import get_db
 from src.models.admin_user import AdminUser
+from src.orchestration.auth.use_cases import load_admin_user
 from src.orchestration.bootstrap import Container
 from src.orchestration.container_holder import get_container
 from src.ports.task_dispatcher import TaskDispatcherPort
@@ -41,7 +42,7 @@ def get_current_user(
     except (JWTError, TypeError, ValueError) as e:
         raise credentials_exception from e
 
-    user = db.query(AdminUser).filter(AdminUser.id == user_id).first()
+    user = load_admin_user(db, user_id)
     if user is None:
         raise credentials_exception
     return user
