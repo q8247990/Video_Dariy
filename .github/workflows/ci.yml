@@ -290,6 +290,80 @@ jobs:
           npm run test:unit
 
   # ---------------------------------------------------------------------------
+  # Sampler quality gates (Todo 66): pytest suite of the out-of-process frame
+  # sampler + a frame_sampling_contract import smoke for the todo 61 path
+  # wiring. PYTHONPATH=../packages mirrors the container wiring in
+  # sampler/Dockerfile (COPY packages /app/packages + ENV PYTHONPATH=/app/packages).
+  # The suite itself already covers /healthz and tiny-video /sample contract
+  # flows (tests/test_healthz.py, tests/test_sample_endpoint.py generate lavfi
+  # fixtures via ffmpeg), so the container smoke job below only adds a real-boot
+  # /healthz probe of the built image. Failures here block the workflow.
+  # ---------------------------------------------------------------------------
+  sampler:
+    name: Sampler Quality Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: pip
+          cache-dependency-path: sampler/pyproject.toml
+
+      # The suite generates its fixture videos with `ffmpeg` lavfi at runtime;
+      # ubuntu-latest ships ffmpeg today, install defensively in case an image
+      # update ever drops it.
+      - name: Ensure ffmpeg is available
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      # Mirrors sampler/Dockerfile (`pip install ".[dev]"`): runtime deps
+      # (fastapi/uvicorn/pydantic/numpy/pillow) + dev extra (pytest, httpx).
+      # Editable so the suite runs against the checked-out source tree.
+      - name: Install sampler with dev extras
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e "./sampler[dev]"
+
+      # Todo 61 path wiring: the shared contract must resolve from packages/
+      # exactly like PYTHONPATH=/app/packages does inside the image.
+      - name: Contract import smoke (frame_sampling_contract)
+        run: |
+          set -euo pipefail
+          PYTHONPATH=packages python3 - <<'PY'
+          import frame_sampling_contract
+          from frame_sampling_contract import FrameOut, SampleRequest, SampleResponse
+
+          assert frame_sampling_contract.__file__.endswith(
+              "packages/frame_sampling_contract/__init__.py"
+          ), frame_sampling_contract.__file__
+          print("frame_sampling_contract OK from:", frame_sampling_contract.__file__)
+          PY
+
+      # Same command as the plan's QA happy path. No continue-on-error: a
+      # sampler test failure must block the workflow.
+      - name: Sampler pytest suite
+        run: |
+          set -euo pipefail
+          cd sampler
+          PYTHONPATH=../packages python3 -m pytest tests -q
+
+  # ---------------------------------------------------------------------------
   # Docker Compose smoke: builds backend + frontend + sampler images to validate
   # that the compose pipeline still produces runnable artifacts. Full
   # `docker compose up` lives behind release.yml/runtime smoke (Todo 23).
@@ -318,11 +392,42 @@ jobs:
           docker build --build-arg USE_CN_MIRROR=false \
             -t hm_frontend_smoke -f frontend/Dockerfile ./frontend
 
+      # sampler/Dockerfile requires the repo-root build context (todo 61:
+      # `COPY packages` for the shared contract). Synced here per the todo-61
+      # handoff; docker-compose.yml wires the same context/dockerfile pair.
       - name: Build sampler image
         run: |
           set -euo pipefail
           docker build --build-arg USE_CN_MIRROR=false \
-            -t hm_sampler_smoke -f sampler/Dockerfile ./sampler
+            -t hm_sampler_smoke -f sampler/Dockerfile .
+
+      # Cheap real-boot smoke of the image built above: uvicorn comes up and
+      # serves /healthz (the Dockerfile HEALTHCHECK target). The full /sample
+      # tiny-video contract lives in the sampler pytest job, not here.
+      - name: Sampler container /healthz smoke
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name hm_sampler_healthz \
+            -p 18080:18080 \
+            -e SAMPLER_ALLOWED_ROOTS=/videos \
+            -v "$PWD/tests/fixtures:/videos:ro" \
+            hm_sampler_smoke
+          rc=1
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz; then
+              echo
+              echo "sampler /healthz OK after ${i}s"
+              rc=0
+              break
+            fi
+            sleep 1
+          done
+          docker logs hm_sampler_healthz || true
+          docker stop hm_sampler_healthz >/dev/null || true
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error::sampler /healthz not responding within 30s" >&2
+          fi
+          exit "${rc}"
 
   # ---------------------------------------------------------------------------
   # Playwright E2E: gated behind `workflow_dispatch` so it stays out of
