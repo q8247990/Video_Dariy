@@ -32,7 +32,9 @@ Behavioural notes:
 * ``CLEANUP_DAYS = 7`` — the TaskRun retention window. The
   ``daily_summary_attempt`` audit rows outlive this window because
   their FK is ``ON DELETE SET NULL`` rather than ``CASCADE`` /
-  ``RESTRICT``.
+  ``RESTRICT``. Business facts (``ChatQuery`` / ``LLMUsage``) are not
+  logs: no retention window applies to them and the sweep in
+  :mod:`.retention` must never target them.
 """
 
 from __future__ import annotations
