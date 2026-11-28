@@ -1,17 +1,24 @@
-from datetime import datetime, timezone
+"""Video source endpoints — thin transport over the ``video_source_*`` services.
+
+Lookups, mutations, the connectivity-test snapshot rules, the delete guards and
+every commit live in :mod:`src.services.video_source_lifecycle` (writes) and
+:mod:`src.services.video_source_query` (reads / ``ids=`` parsing). This module
+only performs dependency injection and maps service results onto
+``BaseResponse`` / ``PaginatedResponse`` envelopes.
+"""
+
 from typing import Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import or_
 
 from src.api.deps import DB, CurrentUser, Locale
-from src.api.error_status import BusinessCode
-from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
-from src.core.i18n import t
-from src.domain.enums import ValidationStatus
-from src.models.event_record import EventRecord
-from src.models.video_source import VideoSource
-from src.schemas.response import BaseResponse, PaginatedResponse
+from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+from src.schemas.response import (
+    BaseResponse,
+    PaginatedData,
+    PaginatedResponse,
+    PaginationDetails,
+)
 from src.schemas.video_source import (
     VideoPathValidateRequest,
     VideoPathValidateResponse,
@@ -20,13 +27,20 @@ from src.schemas.video_source import (
     VideoSourceStatusResponse,
     VideoSourceUpdate,
 )
-from src.services.source_deletion import delete_source_with_sessions
-from src.services.video_source_policy import is_source_type_supported
-from src.services.video_source_status import (
-    build_video_source_status,
-    build_video_sources_status_map,
+from src.services.video_source_lifecycle import (
+    create_source,
+    delete_source,
+    fetch_source_status,
+    pause_source,
+    resume_source,
+    run_source_connection_test,
+    update_source,
 )
-from src.services.video_source_task_guard import find_running_source_task_type
+from src.services.video_source_query import (
+    fetch_sources_status_batch,
+    list_sources,
+    parse_source_ids_csv,
+)
 from src.services.video_source_validator import validate_video_source_path
 
 router = APIRouter()
@@ -42,20 +56,20 @@ def get_video_sources(
     source_type: str | None = None,
     keyword: str | None = None,
 ) -> Any:
-    query = db.query(VideoSource)
-    if enabled is not None:
-        query = query.filter(VideoSource.enabled == enabled)
-    if source_type:
-        query = query.filter(VideoSource.source_type == source_type)
-    if keyword:
-        query = query.filter(
-            or_(
-                VideoSource.source_name.ilike(f"%{keyword}%"),
-                VideoSource.camera_name.ilike(f"%{keyword}%"),
-            )
+    rows, total = list_sources(
+        db,
+        page=page,
+        page_size=page_size,
+        enabled=enabled,
+        source_type=source_type,
+        keyword=keyword,
+    )
+    return PaginatedResponse(
+        data=PaginatedData(
+            list=[VideoSourceResponse.model_validate(row) for row in rows],
+            pagination=PaginationDetails(page=page, page_size=page_size, total=total),
         )
-
-    return paginate(query, page=page, page_size=page_size, schema=VideoSourceResponse)
+    )
 
 
 @router.get("/status/batch", response_model=BaseResponse[list[VideoSourceStatusResponse]])
@@ -65,159 +79,73 @@ def get_video_sources_status_batch(
     locale: Locale,
     source_ids: str,
 ) -> Any:
-    parsed_ids: list[int] = []
-    for value in source_ids.split(","):
-        raw = value.strip()
-        if not raw:
-            continue
-        if not raw.isdigit():
-            return BaseResponse(
-                code=BusinessCode.CONFLICT, message=t("source.invalid_id", locale, id=raw)
-            )
-        parsed_ids.append(int(raw))
+    parsed = parse_source_ids_csv(source_ids, locale=locale)
+    if parsed.error_code != 0:
+        return BaseResponse(code=parsed.error_code, message=parsed.error_message)
 
-    if not parsed_ids:
+    if not parsed.ids:
         return BaseResponse(data=[])
 
-    status_map = build_video_sources_status_map(db=db, source_ids=parsed_ids)
-    payload = [
-        VideoSourceStatusResponse.model_validate(status_map[source_id])
-        for source_id in parsed_ids
-        if source_id in status_map
-    ]
-    return BaseResponse(data=payload)
+    statuses = fetch_sources_status_batch(db, parsed.ids)
+    return BaseResponse(data=[VideoSourceStatusResponse.model_validate(item) for item in statuses])
 
 
 @router.post("", response_model=BaseResponse[VideoSourceResponse])
 def create_video_source(db: DB, current_user: CurrentUser, data: VideoSourceCreate) -> Any:
-    source = VideoSource(**data.model_dump())
-    db.add(source)
-    db.commit()
-    db.refresh(source)
-    return BaseResponse(data=VideoSourceResponse.model_validate(source))
+    result = create_source(db, data.model_dump())
+    return BaseResponse(data=VideoSourceResponse.model_validate(result.source))
 
 
 @router.get("/{id}/status", response_model=BaseResponse[VideoSourceStatusResponse])
 def get_video_source_status(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-
-    status_payload = build_video_source_status(db=db, source_id=id)
-    return BaseResponse(data=VideoSourceStatusResponse.model_validate(status_payload))
+    result = fetch_source_status(db, source_id=id, locale=locale)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=VideoSourceStatusResponse.model_validate(result.payload))
 
 
 @router.post("/{id}/pause", response_model=BaseResponse[dict])
 def pause_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-
-    source.source_paused = True
-    source.paused_at = datetime.now(timezone.utc)
-    db.commit()
-    return BaseResponse(data={"source_id": id, "source_paused": True})
+    result = pause_source(db, source_id=id, locale=locale)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=result.payload)
 
 
 @router.post("/{id}/resume", response_model=BaseResponse[dict])
 def resume_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-
-    source.source_paused = False
-    source.paused_at = None
-    db.commit()
-    return BaseResponse(data={"source_id": id, "source_paused": False})
+    result = resume_source(db, source_id=id, locale=locale)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=result.payload)
 
 
 @router.put("/{id}", response_model=BaseResponse[VideoSourceResponse])
 def update_video_source(
     db: DB, current_user: CurrentUser, locale: Locale, id: int, data: VideoSourceUpdate
 ) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-
-    updates = data.model_dump(exclude_unset=True)
-    old_source_type = source.source_type
-    old_config_json = source.config_json
-
-    for key, value in updates.items():
-        setattr(source, key, value)
-
-    new_source_type = source.source_type
-    new_config_json = source.config_json
-    if old_source_type != new_source_type or old_config_json != new_config_json:
-        source.last_validate_status = None
-        source.last_validate_message = None
-        source.last_validate_at = None
-
-    db.commit()
-    db.refresh(source)
-    return BaseResponse(data=VideoSourceResponse.model_validate(source))
+    result = update_source(
+        db, source_id=id, updates=data.model_dump(exclude_unset=True), locale=locale
+    )
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=VideoSourceResponse.model_validate(result.source))
 
 
 @router.delete("/{id}", response_model=BaseResponse[dict])
 def delete_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-    running_task_type = find_running_source_task_type(db, id)
-    if running_task_type is not None:
-        return BaseResponse(
-            code=BusinessCode.UNPROCESSABLE_ENTITY,
-            message=t("source.has_running_task", locale, task_type=running_task_type),
-        )
-
-    has_retained_history = db.query(EventRecord.id).filter(EventRecord.source_id == id).first()
-    if has_retained_history is not None:
-        return BaseResponse(
-            code=BusinessCode.UNPROCESSABLE_ENTITY,
-            message=t("source.has_retained_history", locale),
-        )
-
-    delete_source_with_sessions(db, source)
-    db.commit()
-    return BaseResponse(data={})
+    result = delete_source(db, source_id=id, locale=locale)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=result.payload)
 
 
 @router.post("/{id}/test", response_model=BaseResponse[dict])
 def test_video_source(db: DB, current_user: CurrentUser, locale: Locale, id: int) -> Any:
-    source = db.query(VideoSource).filter(VideoSource.id == id).first()
-    if not source:
-        return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("source.not_found", locale))
-
-    config = source.config_json if isinstance(source.config_json, dict) else {}
-    root_path = str(config.get("root_path") or "")
-    result = validate_video_source_path(root_path)
-
-    result_success = result.valid
-    source.last_validate_status = (
-        ValidationStatus.SUCCESS if result.valid else ValidationStatus.FAILED
-    )
-    if result.valid and not is_source_type_supported(source.source_type):
-        result_success = False
-        source.last_validate_status = ValidationStatus.FAILED
-        source.last_validate_message = f"unsupported source type: {source.source_type}"
-    else:
-        source.last_validate_message = result.message
-    source.last_validate_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(source)
-
-    return BaseResponse(
-        data={
-            "success": result_success,
-            "message": source.last_validate_message,
-            "file_count": result.file_count,
-            "latest_file_time": result.latest_file_time,
-            "earliest_file_time": result.earliest_file_time,
-            "last_validate_status": source.last_validate_status,
-            "last_validate_message": source.last_validate_message,
-            "last_validate_at": source.last_validate_at,
-        }
-    )
+    result = run_source_connection_test(db, source_id=id, locale=locale)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
+    return BaseResponse(data=result.payload)
 
 
 @router.post("/validate-path", response_model=BaseResponse[VideoPathValidateResponse])
