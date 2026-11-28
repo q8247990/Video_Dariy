@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -8,6 +9,7 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.services.ffmpeg_utils import run_ffmpeg_concat_to_file
+from src.services.media_signing import capability_url
 
 
 class SessionVideoUnavailableError(ValueError):
@@ -55,6 +57,105 @@ def mark_missing_source_video_files(db: Session, source_id: int) -> int:
             mark_missing_video_file(video_file)
             marked_count += int(not was_missing)
     return marked_count
+
+
+def is_file_in_session(db: Session, session_id: int, file_id: int) -> bool:
+    """Return ``True`` when ``file_id`` is attached to ``session_id``.
+
+    Used by the media streaming endpoints to reject capability tokens whose
+    ``session_parent_id`` scope does not cover the requested file.
+    """
+    relation = (
+        db.query(VideoSessionFileRel)
+        .filter(
+            VideoSessionFileRel.session_id == session_id,
+            VideoSessionFileRel.video_file_id == file_id,
+        )
+        .first()
+    )
+    return relation is not None
+
+
+def build_session_files_availability(
+    db: Session, session: VideoSession, *, segment_ttl_seconds: int
+) -> tuple[list[dict[str, Any]], str]:
+    """Resolve playback availability for every file attached to ``session``.
+
+    Loads the session relations and video files in one batched query and
+    returns ``(files_data, availability)``:
+
+    - ``files_data`` carries ``file_id`` / ``file_name`` / ``stream_url`` /
+      ``sort_index`` / ``available`` / ``unavailable_reason`` / ``missing_at``;
+      ``stream_url`` is only signed for physically available files.
+    - ``availability`` is the session rollup: ``available`` / ``partial`` /
+      ``unavailable``.
+    - Physically missing files are marked (``file_missing`` / ``missing_at``)
+      and the mark is committed, preserving the MARK_MISSING contract while
+      playback still reports partial availability.
+    """
+    rels = (
+        db.query(VideoSessionFileRel)
+        .filter(VideoSessionFileRel.session_id == session.id)
+        .order_by(VideoSessionFileRel.sort_index)
+        .all()
+    )
+
+    video_file_ids = [rel.video_file_id for rel in rels]
+    video_files = (
+        db.query(VideoFile).filter(VideoFile.id.in_(video_file_ids)).all() if video_file_ids else []
+    )
+    video_files_by_id = {video_file.id: video_file for video_file in video_files}
+
+    files_data: list[dict[str, Any]] = []
+    for rel in rels:
+        vf = video_files_by_id.get(rel.video_file_id)
+        if vf is None:
+            files_data.append(
+                {
+                    "file_id": rel.video_file_id,
+                    "file_name": None,
+                    "stream_url": None,
+                    "sort_index": rel.sort_index,
+                    "available": False,
+                    "unavailable_reason": "video_file_record_missing",
+                }
+            )
+            continue
+        available = is_video_file_available(vf)
+        if not available:
+            mark_missing_video_file(vf)
+        missing_at: datetime | None = vf.missing_at
+        files_data.append(
+            {
+                "file_id": vf.id,
+                "file_name": vf.file_name,
+                "stream_url": (
+                    capability_url(
+                        f"/media/files/{vf.id}/stream",
+                        "file",
+                        vf.id,
+                        segment_ttl_seconds,
+                        session.id,
+                    )
+                    if available
+                    else None
+                ),
+                "sort_index": rel.sort_index,
+                "available": available,
+                "unavailable_reason": None if available else "physical_file_unavailable",
+                "missing_at": missing_at.isoformat() if missing_at else None,
+            }
+        )
+
+    available_count = sum(1 for file_data in files_data if file_data["available"])
+    if available_count != len(files_data):
+        db.commit()
+    availability = "available"
+    if available_count == 0:
+        availability = "unavailable"
+    elif available_count != len(files_data):
+        availability = "partial"
+    return files_data, availability
 
 
 def get_session_video_files(db: Session, session_id: int) -> list[VideoFile]:

@@ -10,7 +10,8 @@ from src.models.video_source import VideoSource
 
 
 def test_get_session_playback_loads_files_in_one_batch(monkeypatch, pg_db: Session) -> None:
-    monkeypatch.setattr("src.api.v1.endpoints.media.is_video_file_available", lambda _: True)
+    # Availability resolution moved to the service layer (todo 44); patch it there.
+    monkeypatch.setattr("src.services.session_video.is_video_file_available", lambda _: True)
 
     source = VideoSource(
         source_name="source-1",

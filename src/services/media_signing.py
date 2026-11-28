@@ -105,6 +105,28 @@ class MediaSigningService:
         return f"{path}?{urlencode({'token': self.issue(capability)})}"
 
 
+def capability_url(
+    path: str,
+    resource_kind: MediaResourceKind,
+    resource_id: int,
+    ttl_seconds: int,
+    session_parent_id: int | None = None,
+) -> str:
+    """Return a signed, API-relative media URL valid for ``ttl_seconds``.
+
+    Convenience wrapper around :meth:`MediaSigningService.signed_url` used by
+    the playback / availability services to mint stream and manifest links.
+    """
+    capability = MediaCapability(
+        resource_kind=resource_kind,
+        resource_id=resource_id,
+        method="GET",
+        expires_at=int(time.time()) + ttl_seconds,
+        session_parent_id=session_parent_id,
+    )
+    return MediaSigningService.from_settings().signed_url(path, capability)
+
+
 def _encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
