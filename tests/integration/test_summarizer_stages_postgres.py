@@ -487,7 +487,7 @@ def test_pg_claim_race_loser_finalizes_skipped_and_never_touches_winner(
     fail this test. ``container=None`` pins "the loser never reaches
     the LLM phase".
     """
-    from src.tasks._summarizer_orchestration import _run_generation_pipeline
+    from src.orchestration.pipeline.summarizer import _run_generation_pipeline
 
     factory = _session_factory(postgres_migrated_engine)
     db = factory()
@@ -546,7 +546,7 @@ def test_pg_already_running_fast_path_finalizes_skipped_not_success(
     postgres_migrated_engine: Engine,
 ) -> None:
     """The pre-claim duplicate check finalizes SKIPPED — never a fake SUCCESS."""
-    from src.tasks._summarizer_orchestration import run_daily_summary_generation
+    from src.orchestration.pipeline.summarizer import run_daily_summary_generation
 
     factory = _session_factory(postgres_migrated_engine)
     db = factory()

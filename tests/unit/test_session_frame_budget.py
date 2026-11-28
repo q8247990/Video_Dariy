@@ -135,7 +135,7 @@ def _base_action(pg_db_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch)
         finally:
             db.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
 
     try:
         yield

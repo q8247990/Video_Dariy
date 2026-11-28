@@ -4,7 +4,7 @@ The heartbeat orchestrates the maintenance policies in
 :mod:`src.services.maintenance` (hot scheduling, running-lease
 recovery, orphan-pending recovery, hourly retention + missing-file
 sweep). The task entry only delegates to :func:`run_heartbeat` in
-:mod:`src.tasks._task_maintenance_orchestration`, which owns the whole
+:mod:`src.orchestration.pipeline.maintenance`, which owns the whole
 sweep including its DB session and the top-level commit / rollback /
 failure envelope.
 """
@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.core.celery_app import celery_app
-from src.tasks._task_maintenance_orchestration import run_heartbeat
+from src.orchestration.pipeline.maintenance import run_heartbeat
 
 
 @celery_app.task(bind=True)  # type: ignore[untyped-decorator]

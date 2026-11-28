@@ -40,6 +40,7 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
+from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
 from src.services.analysis.contracts import RAW_MP4_NUM_FRAMES
 from src.services.frame_sampling import INPUT_MODE_IMAGE, INPUT_MODE_VIDEO, resolve_input_mode
 from src.services.video_analysis.schemas import (
@@ -47,7 +48,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -276,7 +276,7 @@ def test_analyzer_emits_video_mp4_payload_with_num_frames(
         finally:
             s.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
     try:
         analyze_session_task.run(session_id=session_id)
     finally:
@@ -351,7 +351,7 @@ def test_analyzer_emits_image_payload_for_frame_sampling_provider(
         finally:
             s.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
     try:
         result = analyze_session_task.run(session_id=session_id)
     finally:

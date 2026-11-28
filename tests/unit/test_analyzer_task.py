@@ -9,12 +9,12 @@ injected through the task-layer container holder
 pipeline's media-layout helpers are wired through
 :class:`~tests.fakes.bootstrap_fakes.FakeAnalysisPorts` and the
 :class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway`
-scripted responses, so no test reaches into ``src.tasks._analyzer_orchestration``
+scripted responses, so no test reaches into ``src.orchestration.pipeline.analyzer``
 module namespace.
 
 The only allowed monkey-patches against ``src`` internals are:
 
-* :func:`src.tasks._analyzer_orchestration.task_db_session` (DB-env
+* :func:`src.orchestration.pipeline.analyzer.task_db_session` (DB-env
   seam);
 * ``analyze_session_task.retry`` (Celery runtime port for deadlock /
   retry injection);
@@ -45,6 +45,7 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
+from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
 from src.services.analysis.execute import ClaimGuards, get_or_create_checkpoint
 from src.services.analysis.plan import SubChunkPlan
 from src.services.video_analysis.schemas import (
@@ -52,7 +53,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -105,7 +105,7 @@ def _base_action(pg_db_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch)
         finally:
             db.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
 
     try:
         yield
@@ -599,7 +599,7 @@ def test_analyze_session_failure_logs_prompt_and_raw_response(
     gateway-reported raw response text.
     """
 
-    caplog.set_level(logging.ERROR, logger="src.tasks._analyzer_orchestration")
+    caplog.set_level(logging.ERROR, logger="src.orchestration.pipeline.analyzer")
     session_factory = pg_db_factory
     db = session_factory()
     try:

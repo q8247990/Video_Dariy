@@ -1,22 +1,23 @@
 """Daily-summary orchestration — the generation pipeline body.
 
-The Celery task in :mod:`src.tasks.summarizer` is a thin wrapper
-that opens a :func:`task_db_session` and delegates the entire
-orchestration (one-shot dispatch gate / claim + evidence /
-single-or-serial LLM phase / publish + finalize) to this module so
-the task entry stays a ~100-line delegate.
+The Celery tasks in :mod:`src.tasks.summarizer` are thin transport
+wrappers: they register the task, parse arguments and call the
+entry points in this module. The entire orchestration (one-shot
+dispatch gate / TaskRun binding + cancellation / claim + evidence /
+single-or-serial LLM phase / publish + finalize) lives here — see
+:func:`run_dispatch_scheduled` and :func:`execute_generate_daily_summary`.
 
 Every helper this module calls is imported at module top level and
 called directly; tests that need to stub one monkeypatch the name in
 this module's namespace
-(``src.tasks._summarizer_orchestration.X``).
+(``src.orchestration.pipeline.summarizer.X``).
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -25,7 +26,8 @@ from src.contracts.commands import (
     GenerateDailySummaryCommand,
 )
 from src.core.i18n import get_system_default_locale
-from src.domain.enums import TaskStatus
+from src.db.session import task_db_session
+from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.orchestration.container_holder import get_container
 from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
@@ -36,9 +38,14 @@ from src.orchestration.summary_publication import (
 )
 from src.services.dispatch import (
     TaskCancellationRequested,
+    bind_or_create_running_task_run,
     ensure_task_not_cancelled,
+    finalize_cancelled_task_run,
     finalize_task_run,
+    get_task_run_for_update,
 )
+from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
+from src.services.home_timezone import home_now
 from src.services.llm_qos import enforce_token_quota, record_token_usage
 from src.services.pipeline_state import finalize_task_run_cas
 from src.services.prompt_builder.compiler import compile_daily_summary_prompt
@@ -444,11 +451,11 @@ def run_daily_summary_generation(
 ) -> dict[str, Any]:
     """Drive the full single-day generation flow and serialise the outcome.
 
-    Thin entry point for the ``generate_daily_summary_task`` Celery
-    wrapper. The wrapper is responsible for opening the session,
-    binding the ``TaskRun`` and the top-level commit / cancellation
-    exception envelope; this function owns the pipeline and returns
-    the legacy response payload via :func:`_outcome_to_response`.
+    Thin entry point consumed by :func:`execute_generate_daily_summary`.
+    The execute entry opens the session, binds the ``TaskRun`` and keeps
+    the top-level commit / cancellation exception envelope; this
+    function owns the pipeline and returns the legacy response payload
+    via :func:`_outcome_to_response`.
 
     ``serial_split_prompt_threshold`` is an optional test seam that
     overrides :data:`~src.services.summarizer.contracts.SERIAL_SPLIT_PROMPT_THRESHOLD`
@@ -469,6 +476,89 @@ def run_daily_summary_generation(
         serial_split_prompt_threshold=serial_split_prompt_threshold,
     )
     return _outcome_to_response(outcome)
+
+
+def execute_generate_daily_summary(
+    *,
+    target_date_str: str | None,
+    queue_task_id: str,
+    container: Any,
+) -> dict[str, Any]:
+    """Drive one ``generate_daily_summary_task`` execution end to end.
+
+    Owns what used to live in the Celery wrapper body: resolve the
+    target date (explicit ISO date, else "yesterday" in the home
+    timezone), bind the ``TaskRun``, run the generation pipeline and
+    keep the top-level commit / cancellation envelope. On
+    :class:`TaskCancellationRequested` the cancelled run and a committed
+    active attempt are terminalized in the SAME transaction so the date
+    slot is never left reserved. Returns the legacy response payload
+    (``{"skipped": ...}`` / ``{"cancelled": ...}`` / success dict).
+    """
+    with task_db_session() as db:
+        if target_date_str:
+            target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
+        else:
+            zone = get_home_timezone(db)
+            target_date = home_now(zone).date() - timedelta(days=1)
+
+        task_run = bind_or_create_running_task_run(
+            db,
+            queue_task_id=queue_task_id or None,
+            task_type=TaskType.DAILY_SUMMARY_GENERATION,
+            task_target_id=None,
+            detail_json={"target_date": str(target_date)},
+        )
+        if task_run is None:
+            logger.warning(
+                "Stale daily summary message %s for %s; task run already finalized, skipping",
+                queue_task_id,
+                target_date,
+            )
+            return {"skipped": True, "reason": "stale_message"}
+        db.commit()
+
+        with pending_deliveries() as deliveries:
+            try:
+                response = run_daily_summary_generation(
+                    db=db,
+                    target_date=target_date,
+                    queue_task_id=queue_task_id,
+                    container=container,
+                    task_run=task_run,
+                )
+            except TaskCancellationRequested as exc:
+                logger.info("Daily summary task cancelled for %s", target_date)
+                db.rollback()
+                # Cancellation only terminates this attempt. A previously published
+                # summary for the same date must survive so a user can cancel a
+                # retry without losing already-visible content.
+                refreshed = get_task_run_for_update(db, task_run.id)
+                if refreshed is not None:
+                    finalize_cancelled_task_run(
+                        db,
+                        refreshed,
+                        str(exc),
+                        {"target_date": str(target_date), "cancelled": True},
+                    )
+                # A committed active attempt correlated to this TaskRun
+                # (claim already flushed + committed by an earlier stage)
+                # must reach a terminal status in the SAME transaction:
+                # otherwise the date slot stays reserved and the
+                # watchdog sweep is the only recovery.
+                attempt_repo = DailySummaryAttemptRepository(db)
+                active_attempt = attempt_repo.find_active_for_task_run(int(task_run.id))
+                if active_attempt is not None:
+                    attempt_repo.mark_cancelled(
+                        int(active_attempt.id),
+                        last_error=str(exc)[:1024],
+                    )
+                db.commit()
+                return {"cancelled": True, "summary_date": str(target_date)}
+
+            db.commit()
+            flush_task_deliveries(db, deliveries)
+        return response
 
 
 def _run_generation_pipeline(

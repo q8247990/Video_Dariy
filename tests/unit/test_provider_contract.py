@@ -28,6 +28,9 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder
 from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
+from src.orchestration.pipeline import analyzer as analyzer_orchestration
+from src.orchestration.pipeline import summarizer as summarizer_orchestration
+from src.orchestration.pipeline.summarizer import run_daily_summary_generation
 from src.orchestration.qa import errors as qa_errors
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.qa.service import QAService
@@ -40,10 +43,7 @@ from src.services.provider_runtime import (
     open_runtime,
 )
 from src.services.video_analysis.schemas import RecognitionResultDTO, SessionSummaryDTO
-from src.tasks import _analyzer_orchestration as analyzer_orchestration
-from src.tasks import _summarizer_orchestration as summarizer_orchestration
 from src.tasks import analyzer as analyzer_task
-from src.tasks._summarizer_orchestration import run_daily_summary_generation
 from tests.fakes.bootstrap_fakes import FakeAnalysisPorts
 from tests.support.bootstrap import bootstrap_for_tests
 

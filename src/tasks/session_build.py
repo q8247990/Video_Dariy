@@ -1,7 +1,7 @@
 """Session build Celery tasks: ``hot_build_task`` and ``full_build_task``.
 
 Two thin Celery tasks sharing the same orchestrator in
-:mod:`src.tasks._session_build_orchestration`. The slim tasks
+:mod:`src.orchestration.pipeline.session_build`. The slim tasks
 open the ``task_db_session`` and delegate the whole pipeline
 (TaskRun binding, scan-window policy, the five stages, TaskRun
 finalize, analyzer dispatch) to the orchestration module; the
@@ -16,8 +16,8 @@ from typing import Any
 
 from src.core.celery_app import celery_app
 from src.db.session import task_db_session
+from src.orchestration.pipeline.session_build import run_full_build, run_hot_build
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
-from src.tasks._session_build_orchestration import run_full_build, run_hot_build
 
 
 @celery_app.task(bind=True, time_limit=3600)  # type: ignore[untyped-decorator]

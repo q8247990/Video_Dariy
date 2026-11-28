@@ -9,7 +9,7 @@ pipeline's media-layout helpers are wired through
 
 The only allowed monkey-patch against ``src`` internals is:
 
-* :func:`src.tasks._analyzer_orchestration.task_db_session` (DB-env
+* :func:`src.orchestration.pipeline.analyzer.task_db_session` (DB-env
   seam) — replaced once per test with a context manager that opens a
   Session against the migrated engine.
 """
@@ -34,6 +34,7 @@ from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
+from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
 from src.services.analysis import (
     ClaimGuards,
     get_or_create_checkpoint,
@@ -48,7 +49,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -81,7 +81,7 @@ def _base_action(postgres_migrated_engine, monkeypatch: pytest.MonkeyPatch) -> I
         finally:
             db.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
     try:
         yield
     finally:

@@ -202,7 +202,7 @@ def test_daily_summary_chat_carries_the_extras() -> None:
 
 
 def test_daily_summary_orchestration_derives_the_flag_from_the_provider(monkeypatch) -> None:
-    from src.tasks import _summarizer_orchestration as mod
+    from src.orchestration.pipeline import summarizer as mod
 
     captured: dict[str, Any] = {}
 

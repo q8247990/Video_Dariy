@@ -15,9 +15,9 @@ pattern to the summarizer cluster:
   ``llm_factory`` and calls the public Celery task entry
   (:func:`summarizer.generate_daily_summary_task.run` /
   :func:`summarizer.dispatch_scheduled_daily_summary_task.run`) or
-  the public orchestration entry
-  :func:`summarizer._summarizer_orchestration.run_dispatch_scheduled`
-  / :func:`summarizer._summarizer_orchestration.run_daily_summary_generation`
+   the public orchestration entry
+   :func:`src.orchestration.pipeline.summarizer.run_dispatch_scheduled`
+   / :func:`src.orchestration.pipeline.summarizer.run_daily_summary_generation`
   when the Celery wrapper does not expose the required parameter
   (e.g. deterministic ``now``, threshold override);
 
@@ -70,13 +70,14 @@ from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
-from src.services.dispatch.claim import create_pending_task_run
-from src.services.home_timezone import local_day_bounds
-from src.tasks import _summarizer_orchestration, summarizer
-from src.tasks._summarizer_orchestration import (
+from src.orchestration.pipeline import summarizer as _pipeline_summarizer
+from src.orchestration.pipeline.summarizer import (
     run_daily_summary_generation,
     run_dispatch_scheduled,
 )
+from src.services.dispatch.claim import create_pending_task_run
+from src.services.home_timezone import local_day_bounds
+from src.tasks import summarizer
 from tests.fakes.bootstrap_fakes import (
     FakeTaskDispatcher,
     ScriptedVisionGateway,
@@ -633,7 +634,7 @@ def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
     finally:
         db.close()
 
-    real_build_evidence = _summarizer_orchestration.build_evidence
+    real_build_evidence = _pipeline_summarizer.build_evidence
 
     def _commit_then_cancel(db: Any, **kwargs: Any) -> Any:
         db.commit()
@@ -651,7 +652,7 @@ def test_generate_daily_summary_cancel_terminalizes_committed_attempt(
         db.commit()
         return real_build_evidence(db, **kwargs)
 
-    monkeypatch.setattr(_summarizer_orchestration, "build_evidence", _commit_then_cancel)
+    monkeypatch.setattr(_pipeline_summarizer, "build_evidence", _commit_then_cancel)
 
     result = summarizer.generate_daily_summary_task.run("2026-03-13")
 

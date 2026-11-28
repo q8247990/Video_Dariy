@@ -22,13 +22,13 @@ from src.core.config import settings
 from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.models.video_source import VideoSource
+from src.orchestration.pipeline import session_build as _pipeline_session_build
 from src.services.maintenance.constants import (
     ANALYSIS_BASE_TIMEOUT_SECONDS,
     DAILY_SUMMARY_TIMEOUT_SECONDS,
     FULL_BUILD_TIMEOUT_SECONDS,
     HOT_BUILD_TIMEOUT_SECONDS,
 )
-from src.tasks import _session_build_orchestration
 
 # Imported purely for their @celery_app.task registration side-effects.
 _REGISTERED_TASK_MODULES = (src.tasks.session_build, src.tasks.summarizer)
@@ -94,7 +94,7 @@ def test_soft_time_limit_error_finalizes_build_task_run_as_failed(
         def _raise_soft_limit(*args: object, **kwargs: object) -> None:
             raise SoftTimeLimitExceeded()
 
-        monkeypatch.setattr(_session_build_orchestration, "run_hot", _raise_soft_limit)
+        monkeypatch.setattr(_pipeline_session_build, "run_hot", _raise_soft_limit)
         source = VideoSource(
             source_name="soft-limit-cam",
             camera_name="soft-limit-cam",
@@ -109,7 +109,7 @@ def test_soft_time_limit_error_finalizes_build_task_run_as_failed(
         source_id = int(source.id)
 
         with pytest.raises(SoftTimeLimitExceeded):
-            _session_build_orchestration.run_hot_build(db, source_id=source_id, queue_task_id="")
+            _pipeline_session_build.run_hot_build(db, source_id=source_id, queue_task_id="")
 
         build_log = (
             db.query(TaskRun)

@@ -70,7 +70,7 @@ class SealedSessionInfo:
     """One row of the analyzer-dispatch envelope.
 
     Consumed by the slim Celery task in
-    :func:`src.tasks._session_build_orchestration._dispatch_analysis_for_sealed`,
+    :func:`src.orchestration.pipeline.session_build._dispatch_analysis_for_sealed`,
     which loops over
     :attr:`SessionBuildResult.sealed_sessions` and calls the
     outbox dispatcher exactly once per row.

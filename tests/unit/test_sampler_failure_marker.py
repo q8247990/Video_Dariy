@@ -261,7 +261,7 @@ def analyzer_pg_env(
         finally:
             db.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
     try:
         yield postgres_migrated_engine
     finally:

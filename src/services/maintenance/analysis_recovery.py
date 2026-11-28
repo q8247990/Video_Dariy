@@ -21,7 +21,7 @@ Transaction ownership
 =====================
 
 This policy never calls ``commit()`` / ``rollback()`` on ``db``: the
-heartbeat orchestrator (:mod:`src.tasks._task_maintenance_orchestration`)
+heartbeat orchestrator (:mod:`src.orchestration.pipeline.maintenance`)
 owns the single sweep-wide commit, and the caller
 (:mod:`.running_lease_recovery` / :mod:`.unleased_recovery`) wraps each
 row's recovery in its own ``db.begin_nested()`` SAVEPOINT. The

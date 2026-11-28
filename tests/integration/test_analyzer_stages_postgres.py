@@ -11,7 +11,7 @@ pipeline's media-layout helpers are wired through
 
 The only allowed monkey-patches against ``src`` internals are:
 
-* :func:`src.tasks._analyzer_orchestration.task_db_session` (DB-env
+* :func:`src.orchestration.pipeline.analyzer.task_db_session` (DB-env
   seam) — replaced once per test with a context manager that opens a
   Session against the migrated engine;
 * ``analyze_session_task.retry`` (Celery runtime port for deadlock
@@ -52,6 +52,7 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
+from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
 from src.services.analysis import (
     PROVISIONAL_FRAMES_FINGERPRINT,
     LateWorkerFencingError,
@@ -65,7 +66,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks import _analyzer_orchestration  # noqa: F401
 from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -145,7 +145,7 @@ def _base_action(
         finally:
             db.close()
 
-    monkeypatch.setattr("src.tasks._analyzer_orchestration.task_db_session", _task_session)
+    monkeypatch.setattr("src.orchestration.pipeline.analyzer.task_db_session", _task_session)
     try:
         yield
     finally:
@@ -649,7 +649,7 @@ def test_no_long_checked_out_connection_during_llm_call(
     the engine pool reports **no** idle-in-transaction connection.
     The probe lives inside the scripted gateway's per-call
     side-effect hook (``on_call``), so the test does not touch any
-    internal ``_analyzer_orchestration`` symbol.
+    internal ``src.orchestration.pipeline.analyzer`` symbol.
     """
 
     with Session(postgres_migrated_engine) as db:
@@ -992,7 +992,7 @@ def test_image_mode_pre_sampler_claim_reaches_success_with_autoflush_off_on_post
             db.close()
 
     monkeypatch.setattr(
-        "src.tasks._analyzer_orchestration.task_db_session", _autoflush_off_task_session
+        "src.orchestration.pipeline.analyzer.task_db_session", _autoflush_off_task_session
     )
 
     video_file_path = tmp_path / "cam1.mp4"

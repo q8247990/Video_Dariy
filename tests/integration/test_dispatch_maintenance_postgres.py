@@ -95,7 +95,7 @@ def test_repeated_heartbeat_no_duplicate_or_state_corruption(
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     monkeypatch.setattr(
-        "src.tasks._task_maintenance_orchestration.task_db_session",
+        "src.orchestration.pipeline.maintenance.task_db_session",
         lambda: _task_db_session(factory),
     )
 
@@ -135,7 +135,7 @@ def test_expired_lease_recovered_exactly_once(
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     monkeypatch.setattr(
-        "src.tasks._task_maintenance_orchestration.task_db_session",
+        "src.orchestration.pipeline.maintenance.task_db_session",
         lambda: _task_db_session(factory),
     )
 
@@ -176,7 +176,7 @@ def test_heartbeat_terminalizes_daily_summary_attempt(
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     monkeypatch.setattr(
-        "src.tasks._task_maintenance_orchestration.task_db_session",
+        "src.orchestration.pipeline.maintenance.task_db_session",
         lambda: _task_db_session(factory),
     )
 
@@ -288,7 +288,7 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
 
     The ``datetime`` pin is a documented fallback — the missing-scan
     stage is gated on ``now.minute == 0`` and
-    :func:`src.tasks._task_maintenance_orchestration.run_heartbeat` reads
+    :func:`src.orchestration.pipeline.maintenance.run_heartbeat` reads
     :func:`datetime.datetime.now` directly (no time-source port is
     wired), so without the pin the sweep would silently no-op depending
     on wall-clock minute.
@@ -296,7 +296,7 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
     monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
     factory = sessionmaker(bind=postgres_migrated_engine, autocommit=False, autoflush=False)
     monkeypatch.setattr(
-        "src.tasks._task_maintenance_orchestration.task_db_session",
+        "src.orchestration.pipeline.maintenance.task_db_session",
         lambda: _task_db_session(factory),
     )
 
@@ -307,7 +307,7 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
         def now(cls, tz=None):  # type: ignore[override]
             return pinned_now
 
-    monkeypatch.setattr("src.tasks._task_maintenance_orchestration.datetime", _FixedDatetime)
+    monkeypatch.setattr("src.orchestration.pipeline.maintenance.datetime", _FixedDatetime)
 
     with Session(postgres_migrated_engine) as db:
         source = VideoSource(

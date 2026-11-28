@@ -20,13 +20,13 @@ from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
 from src.models.task_run import TaskRun
 from src.orchestration.home_profile.use_case_vision import generate_entity_appearance_use_case
+from src.orchestration.pipeline import summarizer as summarizer
+from src.orchestration.pipeline.summarizer import run_daily_summary_generation
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.qa.service import QAService
 from src.services import provider_runtime
 from src.services.analysis.execute import build_provider_client
 from src.services.llm_provider_tester import check_provider_connectivity
-from src.tasks import _summarizer_orchestration as summarizer
-from src.tasks._summarizer_orchestration import run_daily_summary_generation
 
 PLAINTEXT_API_KEY = "todo-7-plaintext-provider-key"
 

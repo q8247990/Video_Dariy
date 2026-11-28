@@ -1161,13 +1161,13 @@ def test_heartbeat_aggregates_results_no_branching(
     returned counters and the persisted
     :class:`AppRuntimeState.heartbeat_last_counters` row.
 
-    The :func:`src.tasks._task_maintenance_orchestration.datetime`
+    The :func:`src.orchestration.pipeline.maintenance.datetime`
     attribute is the only environmental patch the orchestrator exposes
     for time control (the heartbeat reads ``datetime.now(timezone.utc)``
     directly; there is no time-source indirection). The patch is the
     minimal seam noted by the audit for the ``now.minute == 0`` branch.
     """
-    import src.tasks._task_maintenance_orchestration as heartbeat_orchestration
+    import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
     from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
@@ -1311,7 +1311,7 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
     test above; documented in the audit as the only available seam: the
     heartbeat reads ``datetime.now`` directly.
     """
-    import src.tasks._task_maintenance_orchestration as heartbeat_orchestration
+    import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
     from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
@@ -1437,7 +1437,7 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
     still persist ``AppRuntimeState.heartbeat_last_counters`` (proof the
     outer transaction survived the savepoint rollback).
     """
-    import src.tasks._task_maintenance_orchestration as heartbeat_orchestration
+    import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
     from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState

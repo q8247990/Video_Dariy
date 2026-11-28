@@ -13,7 +13,7 @@ Helper names (``datetime``, ``dispatch_hot_builds``,
 ``mark_missing_video_files``, ...) are module-level imports called
 directly; tests that need to stub one monkeypatch the name in this
 module's namespace
-(``src.tasks._task_maintenance_orchestration.X``).
+(``src.orchestration.pipeline.maintenance.X``).
 """
 
 from __future__ import annotations

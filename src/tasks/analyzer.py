@@ -2,7 +2,7 @@
 
 The pipeline stages live in :mod:`src.services.analysis`, and the
 pipeline body (claim + plan + sub-chunk loop + finalize + failure
-handling) lives in :mod:`src.tasks._analyzer_orchestration`. This task
+handling) lives in :mod:`src.orchestration.pipeline.analyzer`. This task
 entry only:
 
 * builds the ``queue_task_id`` from the Celery request;
@@ -13,7 +13,7 @@ This module deliberately exposes **only** ``analyze_session_task``:
 the Celery registry name (``src.tasks.analyzer.analyze_session_task``)
 is the stable dispatch contract referenced by the outbox registry and
 the celery dispatcher. Pipeline helpers live in
-:mod:`src.tasks._analyzer_orchestration` and are called directly from
+:mod:`src.orchestration.pipeline.analyzer` and are called directly from
 there — tests inject an :class:`~src.services.analysis.contracts.AnalysisPorts`
 bundle via the application-layer holder
 (:func:`src.orchestration.container_holder.set_analysis_ports_for_tests`)
@@ -27,9 +27,9 @@ from typing import Any
 from src.core.celery_app import celery_app
 from src.db.session import task_db_session
 from src.orchestration.container_holder import get_analysis_ports
+from src.orchestration.pipeline.analyzer import run_session_analysis
 from src.services.analysis.contracts import DEADLOCK_MAX_RETRIES
 from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
-from src.tasks._analyzer_orchestration import run_session_analysis
 
 
 @celery_app.task(bind=True, max_retries=DEADLOCK_MAX_RETRIES)  # type: ignore[untyped-decorator]
