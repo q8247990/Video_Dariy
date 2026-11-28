@@ -86,10 +86,14 @@ echo "[2/8] 构建 frontend 镜像: ${FRONTEND_IMAGE}"
 docker build -t "${FRONTEND_IMAGE}" "${ROOT_DIR}/frontend"
 
 echo "[3/8] 构建 sampler 镜像: ${SAMPLER_IMAGE}"
-docker build -t "${SAMPLER_IMAGE}" "${ROOT_DIR}/sampler"
+# Repo-root context (todo 61): sampler/Dockerfile COPYs the shared
+# packages/frame_sampling_contract tree with repo-root relative paths,
+# so `docker build ./sampler` no longer works.
+docker build -t "${SAMPLER_IMAGE}" -f "${ROOT_DIR}/sampler/Dockerfile" "${ROOT_DIR}"
 
 echo "[4/8] 生成纯镜像部署文件"
 sed \
+  -e "s|^# 生产部署用，使用预构建的 ghcr.io 镜像，无需本地 build。|# 离线交付包：镜像来自本目录 images/ 下 docker load 导入的本地镜像，无需 build，也不能联网拉取。|" \
   -e "s|^    image: ghcr.io/q8247990/video_dariy/backend:.*$|    image: ${BACKEND_IMAGE}|" \
   -e "s|^    image: ghcr.io/q8247990/video_dariy/frontend:.*$|    image: ${FRONTEND_IMAGE}|" \
   -e "s|^    image: ghcr.io/q8247990/video_dariy/sampler:.*$|    image: ${SAMPLER_IMAGE}|" \
@@ -207,6 +211,19 @@ echo "[8/8] 校验交付包"
 
 if [[ ! -f "${PACKAGE_DIR}/docker-compose.yml" ]]; then
   echo "错误: 交付包缺少 docker-compose.yml" >&2
+  exit 1
+fi
+
+# 离线交付包必须纯 image 启动（目标机无源码可 build），且 sampler 不带
+# profile 门（默认启动）。源头 docker-compose.release.yml 若被改回
+# build:/profiles: 会在这里拦下，而不是静默交付一个跑不起来的包。
+if grep -Eq '^[[:space:]]*(build|profiles):' "${PACKAGE_DIR}/docker-compose.yml"; then
+  echo "错误: 交付包 docker-compose.yml 含 build: 或 profiles:（应纯 image 且 sampler 默认启动）" >&2
+  exit 1
+fi
+
+if ! grep -q '^  sampler:' "${PACKAGE_DIR}/docker-compose.yml"; then
+  echo "错误: 交付包 docker-compose.yml 缺少默认启动的 sampler 服务" >&2
   exit 1
 fi
 
