@@ -12,6 +12,45 @@
 
 ---
 
+<!-- breaking-changes:start -->
+## ⚠️ Breaking Changes & Upgrade Guide (2026-11 architecture refactor)
+
+The architecture refactor (wave-0..6) includes the following **breaking changes**.
+**No aliases were kept** for any old route or old field name:
+
+- **Route rename**: `GET /api/v1/tasks/logs` → `GET /api/v1/tasks/runs` (with
+  `DELETE /runs/{id}`, `POST /runs/{id}/stop`, `POST /runs/{id}/retry`). The old path now 404s.
+- **Removed set-default endpoints**: `POST /api/v1/providers/{id}/set-default-vision` and
+  `POST /api/v1/providers/{id}/set-default-qa` are gone. Use `PUT /api/v1/providers/{id}` with
+  `is_default_vision` / `is_default_qa` in the payload (single-field PUTs such as
+  `{"is_default_vision": true}` are supported).
+- **Business entity renames** (class / table / column / schema / frontend types all renamed):
+  - `TaskLog` → `TaskRun` (table `task_log` → `task_run`, migration `20261127_0031`)
+  - `ChatQueryLog` → `ChatQuery` (table `chat_query_log` → `chat_query`, migration `20261127_0032`)
+  - `LLMUsageLog` → `LLMUsage` (table `llm_usage_log` → `llm_usage`, migration `20261127_0033`)
+- **Two audit-only tables dropped** (explicitly exempted from backup by the project owner):
+  - `mcp_call_log` (migration `20261127_0034`): MCP call auditing now goes to the structured
+    JSON file logs
+  - `pipeline_transition_log` (migration `20261127_0035`): the state-machine trace now lives
+    inline in `TaskRun.detail_json["transition"]`, sharing the 7-day `TaskRun` retention window
+- **Unchanged**: the `/mcp` endpoint path and its auth (`X-MCP-Token` / HMAC); every other
+  `/api/v1` path, response envelope and business code; task / session status enums and the
+  state-machine semantics.
+
+**Upgrade runbook**:
+
+1. Take a **verified database backup** first:
+   `python3 -m scripts.backup_restore_db backup --database-url "$DATABASE_URL" --output /tmp/hm.dump`
+   then run `verify`. The two dropped audit tables are not backed up separately; if you need
+   their history, export them yourself before upgrading.
+2. Stop the old release and deploy the new code and images. Frontend and backend must ship in
+   the **same release** (there are no compatibility aliases).
+3. Run migrations: `python3 -m alembic upgrade head` (current head: `20261127_0035`).
+4. Restart all services and confirm `GET /readyz` passes and `GET /metrics` returns normally.
+5. Migrate external callers: point `/api/v1/tasks/logs` calls to `/api/v1/tasks/runs`, and
+   replace `set-default-*` calls with `PUT /providers/{id}` carrying `is_default_*` flags.
+<!-- breaking-changes:end -->
+
 ## What It Does
 
 - **Automatic video scanning** — Point it at your NAS video directory. The system discovers new recordings, deduplicates, and merges them into complete events by timeline.
@@ -101,14 +140,17 @@ After startup, go to "Settings → Model Connection" in the admin console and en
 
 ### Docker Compose Full-Stack Deployment (Recommended)
 
-`docker-compose.yml` includes the following services (4-container topology):
+`docker-compose.yml` includes the following services (5-container topology; `sampler` belongs
+to compose profile `sampler` and must be explicitly enabled with
+`docker compose --profile sampler up -d`):
 
 | Service | Description |
 |---------|-------------|
 | postgres | Application database |
 | redis | Celery message broker |
-| backend | FastAPI backend; supervisord runs uvicorn, two celery workers, beat, and the outbox publisher (see `supervisord.conf`) |
+| backend | FastAPI backend; supervisord runs uvicorn, two celery workers and beat (see `supervisord.conf`) |
 | frontend | React frontend + Nginx reverse proxy |
+| sampler | Process-external frame-sampling service (profile `sampler`; enabled for image-input mode, see `README.md` "Image input & frame sampling") |
 
 ```bash
 docker compose up --build -d    # Start
@@ -172,6 +214,16 @@ are stored as ciphertext only; responses return a mask. Keyless local vLLM provi
 | `LOG_DIR` | Per-process JSON file log directory; stdout remains enabled | Default `/data/logs`; keep aligned with the log volume mount |
 | `MCP_TOKEN` | MCP API authentication token | Configure when using MCP |
 
+> If `PLAYBACK_CACHE_ROOT` sits inside `VIDEO_ROOT_PATH`, the backend logs a non-fatal WARNING
+> at startup: merged playback caches would inflate the NAS video share. Keep
+> `PLAYBACK_CACHE_ROOT` on a local disk outside the video root.
+>
+> **Target playback-cache behaviour (wave-6; not yet implemented as of this writing)**: session
+> merged playback files will be generated under `PLAYBACK_CACHE_ROOT/session_merged` with a
+> 24-hour TTL and a 20GB total cap (LRU eviction beyond that). At that point a one-shot cleanup
+> command will be provided for legacy caches left under `VIDEO_ROOT_PATH/session_merged` by
+> older releases.
+
 ### Media Signed URLs and Expiry
 
 Media playback addresses (raw file streams, session merged streams, HLS manifests and
@@ -198,7 +250,15 @@ instants via `AT TIME ZONE 'Asia/Shanghai'`.
 - **Downgradable but destructive (back up anyway)**: `20260826_0017` (FK deletion-policy
   rewrite; aborts if orphaned references exist), `20260923_0025` (drop importance_level),
   `20260928_0026` (status CHECK constraints + pending→open normalization), `20260928_0027`
-  (drop the unused `video_source_runtime_state` table).
+  (drop the unused `video_source_runtime_state` table), `20261125_0030` (webhook feature
+  retirement; downgrade only rebuilds empty tables, data is unrecoverable), `20261127_0034` and
+  `20261127_0035` (drop the two audit-only tables; downgrade only rebuilds empty tables, and
+  they were explicitly exempted from backup; export them yourself if you need the history).
+- **Full-rename migrations (keep every row and sequence value; downgrade is the exact inverse)**:
+  `20261127_0031` / `20261127_0032` / `20261127_0033` rename `task_log` / `chat_query_log` /
+  `llm_usage_log` to `task_run` / `chat_query` / `llm_usage` (tables, columns, indexes,
+  constraints and sequences; see the Breaking Changes section at the top). New code only knows
+  the new names, so frontend and backend must upgrade together. Current head: `20261127_0035`.
 
 After any failed migration or rotation, restoring that backup is the only recovery path.
 
@@ -228,21 +288,23 @@ python3 -m scripts.backup_restore_db restore --database-url "<temp-db-url>" --du
   actual host log directory before installing it as `/etc/logrotate.d/video-dairy`; run
   logrotate hourly for timely size-based rotation. For a release volume, locate the host
   path with `docker volume inspect <project>_log_data`.
-- **Correlation**: the outbox `event_id` is the correlation key. The FastAPI middleware
-  assigns an `X-Request-ID`; scheduling logs, the outbox publish log, and the Celery worker
-  log (`task_id == event_id`) carry the same `correlation_id`, so a single id retrieves the
-  whole API → outbox → worker chain.
+- **Correlation**: the pre-seeded Celery `task_id` is the correlation key. The FastAPI
+  middleware assigns an `X-Request-ID`; scheduling logs, delivery-ledger logs, and the Celery
+  worker log (`task_id == delivery event_id`) carry the same `correlation_id`, so a single id
+  retrieves the whole API → broker → worker chain.
 - **Delivery semantics**: **at-least-once**, never exactly-once. Duplicate publishes are
   possible and the consumer-side `bind_or_create_running_task_run` idempotency short-circuit
   is the defence.
 - **Health and metrics**: `/livez` (liveness), `/readyz` (DB + Redis + alembic head), and
-  `GET /metrics` (JSON: outbox lag/failure counts, task-recovery counters, checkpoint
+  `GET /metrics` (JSON: delivery-ledger lag/failure counts, task-recovery counters, checkpoint
   progress for running analyses).
-- **Transactional outbox and task lifecycle**: `TaskRun` owns the business run lifecycle,
-  `OutboxEvent` owns the publish intent (1:1, committed atomically), and a standalone
-  publisher process drives the broker. `DailySummaryGenerationAttempt` records daily-summary
-  attempts (append-only); `PipelineTransitionLog` is an append-only pipeline state-machine
-  audit that survives the 7-day `TaskRun` cleanup.
+- **Delivery ledger and task lifecycle**: `TaskRun` owns the business run lifecycle,
+  `TaskDelivery` owns the broker publish intent (1:1, committed in the same transaction as the
+  business writes, published right after commit, and heartbeat reconciliation republishes
+  failures; see ADR 0013). `DailySummaryGenerationAttempt` records daily-summary attempts
+  (append-only); the pipeline state-machine trace is stored inline in
+  `TaskRun.detail_json["transition"]` (`from` / `to` / `reason` / `source`, written in the same
+  transaction as the CAS) and follows the 7-day `TaskRun` retention window.
 
 ### Partial Analysis and Checkpoint Resume
 
@@ -251,7 +313,7 @@ During analysis, progress for each sub-chunk is persisted to a durable
 input fingerprint, state, event payload, token usage, and error). On mid-run failure the
 session enters `PARTIAL`; a rerun resumes from the first non-success checkpoint and never
 re-charges successful chunks. Token usage is attributed per session + checkpoint in
-`LLMUsageLog`. Daily summaries, Q&A, and MCP consume only sessions with
+`LLMUsage`. Daily summaries, Q&A, and MCP consume only sessions with
 `analysis_status == 'success'`.
 
 ### Source File Lifecycle and Deletion Policy
@@ -313,18 +375,22 @@ Video Directory → VideoSource → VideoFile → VideoSession → EventRecord �
 .
 ├── src/
 │   ├── adapters/             # Vendor directory parsers (e.g. xiaomi_parser)
-│   ├── api/                  # FastAPI routes and dependencies
-│   │   └── mcp/              # MCP server and tool implementations
-│   ├── orchestration/          # Orchestration, QA, MCP, prompt assembly
-│   ├── core/                 # Configuration, security, Celery
-│   ├── db/                   # Session / Alembic initialization
-│   ├── infrastructure/       # Task dispatch, LLM gateway adapters
-│   ├── models/               # SQLAlchemy models
+│   ├── api/                  # FastAPI routes, pagination, dependencies
+│   │   └── mcp/              # MCP server and tool implementations (/mcp entry)
+│   ├── orchestration/        # Application orchestration: pipeline task orchestration, QA, daily summary, composition root
+│   ├── contracts/            # Cross-layer command contracts (Pydantic)
+│   ├── ports/                # Outbound port Protocols (single definition site)
+│   ├── domain/               # Domain enums / errors / constants (zero-dependency leaf)
+│   ├── core/                 # Configuration, security, logging, Celery
+│   ├── db/                   # Database session and initialization
+│   ├── infrastructure/       # Task dispatch, LLM gateway, sampler client adapters
+│   ├── models/               # SQLAlchemy models (single Base and registration source)
 │   ├── providers/            # OpenAI-compatible client
 │   ├── schemas/              # Pydantic request / response models
-│   ├── services/             # Core business services
-│   └── tasks/                # Celery tasks
+│   ├── services/             # Core business rules (incl. provider_runtime single entry and observability)
+│   └── tasks/                # Thin Celery task wrappers (orchestration lives in orchestration/pipeline)
 ├── frontend/                 # Frontend project
+├── sampler/                  # Process-external frame-sampling service (standalone container)
 ├── alembic/                  # Database migrations
 ├── tests/                    # Unit / integration tests
 ├── docker-compose.yml
@@ -358,6 +424,7 @@ Python version: 3.10
 | POST | `/api/v1/tasks/{id}/build/full` | Full build |
 | POST | `/api/v1/tasks/analyze/{session_id}` | Manual analysis |
 | POST | `/api/v1/tasks/summarize` | Manual daily report generation |
+| GET | `/api/v1/tasks/runs` | Task run records list (renamed route; see Breaking Changes) |
 | POST | `/api/v1/chat/ask` | Natural language Q&A |
 | GET | `/api/v1/daily-summaries` | Daily report list |
 | POST | `/mcp` | MCP JSON-RPC endpoint |
@@ -374,7 +441,7 @@ python3 -m pytest -m postgres
 
 # Migration checks
 python3 -m alembic upgrade head
-python3 -m alembic heads   # expect 20261127_0031
+python3 -m alembic heads   # expect 20261127_0035
 
 # Code checks
 ruff check .

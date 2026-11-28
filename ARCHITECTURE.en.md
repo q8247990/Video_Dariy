@@ -37,7 +37,7 @@ The project is not a real-time stream processing system. It is an offline pipeli
                      v
              +-------------------+
              | PostgreSQL        |
-             | models + logs     |
+             | business facts    |
              +-------------------+
                      ^
                      |
@@ -98,20 +98,26 @@ Responsibility: Application orchestration layer.
 Sub-modules:
 
 - `orchestration/pipeline/`
-  - Defines command objects and orchestrators
-  - `PipelineOrchestrator` dispatches build, analysis, and daily report tasks
+  - Home of Celery task orchestration (`analyzer` / `session_build` / `summarizer` / `maintenance`)
+  - `src/tasks/*` only parse parameters and dispatch; the real orchestration lives here
+- `orchestration/tasks/`
+  - HTTP use cases for task control (analyze trigger, stop / retry, run-record deletion)
 - `orchestration/qa/`
-  - Q&A use cases, retrieval strategies, evidence compression, output DTOs
+  - Q&A use cases, agentic loop, retrieval strategies, output DTOs
 - `orchestration/query/`
   - Shared `HomeQueryService` plus the MCP/QA shared tool core `tool_service.py`
     (single dispatch `dispatch_tool`, single schema table `build_tool_specs`)
-- `orchestration/prompt/`
-  - Prompt compilation and context contract objects
+- `orchestration/daily_summary/`, `orchestration/summary_attempt/`, `orchestration/summary_publication/`
+  - Daily-summary attempt recording and atomic publication
+- `orchestration/auth/`, `orchestration/home_profile/`, `orchestration/llm_providers/`, `orchestration/system_config/`
+  - Orchestration use cases for the remaining business domains
+- Cross-layer command contracts live in `src/contracts/`, outbound port Protocols in `src/ports/`;
+  prompt assembly lives in `src/services/prompt_builder/`
 
 Characteristics:
 
 - This layer hosts "business orchestration logic" but is not a full DDD implementation; some core business rules still reside in `services`
-- `src/orchestration/bootstrap.py` is the composition root: `Container` + `bootstrap_production()` / `bootstrap_for_tests()` bind `infrastructure` adapters to `application.ports` Protocols; `api` / `mcp` / `tasks` obtain the dispatcher, LLM gateway, and Celery control surface through it
+- `src/orchestration/bootstrap.py` is the composition root: `Container` + `bootstrap_production()` / `bootstrap_for_tests()` bind `infrastructure` adapters to the Protocols in `src/ports`; `api` (including `api/mcp`) and `tasks` obtain the dispatcher, LLM gateway, and Celery control surface through it
 
 ### 4.4 `src/services/`
 
@@ -127,6 +133,12 @@ Key services:
 - `daily_summary/*`: Daily report preprocessing and output parsing
 - `home_profile.py`: Family profile context building
 - `dashboard/`: Dashboard statistics (`queries` / `presenter` split)
+- `provider_runtime.py`: single entry for provider selection / key decryption / gateway build
+  (`ProviderPurpose` declares lookup, capability checks and quota semantics per purpose;
+  there is no second hand-rolled build site in the repository)
+- `prompt_builder/`: single entry for business prompt assembly (QA / daily summary / vision
+  recognition / entity appearance / probe templates)
+- `observability/`: `/metrics` snapshot builders
 - `provider_selector.py`: Vision model / QA model selection
 - `video_source_validator.py`: Video directory validation
 
@@ -134,7 +146,10 @@ This is the most important layer in the current project, housing the majority of
 
 ### 4.5 `src/tasks/`
 
-Responsibility: Celery async execution layer.
+Responsibility: Celery async execution entry (thin wrappers, each task module under 80 lines:
+parameter parsing, task registration, DB transaction and delivery wiring only; the real
+orchestration lives in `src/orchestration/pipeline/` under `analyzer` / `session_build` /
+`summarizer` / `maintenance`).
 
 Key tasks:
 
@@ -171,8 +186,8 @@ Core entities:
 - `HomeProfile` / `HomeEntityProfile`: Family profile
 - `SystemConfig`: System-level configuration
 - `AppRuntimeState`: Runtime protection state, e.g., daily report dispatch guard
-- `ChatQueryLog`: Q&A query log
-- `McpCallLog`: MCP call log
+- `ChatQuery`: Q&A query record
+- `LLMUsage`: LLM token usage accounting
 
 ### 4.7 `src/db/`
 
@@ -182,9 +197,14 @@ Responsibility: Database infrastructure.
 - `init_db.py`: Alembic upgrade, default admin initialization, database availability retry,
   migration advisory lock
 - `readiness.py`: health-check implementation for `/livez` / `/readyz`
-- `metrics.py`: `/metrics` observability gauges (outbox lag/failures, task recovery,
-  checkpoint progress)
-- `base.py`: Model registration
+- `metrics.py`: legacy location of the `/metrics` snapshot builders (delivery-ledger lag /
+  failures, task recovery, checkpoint progress); the owning location is
+  `src/services/observability/metrics.py` (relocation finishing up; the observability package
+  is the target)
+
+> `Base` declaration and model registration are single-source: defined in
+> `src/models/base.py` and re-exported / registered by `src/models/__init__.py`; the former
+> `src/db/base.py` / `src/db/base_class.py` have been deleted.
 
 Migration conventions:
 
@@ -209,7 +229,7 @@ Key capabilities:
 - Token authentication
 - Session management
 - Tool listing and invocation
-- MCP call logging
+- MCP call auditing writes to the structured JSON file logs under `LOG_DIR`; nothing is stored in the database
 
 Implemented tools:
 
@@ -248,7 +268,7 @@ Nginx forwards `/api/`, `/mcp`, and `/health` to the backend.
 
 Core code:
 
-- `src/tasks/session_build.py`
+- `src/tasks/session_build.py` (thin wrapper) → `src/orchestration/pipeline/session_build.py`
 - `src/services/session_build/runner.py`
 - `src/adapters/xiaomi_parser.py`
 
@@ -273,16 +293,18 @@ Key rules:
 
 Core code:
 
-- `src/tasks/analyzer.py`
+- `src/tasks/analyzer.py` (thin wrapper) → `src/orchestration/pipeline/analyzer.py`
 - `src/services/session_analysis_video.py`
 - `src/services/video_analysis/output_parser.py`
 - `src/services/video_analysis/mapper.py`
+- `src/services/frame_sampling/` (image-input mode: input-mode decision, policy parsing, frame budget, fingerprint)
+- `sampler/` (process-external frame-sampling service, FastAPI, standalone container)
 
 Workflow:
 
 1. Tasks can only claim a session from `SEALED` state, transitioning it to `ANALYZING`
 2. Split by file: every video file in the session maps to exactly one sub-chunk / one LLM call — no merging, no splitting (the historical two-level 600s→60s chunking was removed)
-3. The LLM payload is fixed to `raw_mp4`: each single-file sub-chunk is sent as base64 with `media_io_kwargs.video.num_frames` for server-side uniform sampling (default 120; configurable per model service via `extra_config_json.num_frames`, range 1–600). The client no longer retains keyframe decoding, MAD/pHash, JPEG preprocessing, or cross-file concat.
+3. The LLM payload follows the provider's input mode: vision providers use `raw_mp4` (each single-file sub-chunk sent as base64 with `media_io_kwargs.video.num_frames` for server-side uniform sampling; default 120, configurable via `extra_config_json.num_frames`, range 1–600); image-only providers use the frame-sampling path (see "Visual input modes" below). The client no longer retains keyframe decoding, MAD/pHash, JPEG preprocessing, or cross-file concat.
 4. Build LLM prompt per sub-chunk (preserve sub-chunk offset; `base_offset_seconds = sub_chunk.start_offset_seconds`)
 5. Call OpenAI-compatible vision model (payload injected via `chat_completion(..., extra_body={...})`)
 6. The returned JSON is parsed and converted into multiple `EventRecord` entries (offsets are absolute session-time, non-negative)
@@ -300,7 +322,7 @@ Analysis and checkpoint/resume semantics:
   work key per session + analysis_run + sub_chunk, storing input fingerprint, state, event
   payload, token usage, and error). On mid-run failure the session enters `PARTIAL`; a rerun
   resumes from the first non-success checkpoint and never re-charges successful chunks. Token
-  usage is attributed per session + checkpoint in `LLMUsageLog`.
+  usage is attributed per session + checkpoint in `LLMUsage`.
 - The finalize step merges completed checkpoints into the session-visible event set; daily
   summaries, Q&A, and MCP consume only sessions with `analysis_status == 'success'`.
 
@@ -311,13 +333,30 @@ Additional mechanisms:
 - Deadlock retry and analysis status rollback
 - On failure, the raw model response summary fragments are preserved for debugging
 
+Visual input modes (`raw_mp4` / image frame sampling; decision recorded in ADR 0014, see the
+Chinese README "Image input & frame sampling" for the full parameter table):
+
+- **Mode decision**: `resolve_input_mode` reads `LLMProvider.extra_config_json.frame_sampling`;
+  the key present with `enabled` absent or `true` selects image mode, missing or malformed
+  config always falls back to video mode (never raises)
+- **Image data flow**: per-model sampling policy (`mode` of `uniform` / `dedupe` / `event` /
+  `keyframe`) → frame budget plan (`compute_frame_plan`) → out-of-process sampler
+  `POST /sample` → text/image interleaved payload (timestamp labels per frame) → output parsed
+  into the same `EventRecord` shape with offsets aligned to frame timestamps
+- **Same file granularity on both paths**: one file = one sub-chunk = one LLM call
+- **No fallback chain**: image mode hard-depends on the sampler; sampler failure makes the
+  per-file call fail and the session land in `PARTIAL` / `FAILED`, re-triggered manually via
+  `POST /api/v1/tasks/analyze/{session_id}`
+- **No second frame-extraction implementation in the backend process**: no ffmpeg decoding,
+  no cv2 / numpy in-process; decoding and JPEG encoding happen only inside the sampler
+
 ### 5.3 Daily Family Report Generation
 
 Core code:
 
-- `src/tasks/summarizer.py`
+- `src/tasks/summarizer.py` (thin wrapper) → `src/orchestration/pipeline/summarizer.py`
 - `src/services/summarizer/`
-- `src/orchestration/prompt/compiler.py`
+- `src/services/prompt_builder/compiler.py`
 
 Workflow:
 
@@ -351,7 +390,7 @@ Workflow:
 3. Builds the family-context / data-availability system prompt
 4. Agentic loop: the model issues tool calls (`get_data_availability` / `search_events` / `get_sessions` / `get_daily_summary`), up to 2 rounds
 5. Generates the final answer from the tool results
-6. Records a `ChatQueryLog` (with referenced events and sessions)
+6. Records a `ChatQuery` (with referenced events and sessions)
 
 Characteristics:
 
@@ -402,23 +441,26 @@ Model descriptions:
   - Structured daily summary result
 - `TaskRun`
   - Records task status, target, message, retries, and queue task ID (business run lifecycle)
-- `OutboxEvent` (transactional outbox, 1:1 with `TaskRun`)
+- `TaskDelivery` (delivery-intent ledger, 1:1 with `TaskRun`; heartbeat reconciliation republishes)
   - Records the publish intent: Celery task name, queue, payload, status
     (pending/publishing/published/failed), retries and lease
-  - The standalone publisher uses its `event_id` as the broker `task_id` (ADR 0011)
+  - The ledger's `event_id` is the pre-seeded broker `task_id`; publishing happens right
+    after commit and failures are retried by the heartbeat (ADR 0013)
 - `DailySummaryGenerationAttempt`
   - Append-only record of each daily-summary generation attempt per `summary_date`
     (including failure/timeout reasons)
-- `PipelineTransitionLog`
-  - Append-only audit of the pipeline state machine (`VideoSession` / `TaskRun`); survives
-    the 7-day `TaskRun` cleanup
 - `SessionAnalysisCheckpoint`
   - Analysis checkpoint-resume and progress; source of the `/metrics` checkpoint progress
 - `AppRuntimeState`
   - Runtime protection state; also stores heartbeat metric snapshots
     (`heartbeat_last_counters`)
-- `LLMUsageLog`
+- `LLMUsage`
   - LLM token usage accounting
+
+> State-machine trace: each legal `VideoSession` / `TaskRun` transition writes the latest
+> trace (`from` / `to` / `reason` / `source`) inline into `TaskRun.detail_json["transition"]`,
+> in the same transaction as the CAS, retained through the 7-day `TaskRun` cleanup window.
+> There is no dedicated state-machine audit table.
 
 ## 7. Deployment Architecture
 
@@ -459,7 +501,7 @@ compose profile `sampler`):
 - `backend` depends on `postgres` and `redis` health checks; `frontend` depends on the
   `backend` health check
 - Any process inside the `backend` container is auto-restarted by supervisord;
-  process-level health can be observed via `/metrics` (outbox lag, task recovery
+  process-level health can be observed via `/metrics` (delivery-ledger lag, task recovery
   counters) and `docker top hm_backend`
 - Restarting / recreating `backend` interrupts in-flight tasks: `acks_late` returns
   messages to the queue, and analysis checkpoint-resume guarantees no data loss and
@@ -476,6 +518,13 @@ Where:
 
 - `/data/videos`: Raw surveillance recordings
 - `/data/hls`: Session HLS playback cache
+
+> Target behaviour (wave-6; not implemented as of this writing): session merged playback
+> files will be generated under `PLAYBACK_CACHE_ROOT/session_merged` (local disk) with a
+> 24-hour TTL and a 20GB total cap (LRU eviction beyond that). Current releases still merge
+> into `VIDEO_ROOT_PATH/session_merged`; a one-shot controlled cleanup command for those
+> legacy NAS caches ships with that wave. Startup logs a WARNING when `PLAYBACK_CACHE_ROOT`
+> sits inside `VIDEO_ROOT_PATH`.
 
 ### 7.4 Environment Variables
 
@@ -499,6 +548,9 @@ Key environment variables:
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
 - `ENTITY_IMAGE_ROOT`
 - `SESSION_PLAYBACK_MODE`
+- `LOG_DIR` (default `/data/logs`; per-process JSON file logs for api / worker /
+  vision-worker / beat, stdout double-write; compose must mount the same path)
+- `METRICS_TOKEN` (empty by default; when set, `/metrics` requires the token)
 
 > Session analysis has no chunk/slice env vars anymore: `ANALYZER_SEGMENT_SECONDS` /
 > `ANALYZER_LLM_CHUNK_SECONDS` / `ANALYZER_VIDEO_KEYFRAME_*` were removed. The unit is the
@@ -550,8 +602,11 @@ Session analysis states (`analysis_status`) include:
 - `success`
 - `failed`
 
-`pipeline_state.py` centralizes legal `VideoSession` and `TaskRun` transitions and writes
-an append-only `PipelineTransitionLog` audit. Scan builds and task runs retain their own state sets.
+`pipeline_state.py` centralizes legal `VideoSession` and `TaskRun` transitions; the latest
+transition trace (`from` / `to` / `reason` / `source`) is written inline into
+`TaskRun.detail_json["transition"]` in the same transaction as the CAS and follows the
+7-day `TaskRun` retention window. There is no dedicated audit table. Scan builds and task
+runs retain their own state sets.
 
 The initial `analysis_status` is `open` (not `pending`; `pending` was only a stale column default,
 normalised to `open` by migration `20260928_0027`). The same migration adds DB CHECK constraints on
@@ -617,11 +672,12 @@ auth state and redirecting to the login page.
   `configure_logging()` (one-line JSON root handler), `RedactingJsonFormatter`, and
   `redact()` (scrubs secrets, connection strings, sensitive JSON values, and
   `VIDEO_ROOT_PATH` paths).
-- **Correlation**: the outbox `event_id` threads through the FastAPI middleware, scheduling
-  logs, the outbox publish log, and the Celery `task_prerun` signal, so a single id retrieves
-  the full API → outbox → worker chain.
+- **Correlation**: the pre-seeded Celery `task_id` (equal to the delivery ledger's
+  `event_id`) threads through the FastAPI `CorrelationMiddleware`, scheduling logs, delivery
+  logs, and the Celery `task_prerun` signal, so a single id retrieves the full
+  API → broker → worker chain.
 - **Health probes and metrics**: `/livez`, `/readyz` (DB + Redis + alembic head), and
-  `GET /metrics` (outbox lag/failures, task-recovery counters, checkpoint progress).
+  `GET /metrics` (delivery-ledger lag/failures, task-recovery counters, checkpoint progress).
 - **Backup/restore**: `scripts/backup_restore_db.py` provides checksummed
   backup / verify / restore for a verified backup before irreversible migrations.
 - **Migration serialization**: `init_db` serializes Alembic migration at container bootstrap
@@ -639,7 +695,7 @@ Common commands:
 python3 -m pytest tests/unit -q         # unit tests (DB cases use real PostgreSQL)
 python3 -m pytest -m postgres           # integration tests; also require real PostgreSQL (DATABASE_URL)
 python3 -m alembic upgrade head
-python3 -m alembic heads                # expect 20261127_0031
+python3 -m alembic heads                # expect 20261127_0035
 ruff check .
 ruff format --check src tests
 ```
@@ -657,8 +713,13 @@ Existing test coverage includes:
 ### Current Characteristics
 
 - The architecture is pragmatic, with a clear main trunk that facilitates rapid iteration
-- `api + services + tasks + models` is the actual core organizational pattern
-- The `application` layer has developed some abstraction around QA / MCP / pipeline
+- Fixed four-layer one-way dependency: `transport (api / mcp / tasks) -> orchestration ->
+  services -> models/db`; `core` / `domain` / `ports` / `contracts` are shared abstraction
+  layers that depend on no upper layer
+- MCP lives in `src/api/mcp` (the outbound HTTP transport surface); task orchestration
+  lives in `src/orchestration/pipeline/`
+- Provider selection / decryption / gateway build has exactly one entry:
+  `services/provider_runtime.py`
 - Frontend, backend, task system, media playback, and agent interfaces form a complete closed loop
 
 ### Recommendations

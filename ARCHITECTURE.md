@@ -37,7 +37,7 @@
                      v
              +-------------------+
              | PostgreSQL        |
-             | models + logs     |
+             | business facts    |
              +-------------------+
                      ^
                      |
@@ -99,22 +99,28 @@
 子模块：
 
 - `orchestration/pipeline/`
-  - 定义命令对象和编排器
-  - `PipelineOrchestrator` 用于派发构建、分析、日报等任务
+  - Celery 任务编排的归属地（`analyzer` / `session_build` / `summarizer` / `maintenance`）
+  - `src/tasks/*` 只做参数解析与薄调度，实际编排在这些模块里
+- `orchestration/tasks/`
+  - 任务控制 HTTP 用例（analyze 触发、stop / retry、删除运行记录）
 - `orchestration/qa/`
-  - 问答用例、检索策略、证据压缩、输出 DTO
+  - 问答用例、agentic loop、检索策略、输出 DTO
 - `orchestration/query/`
   - 共享查询服务 `HomeQueryService` 与 MCP/QA 共用的工具核心 `tool_service.py`
     （唯一执行分发 `dispatch_tool` 与唯一 schema 表 `build_tool_specs`）
-- `orchestration/prompt/`
-  - Prompt 编译与上下文合同对象
+- `orchestration/daily_summary/`、`orchestration/summary_attempt/`、`orchestration/summary_publication/`
+  - 日报生成的尝试记录与原子发布
+- `orchestration/auth/`、`orchestration/home_profile/`、`orchestration/llm_providers/`、`orchestration/system_config/`
+  - 各业务域的编排用例
+- 跨层命令契约在 `src/contracts/`，出站端口 Protocol 在 `src/ports/`；
+  Prompt 组装在 `src/services/prompt_builder/`
 
 特点：
 
 - 这里承载了“业务编排逻辑”，但不是完整 DDD；部分核心业务仍落在 `services` 中
 - `src/orchestration/bootstrap.py` 是组合根：`Container` + `bootstrap_production()` /
-  `bootstrap_for_tests()` 将 `infrastructure` 适配器绑定到 `application.ports` 的 Protocol，
-  `api` / `mcp` / `tasks` 经它注入调度器、LLM 网关与 Celery 控制面
+  `bootstrap_for_tests()` 将 `infrastructure` 适配器绑定到 `src/ports` 的 Protocol，
+  `api`（含 `api/mcp`）/ `tasks` 经它注入调度器、LLM 网关与 Celery 控制面
 
 ### 4.4 `src/services/`
 
@@ -130,6 +136,10 @@
 - `daily_summary/*`：日报预处理与输出解析
 - `home_profile.py`：家庭画像上下文构建
 - `dashboard/`：仪表盘统计（`queries` / `presenter` 分离）
+- `provider_runtime.py`：Provider 选择 / 解密 / build 的唯一入口（`ProviderPurpose` 按用途声明
+  lookup、能力校验与 quota 语义；全仓不再有第二处手工 build）
+- `prompt_builder/`：业务 Prompt 组装唯一入口（QA / 日报 / 视觉识别 / 实体外观 / 探针模板）
+- `observability/`：`/metrics` 指标快照
 - `provider_selector.py`：视觉模型 / QA 模型选择
 - `video_source_validator.py`：视频目录校验
 
@@ -137,7 +147,9 @@
 
 ### 4.5 `src/tasks/`
 
-职责：Celery 异步执行层。
+职责：Celery 异步执行入口（薄 wrapper，每个任务模块 <80 行：只做参数解析、任务注册、
+DB 事务与投递 wiring；实际编排在 `src/orchestration/pipeline/` 的 `analyzer` /
+`session_build` / `summarizer` / `maintenance` 中）。
 
 关键任务：
 
@@ -174,9 +186,8 @@
 - `HomeProfile` / `HomeEntityProfile`：家庭画像
 - `SystemConfig`：系统级配置
 - `AppRuntimeState`：运行时保护状态，如日报派发 guard
-- `ChatQueryLog`：问答记录
-- `McpCallLog`：MCP 调用日志
-- `LLMUsageLog`：LLM Token 用量记录
+- `ChatQuery`：问答记录
+- `LLMUsage`：LLM Token 用量记录
 - `TagDefinition`：标签定义
 - `EventTagRel`：事件与标签多对多关联
 
@@ -187,8 +198,11 @@
 - `session.py`：Engine / SessionLocal / get_db
 - `init_db.py`：Alembic 升级、默认管理员初始化、数据库可用性重试、迁移咨询锁
 - `readiness.py`：`/livez` / `/readyz` 的健康检查实现
-- `metrics.py`：`/metrics` 的可观测性指标（投递台账延迟/失败、任务恢复、checkpoint 进度）
-- `base.py`：模型注册
+- `metrics.py`：`/metrics` 指标快照的旧位置；归属地是 `src/services/observability/metrics.py`
+  （归位迁移收尾中，以 observability 包为目标）
+
+> `Base` 声明与模型注册是单源：定义在 `src/models/base.py`，由 `src/models/__init__.py`
+> 统一导出/注册；原 `src/db/base.py` / `src/db/base_class.py` 已删除。
 
 迁移约定：
 
@@ -213,7 +227,7 @@
 - Token 鉴权
 - Session 管理
 - 工具列表与调用
-- MCP 调用日志记录
+- MCP 调用审计写结构化 JSON 文件日志（`LOG_DIR` 下的进程日志），不再入库
 
 已实现工具包括：
 
@@ -252,7 +266,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 核心代码：
 
-- `src/tasks/session_build.py`
+- `src/tasks/session_build.py`（薄 wrapper）→ `src/orchestration/pipeline/session_build.py`
 - `src/services/session_build/runner.py`
 - `src/adapters/xiaomi_parser.py`
 
@@ -280,7 +294,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 核心代码：
 
-- `src/tasks/analyzer.py`
+- `src/tasks/analyzer.py`（薄 wrapper）→ `src/orchestration/pipeline/analyzer.py`
 - `src/services/session_analysis_video.py`
 - `src/services/video_analysis/output_parser.py`
 - `src/services/video_analysis/mapper.py`
@@ -308,7 +322,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 - 每个 sub-chunk 的处理进度写入持久化 `SessionAnalysisCheckpoint`（按
   session + analysis_run + sub_chunk 的唯一工作键，记录输入指纹、状态、事件载荷、Token
   用量与错误）。中途失败时 Session 进入 `PARTIAL` 状态；重跑会从第一个非 success 断点
-  继续，绝不重复计费成功分片。Token 用量按 session + checkpoint 归属到 `LLMUsageLog`。
+  继续，绝不重复计费成功分片。Token 用量按 session + checkpoint 归属到 `LLMUsage`。
 - 最终化阶段将已完成断点合并为 Session 可见事件集；日报、问答与 MCP 只消费
   `analysis_status == 'success'` 的 Session。
 
@@ -346,9 +360,9 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 
 核心代码：
 
-- `src/tasks/summarizer.py`
+- `src/tasks/summarizer.py`（薄 wrapper）→ `src/orchestration/pipeline/summarizer.py`
 - `src/services/summarizer/`
-- `src/orchestration/prompt/compiler.py`
+- `src/services/prompt_builder/compiler.py`
 
 流程：
 
@@ -382,7 +396,7 @@ Nginx 会将 `/api/`、`/mcp`、`/health` 转发到后端。
 3. 构建家庭上下文与数据范围的 system prompt
 4. Agentic loop：模型自主发起 tool call（`get_data_availability` / `search_events` / `get_sessions` / `get_daily_summary`），最多 2 轮
 5. 基于工具结果生成最终回答
-6. 记录 `ChatQueryLog`（含引用的事件与会话）
+6. 记录 `ChatQuery`（含引用的事件与会话）
 
 特点：
 
@@ -435,17 +449,19 @@ DailySummary 1 --- 1 summary_date
   - 记录任务状态、目标、消息、重试、队列任务 ID（业务运行生命周期）
 - `TaskDelivery`（派发意图台账，与 `TaskRun` 1:1；由心跳对账重发）
   - 记录发布意图：Celery 任务名、队列、payload、状态（pending/publishing/published/failed）、重试与租约
-  - 独立 publisher 进程以其 `event_id` 作为 broker `task_id`（ADR 0011）
+  - 台账 `event_id` 即预置的 broker `task_id`；提交后立即投递，失败由心跳对账重发（ADR 0013）
 - `DailySummaryGenerationAttempt`
   - 按 `summary_date` append-only 记录每次日报生成尝试（含失败/超时原因）
-- `PipelineTransitionLog`
-  - 管道状态机（`VideoSession` / `TaskRun`）的 append-only 审计，不随 `TaskRun` 7 天清理丢失
 - `SessionAnalysisCheckpoint`
   - 分析断点续跑与进度；`/metrics` 的 checkpoint 进度来源
 - `AppRuntimeState`
   - 运行时保护状态，另存 heartbeat 指标快照（`heartbeat_last_counters`）
-- `LLMUsageLog`
+- `LLMUsage`
   - LLM Token 用量归账
+
+> 状态机 trace：`VideoSession` / `TaskRun` 每次合法迁移把**最近一次** trace
+> （`from` / `to` / `reason` / `source`）内联写入 `TaskRun.detail_json["transition"]`，
+> 与 CAS 同事务落库，随 `TaskRun` 7 天清理窗口保留；不再有单独的状态机审计表。
 
 ## 7. 部署架构
 
@@ -498,6 +514,11 @@ DailySummary 1 --- 1 summary_date
 - `/data/videos`：原始监控录像
 - `/data/hls`：Session HLS 播放缓存
 
+> 目标行为（wave-6，写作时尚未落地）：Session 合并回放缓存将统一生成到
+> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），TTL 24 小时、总量上限 20GB（超限按 LRU
+> 清理）；当前版本合并文件仍生成在 `VIDEO_ROOT_PATH/session_merged`，升级后提供一次性清理
+> 旧 NAS 缓存的受控命令。`PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内时启动打印 WARNING。
+
 ### 7.4 环境变量
 
 关键环境变量如下：
@@ -520,6 +541,9 @@ DailySummary 1 --- 1 summary_date
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
 - `ENTITY_IMAGE_ROOT`
 - `SESSION_PLAYBACK_MODE`
+- `LOG_DIR`（默认 `/data/logs`；api / worker / vision-worker / beat 四进程 JSON 文件日志目录，
+  同时仍双写 stdout，compose 需挂载同一路径）
+- `METRICS_TOKEN`（默认为空；非空时 `/metrics` 要求携带该 token）
 > Session 分析已无切片相关环境变量：`ANALYZER_SEGMENT_SECONDS` /
 > `ANALYZER_LLM_CHUNK_SECONDS` / `ANALYZER_VIDEO_KEYFRAME_*` 均已删除。
 > 分析单位为视频文件（一文件一次 LLM 调用），文件真实时长在入库时由
@@ -569,7 +593,7 @@ Session 分析状态（`analysis_status`）主要包括：
 - `success`
 - `failed`
 
-`pipeline_state.py` 集中定义并执行 `VideoSession` 与 `TaskRun` 的合法状态迁移，同时写入 append-only 的 `PipelineTransitionLog` 审计。扫描构建与任务运行记录有各自的运行状态集合。
+`pipeline_state.py` 集中定义并执行 `VideoSession` 与 `TaskRun` 的合法状态迁移；最近一次迁移的 trace（`from` / `to` / `reason` / `source`）与 CAS 同事务内联写入 `TaskRun.detail_json["transition"]`，随 `TaskRun` 7 天清理窗口保留，不再有单独的审计表。扫描构建与任务运行记录有各自的运行状态集合。
 
 `analysis_status` 的初始态是 `open`（不是 `pending`；`pending` 只是历史上残留的列默认值，迁移 `20260928_0027` 已将其归并为 `open`）。同一迁移为 `video_session.analysis_status` 与 `task_run.status` 增加了数据库 CHECK 约束，非法状态无法写入。
 
@@ -660,7 +684,7 @@ Session 分析状态（`analysis_status`）主要包括：
 python3 -m pytest tests/unit -q         # 单元测试（数据库用例统一依赖真实 PostgreSQL）
 python3 -m pytest -m postgres           # 集成测试，同样需真实 PostgreSQL（DATABASE_URL）
 python3 -m alembic upgrade head
-python3 -m alembic heads                # 期望 20261127_0031
+python3 -m alembic heads                # 期望 20261127_0035
 ruff check .
 ruff format --check src tests
 ```
@@ -678,8 +702,10 @@ ruff format --check src tests
 ### 当前特点
 
 - 架构偏实用主义，主干清晰，便于快速迭代
-- `api + services + tasks + models` 是当前真实的核心组织方式
-- `application` 层已经在 QA / MCP / pipeline 上形成一定抽象
+- 固定四层单向依赖：`transport（api / mcp / tasks）-> orchestration -> services -> models/db`；
+  `core` / `domain` / `ports` / `contracts` 是共享抽象层，不依赖任何上层
+- MCP 归入 `src/api/mcp`（对外 HTTP 传输面）；任务编排在 `src/orchestration/pipeline/`
+- Provider 选择 / 解密 / build 只有 `services/provider_runtime.py` 一个入口
 - 前后端、任务系统、媒体回放和 Agent 接口已经形成完整闭环
 
 ### 建议关注点

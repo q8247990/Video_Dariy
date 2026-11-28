@@ -12,6 +12,39 @@
 
 ---
 
+<!-- breaking-changes:start -->
+## ⚠️ Breaking Changes 与升级指南（2026-11 架构重构）
+
+本次架构重构（wave-0..6）包含以下**破坏性变更**，**未保留任何旧路由 / 旧字段 alias**：
+
+- **路由改名**：`GET /api/v1/tasks/logs` → `GET /api/v1/tasks/runs`（配套
+  `DELETE /runs/{id}`、`POST /runs/{id}/stop`、`POST /runs/{id}/retry`）。旧路径直接 404。
+- **删除 set-default 专用端点**：`POST /api/v1/providers/{id}/set-default-vision` 与
+  `POST /api/v1/providers/{id}/set-default-qa` 已删除；改用
+  `PUT /api/v1/providers/{id}` 并在 payload 中携带 `is_default_vision` / `is_default_qa`
+  （支持单字段 PUT，例如 `{"is_default_vision": true}`）。
+- **业务实体改名**（类 / 表 / 列 / schema / 前端类型同步）：
+  - `TaskLog` → `TaskRun`（表 `task_log` → `task_run`，迁移 `20261127_0031`）
+  - `ChatQueryLog` → `ChatQuery`（表 `chat_query_log` → `chat_query`，迁移 `20261127_0032`）
+  - `LLMUsageLog` → `LLMUsage`（表 `llm_usage_log` → `llm_usage`，迁移 `20261127_0033`）
+- **删除两张纯审计表**（用户明确豁免、**不做备份**）：
+  - `mcp_call_log`（迁移 `20261127_0034`）：MCP 调用审计改写入结构化 JSON 文件日志
+  - `pipeline_transition_log`（迁移 `20261127_0035`）：状态机 trace 仅保留
+    `TaskRun.detail_json["transition"]`，随 `TaskRun` 的 7 天清理窗口
+- **不变**：`/mcp` 入口路径与鉴权（`X-MCP-Token` / HMAC）不变；`/api/v1` 其余路径、
+  响应信封与业务码不变；任务 / Session 状态枚举与状态机语义不变。
+
+**升级 runbook**：
+
+1. 先做**已验证的数据库备份**：`python3 -m scripts.backup_restore_db backup --database-url "$DATABASE_URL" --output /tmp/hm.dump`
+   并 `verify`（两张被删审计表不单独备份；如需保留历史 MCP / 状态机审计，请在升级前自行导出这两张表）。
+2. 停止旧版本服务，部署新版本代码与镜像（前后端需**同一发布**一起升级）。
+3. 执行迁移：`python3 -m alembic upgrade head`（当前 head：`20261127_0035`）。
+4. 重启全部服务，确认 `GET /readyz` 通过、`GET /metrics` 正常输出。
+5. 外部调用方迁移：把对 `/api/v1/tasks/logs` 与 `set-default-*` 的调用分别改为
+   `/api/v1/tasks/runs` 与 `PUT /providers/{id}`（携带 `is_default_*`）。
+<!-- breaking-changes:end -->
+
 ## 它能做什么
 
 - **自动扫描录像** — 指向你的 NAS 视频目录，系统自动发现新录像、去重入库、按时间合并为完整事件
@@ -237,6 +270,11 @@ python3 -c "from cryptography.fernet import Fernet; print('v1:' + Fernet.generat
 
 > 启动时若 `PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内，后端会打印 WARNING（非致命）——
 > 合并回放缓存会写满 NAS 视频盘。请将 `PLAYBACK_CACHE_ROOT` 配置在视频根目录之外。
+>
+> **回放缓存目标行为（wave-6，本文档写作时尚未落地）**：Session 合并回放缓存将统一生成到
+> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），带 TTL 24 小时与 20GB 总量上限（超限按
+> LRU 清理）；届时旧版本遗留在 `VIDEO_ROOT_PATH/session_merged` 的 NAS 缓存会提供一次性
+> 受控清理命令。运维上现在就该把 `PLAYBACK_CACHE_ROOT` 指到视频根目录之外的本地盘。
 | `MCP_TOKEN` | MCP 接口鉴权 Token | 需要 MCP 时配置 |
 | `DEFAULT_LOCALE` | 界面语言（zh-CN / en-US） | 默认 zh-CN |
 | `SESSION_PLAYBACK_MODE` | 回放模式（`merged_stream` / `direct_file` / `hls_index_only`） | 默认 merged_stream |
@@ -281,7 +319,15 @@ python3 -c "from cryptography.fernet import Fernet; print('v1:' + Fernet.generat
   （pipeline_transition_log）、`20260904_0022`（删除 webhook event_types_json）。
 - **可 downgrade 但属破坏性变更（同样先备份）**：`20260826_0017`（外键删除策略改写，遇孤儿
   引用会中止迁移）、`20260923_0025`（删除 importance_level）、`20260928_0026`（状态 CHECK 约束 +
-  pending→open 归并）、`20260928_0027`（删除未使用的 video_source_runtime_state 表）。
+  pending→open 归并）、`20260928_0027`（删除未使用的 video_source_runtime_state 表）、
+  `20261125_0030`（下线 Webhook：downgrade 仅重建空表，数据无法恢复）、`20261127_0034` 与
+  `20261127_0035`（drop 两张纯审计表：downgrade 仅重建空表；用户明确豁免不做备份，如需保留
+  历史审计请升级前自行导出）。
+- **全量改名迁移（保留全部数据与 sequence，downgrade 为精确逆操作）**：`20261127_0031` /
+  `20261127_0032` / `20261127_0033` 分别把 `task_log` / `chat_query_log` / `llm_usage_log`
+  重命名为 `task_run` / `chat_query` / `llm_usage`（表、列、索引、约束、sequence 一并改名；
+  详见文首 Breaking Changes）。新版代码只认新名，前后端须同一发布一起升级。当前 head：
+  `20261127_0035`。
 
 这些迁移或任何轮换操作失败后，唯一恢复路径是还原该备份。
 
@@ -320,8 +366,8 @@ python3 -m scripts.backup_restore_db restore --database-url "<临时库url>" --d
 - **派发意图台账与任务生命周期**：`TaskRun` 承担业务运行生命周期，
   `TaskDelivery` 承担 broker 投递意图（1:1，与业务写入同事务落库，提交后立即投递，
   失败由心跳对账重发；见 ADR 0013）。`DailySummaryGenerationAttempt` 按日记录日报生成尝试（
-  append-only），`PipelineTransitionLog` 记录管道状态机审计（不随
-  `TaskRun` 7 天清理丢失）。
+  append-only）；管道状态机 trace 内联在 `TaskRun.detail_json["transition"]`
+  （`from` / `to` / `reason` / `source` 四字段，与 CAS 同事务写入，随 `TaskRun` 的 7 天清理窗口保留）。
 
 ### 部分分析与断点续跑
 
@@ -329,7 +375,7 @@ Session 分析过程会将每个 sub-chunk 的分析进度写入持久化的
 `SessionAnalysisCheckpoint`（按 session + analysis_run + sub_chunk 的唯一工作键，记录
 输入指纹、状态、事件载荷、Token 用量与错误）。中途失败时 Session 进入 `PARTIAL` 状态，
 重跑会从第一个非 success 的断点继续，绝不重复计费已成功的分片。Token 用量按
-session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
+session + checkpoint 归属到 `LLMUsage`。日报、问答与 MCP 只消费
 `analysis_status == 'success'` 的 Session。
 
 ### 源文件生命周期与删除策略
@@ -387,18 +433,22 @@ session + checkpoint 归属到 `LLMUsageLog`。日报、问答与 MCP 只消费
 .
 ├── src/
 │   ├── adapters/             # 厂商目录解析适配（如 xiaomi_parser）
-│   ├── api/                  # FastAPI 路由与依赖
-│   │   └── mcp/              # MCP 服务与工具实现
-│   ├── orchestration/          # 应用编排、QA、MCP、Prompt 组装
-│   ├── core/                 # 配置、安全、Celery
-│   ├── db/                   # Session / Alembic 初始化
-│   ├── infrastructure/       # 任务派发、LLM 网关适配
-│   ├── models/               # SQLAlchemy 模型
+│   ├── api/                  # FastAPI 路由、分页、鉴权依赖
+│   │   └── mcp/              # MCP 服务与工具实现（/mcp 入口）
+│   ├── orchestration/        # 应用编排：pipeline 任务编排、QA、日报、组合根
+│   ├── contracts/            # 跨层命令契约（Pydantic）
+│   ├── ports/                # 出站端口 Protocol（单一定义处）
+│   ├── domain/               # 领域枚举 / 错误 / 常量（零依赖叶层）
+│   ├── core/                 # 配置、安全、日志、Celery
+│   ├── db/                   # 数据库 Session 与初始化
+│   ├── infrastructure/       # 任务派发、LLM 网关、采样器客户端适配
+│   ├── models/               # SQLAlchemy 模型（Base 与注册单源）
 │   ├── providers/            # OpenAI 兼容客户端
 │   ├── schemas/              # Pydantic 请求 / 响应模型
-│   ├── services/             # 核心业务服务
-│   └── tasks/                # Celery 任务
+│   ├── services/             # 核心业务规则（含 provider_runtime 单入口与 observability）
+│   └── tasks/                # Celery 任务薄 wrapper（编排在 orchestration/pipeline）
 ├── frontend/                 # 前端工程
+├── sampler/                  # 进程外抽帧服务（独立容器）
 ├── alembic/                  # 数据库迁移
 ├── tests/                    # 单元测试 / 集成测试
 ├── docker-compose.yml
@@ -460,7 +510,7 @@ python3 -m pytest -m postgres
 
 # 迁移检查
 python3 -m alembic upgrade head
-python3 -m alembic heads   # 期望 20261127_0031
+python3 -m alembic heads   # 期望 20261127_0035
 
 # 代码检查
 ruff check .
