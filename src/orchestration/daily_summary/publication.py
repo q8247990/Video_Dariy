@@ -16,6 +16,15 @@ Both writes happen in the **caller's** transaction. The caller
 owns the commit; a ``rollback()`` between any two writes leaves zero
 rows behind, satisfying the atomicity contract.
 
+This module also carries the thin ``daily_summary`` persistence helper
+(:class:`DailySummaryRepository`) used by the publish flow: a single
+``upsert_for_date`` method (``INSERT … ON CONFLICT (summary_date)
+DO UPDATE … RETURNING id``) so the use case has one obvious entry
+point. The unique target is the ``summary_date`` ``UNIQUE`` constraint;
+a new generation for an already-published date is an explicit
+overwrite, not a separate row — the audit history lives in
+``daily_summary_generation_attempt``, not in ``daily_summary``.
+
 Failure / cancellation paths
 ============================
 
@@ -32,18 +41,19 @@ terminates the attempt and never deletes an already-published summary.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
+from src.models.daily_summary import DailySummary
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
-from src.orchestration.summary_attempt.state_machine import (
+from src.orchestration.daily_summary.attempt import (
     ACTIVE_STATUSES,
     DailySummaryAttemptStatus,
 )
-from src.orchestration.summary_publication.repository import DailySummaryRepository
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
 
 #: Stable fallback ``overall_summary`` for the empty-event day. The
 #: summarizer is free to override by supplying a non-empty
@@ -118,6 +128,101 @@ class PublishDailySummaryOutcome:
 
     summary_id: int
     attempt_status: DailySummaryAttemptStatus
+
+
+# ---------------------------------------------------------------------------
+# Persistence helper (``daily_summary`` upsert)
+# ---------------------------------------------------------------------------
+
+
+class DailySummaryRepository:
+    """SQLAlchemy bridge for ``daily_summary``.
+
+    Instances are cheap — they hold only the ``Session``. Use one per
+    task run / request / unit-test transaction; do not share across
+    threads because ``Session`` is not thread-safe.
+    """
+
+    def __init__(self, db_session: Session) -> None:
+        self._db = db_session
+
+    # ------------------------------------------------------------------
+    # Upsert (publish path)
+    # ------------------------------------------------------------------
+
+    def upsert_for_date(
+        self,
+        *,
+        summary_date: date,
+        summary_title: str,
+        overall_summary: str,
+        subject_sections_json: list[dict[str, Any]] | None,
+        attention_items_json: list[dict[str, Any]] | None,
+        event_count: int,
+        provider_id: int | None,
+        provider_name_snapshot: str | None,
+    ) -> int:
+        """Insert or update the ``daily_summary`` row for ``summary_date``.
+
+        The insert uses
+        ``INSERT … ON CONFLICT (summary_date) DO UPDATE … RETURNING id``.
+        The row is added to the caller's session but **not** committed;
+        the caller owns the transaction so the upsert, the attempt state
+        transition and the outbox enrollment share one commit.
+
+        Args:
+            summary_date: The date the summary covers.
+            summary_title: Caller-supplied title (already localized).
+            overall_summary: The prose body for the day.
+            subject_sections_json: Per-subject roll-up; ``None`` when
+                the summarizer had no events to map.
+            attention_items_json: Operator-facing attention list.
+            event_count: ``len(events)`` for the day; ``0`` for
+                the empty-day fallback path.
+            provider_id: The provider that produced the text; may be
+                ``None`` when the caller short-circuited the LLM.
+            provider_name_snapshot: The provider's display name at
+                generation time; preserved separately from the FK
+                because providers may be deleted.
+
+        Returns:
+            The ``id`` of the upserted ``daily_summary`` row.
+        """
+        now = datetime.now(tz=timezone.utc)
+        values: dict[str, Any] = {
+            "summary_date": summary_date,
+            "summary_title": summary_title,
+            "overall_summary": overall_summary,
+            "subject_sections_json": subject_sections_json,
+            "attention_items_json": attention_items_json,
+            "event_count": event_count,
+            "provider_id": provider_id,
+            "provider_name_snapshot": provider_name_snapshot,
+            "generated_at": now,
+        }
+        update_set: dict[str, Any] = {
+            "summary_title": values["summary_title"],
+            "overall_summary": values["overall_summary"],
+            "subject_sections_json": values["subject_sections_json"],
+            "attention_items_json": values["attention_items_json"],
+            "event_count": values["event_count"],
+            "provider_id": values["provider_id"],
+            "provider_name_snapshot": values["provider_name_snapshot"],
+            "generated_at": values["generated_at"],
+        }
+
+        stmt = (
+            postgresql_insert(DailySummary)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[DailySummary.summary_date],
+                set_=update_set,
+            )
+            .returning(DailySummary.id)
+        )
+        summary_id = self._db.execute(stmt).scalar_one()
+        self._db.flush()
+        return int(summary_id)
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +387,7 @@ def _upsert_summary(
 __all__ = [
     "EMPTY_DAY_FALLBACK_TEXT",
     "AttemptNotInValidStateError",
+    "DailySummaryRepository",
     "PublishDailySummaryCommand",
     "PublishDailySummaryOutcome",
     "publish_daily_summary",

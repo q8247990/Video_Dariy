@@ -39,8 +39,8 @@ from src.models.system_config import SystemConfig
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
-from src.orchestration.summary_attempt.state_machine import DailySummaryAttemptStatus
+from src.orchestration.daily_summary.attempt import DailySummaryAttemptStatus
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
 from src.services.summarizer import (
     SERIAL_SPLIT_PROMPT_THRESHOLD,
     build_evidence,

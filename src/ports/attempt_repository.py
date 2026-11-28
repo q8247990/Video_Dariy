@@ -3,7 +3,7 @@
 The summarizer stages need the attempt repository's transitions but must
 not import the application implementation. This Protocol is the shared
 type seam; the concrete repository in
-:mod:`src.orchestration.summary_attempt.repository` satisfies it
+:mod:`src.orchestration.daily_summary.attempt_repository` satisfies it
 structurally.
 
 The row shape is expressed through the domain-level

@@ -30,8 +30,8 @@ from src.db.session import task_db_session
 from src.domain.enums import TaskStatus, TaskType
 from src.models.task_run import TaskRun
 from src.orchestration.container_holder import get_container
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
-from src.orchestration.summary_publication import (
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
+from src.orchestration.daily_summary.publication import (
     AttemptNotInValidStateError,
     PublishDailySummaryCommand,
     publish_daily_summary,

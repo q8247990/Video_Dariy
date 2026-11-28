@@ -5,7 +5,7 @@ This module owns the persistence mechanics for
 :mod:`src.models.daily_summary_attempt` for the field / index
 contract). It is the *only* place that writes the ``status`` column,
 so the state machine in
-:mod:`src.orchestration.summary_attempt.state_machine` and the SQL
+:mod:`src.orchestration.daily_summary.attempt` and the SQL
 guards stay in lockstep.
 
 Responsibilities
@@ -22,7 +22,7 @@ Responsibilities
   ``mark_superseded`` — drive the state machine with conditional
   ``UPDATE … WHERE id = :id AND status IN (:legal_sources)``
   statements. The legal source set is derived from
-  :func:`~src.orchestration.summary_attempt.state_machine.allowed_sources_for`,
+  :func:`~src.orchestration.daily_summary.attempt.allowed_sources_for`,
   so an illegal transition (``claimed → succeeded``) matches zero rows
   and returns ``None`` instead of corrupting the history.
 - ``find_active_for_date`` / ``find_terminal_for_date`` /
@@ -67,10 +67,10 @@ from src.models.daily_summary_attempt import (
     ACTIVE_STATUS_PREDICATE,
     DailySummaryGenerationAttempt,
 )
-from src.orchestration.summary_attempt.errors import DailySummaryAttemptError
-from src.orchestration.summary_attempt.state_machine import (
+from src.orchestration.daily_summary.attempt import (
     ACTIVE_STATUSES,
     TERMINAL_STATUSES,
+    DailySummaryAttemptError,
     DailySummaryAttemptStatus,
     allowed_sources_for,
 )

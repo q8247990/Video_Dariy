@@ -12,8 +12,8 @@ from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
 from src.orchestration.pipeline.maintenance import make_daily_summary_terminal_callback
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
 from src.services.maintenance import recover_timed_out_tasks
 from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
 

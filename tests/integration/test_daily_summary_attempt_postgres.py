@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_run import TaskRun
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
 
 pytestmark = pytest.mark.postgres
 
