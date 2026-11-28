@@ -32,6 +32,7 @@ from src.services.dispatch.outbox import (
     retry_failed_deliveries,
 )
 from src.services.maintenance import (
+    cleanup_merged_playback_cache,
     cleanup_old_task_runs,
     dispatch_hot_builds,
     mark_missing_video_files,
@@ -159,6 +160,16 @@ def run_heartbeat() -> dict[str, int]:
                     except Exception:
                         logger.exception("Missing-file sweep failed; heartbeat continues")
                         missing_marked = 0
+                    # Filesystem-only sweep (no DB writes, hence no
+                    # SAVEPOINT). Its result reaches the structured JSON log
+                    # inside the policy; the persisted counter dict stays
+                    # the frozen dashboard contract.
+                    try:
+                        cleanup_merged_playback_cache(now)
+                    except Exception:
+                        logger.exception(
+                            "Merged playback cache cleanup failed; heartbeat continues"
+                        )
 
                 counters: dict[str, int] = {
                     "dispatched_hot": len(dispatched_hot),

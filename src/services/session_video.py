@@ -1,6 +1,12 @@
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from sqlalchemy.orm import Session
 
@@ -11,9 +17,18 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.services.ffmpeg_utils import run_ffmpeg_concat_to_file
 from src.services.media_signing import capability_url
 
+logger = logging.getLogger(__name__)
+
 
 class SessionVideoUnavailableError(ValueError):
     pass
+
+
+#: Namespace of the merged session playback cache under ``PLAYBACK_CACHE_ROOT``.
+#: The other two namespaces in that root are HLS manifests (``session_<id>/``)
+#: and sampled frame sets (``frames/``); the retention cleaner only ever
+#: touches this one directory.
+MERGED_CACHE_DIR_NAME = "session_merged"
 
 
 def resolve_video_file_path(video_file: VideoFile) -> Path | None:
@@ -197,18 +212,67 @@ def get_available_session_video_files(db: Session, session_id: int) -> list[Vide
     return available
 
 
-def get_merged_video_path(session_id: int) -> Path:
-    base_dir = Path(settings.VIDEO_ROOT_PATH)
-    if not base_dir.exists():
-        base_dir = Path("/tmp/video_dairy")
-    merged_dir = base_dir / "session_merged"
+def get_merged_cache_dir() -> Path:
+    """Return (creating if needed) the local-disk merged playback cache directory.
+
+    The merged cache lives in the ``session_merged`` namespace of
+    ``PLAYBACK_CACHE_ROOT`` — never under ``VIDEO_ROOT_PATH`` (the NAS share
+    must not be written to). Unlike the retired NAS layout there is no
+    ``/tmp`` fallback: every merged file must sit under one root so the
+    retention cleaner can see and bound it.
+    """
+    merged_dir = Path(settings.PLAYBACK_CACHE_ROOT) / MERGED_CACHE_DIR_NAME
     merged_dir.mkdir(parents=True, exist_ok=True)
-    return merged_dir / f"session_{session_id}.mp4"
+    return merged_dir
+
+
+def get_merged_video_path(session_id: int) -> Path:
+    return get_merged_cache_dir() / f"session_{session_id}.mp4"
+
+
+def _merged_cache_entry_ready(path: Path) -> bool:
+    """True when ``path`` is a complete cache entry (flock + tmp-rename make existence atomic)."""
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+@contextmanager
+def _merged_cache_lock(target_path: Path) -> Iterator[None]:
+    """Serialize merges for one target file across processes and threads.
+
+    ``flock`` is held on ``session_<id>.lock``; two racers would otherwise
+    both run ffmpeg and write the same ``.tmp.mp4``. The holder's tmp+rename
+    makes the entry appear atomically, so the waiter re-checks and returns.
+    """
+    lock_path = target_path.with_suffix(".lock")
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+def _touch_merged_cache_entry(path: Path) -> None:
+    """Refresh ``path``'s mtime as the merged cache's last-use clock.
+
+    Best-effort: the retention cleaner orders LRU eviction by mtime and its
+    grace window protects a file being streamed, but a failed touch must
+    never fail the playback request itself.
+    """
+    try:
+        os.utime(path, None)
+    except OSError as exc:
+        logger.debug("could not refresh merged cache entry %s: %s", path, exc)
 
 
 def ensure_merged_video(db: Session, session_id: int) -> str:
     target_path = get_merged_video_path(session_id)
-    if target_path.exists() and target_path.stat().st_size > 0:
+    if _merged_cache_entry_ready(target_path):
+        _touch_merged_cache_entry(target_path)
         return str(target_path)
 
     video_files = get_available_session_video_files(db, session_id)
@@ -220,5 +284,9 @@ def ensure_merged_video(db: Session, session_id: int) -> str:
     if len(source_paths) == 1:
         return source_paths[0]
 
-    run_ffmpeg_concat_to_file(source_paths, str(target_path))
-    return str(target_path)
+    with _merged_cache_lock(target_path):
+        if _merged_cache_entry_ready(target_path):
+            _touch_merged_cache_entry(target_path)
+            return str(target_path)
+        run_ffmpeg_concat_to_file(source_paths, str(target_path))
+        return str(target_path)

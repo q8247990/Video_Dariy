@@ -1,3 +1,28 @@
+"""Application settings — the single source of truth for env-driven config.
+
+Field names double as environment variable names (pydantic-settings reads
+them from the process environment and ``.env``). Notable storage / cache
+knobs:
+
+* ``VIDEO_ROOT_PATH``: the NAS video share scanned by the pipeline. The
+  application never writes into it.
+* ``PLAYBACK_CACHE_ROOT``: the **local-disk** cache root. Three namespaces
+  live under it: HLS manifests (``session_<id>/``), sampled frame sets
+  (``frames/``) and the merged session playback cache
+  (``session_merged/``). Startup logs a non-fatal WARNING when this root
+  sits inside ``VIDEO_ROOT_PATH`` (merged caches would inflate the NAS).
+* ``MERGED_CACHE_TTL_SECONDS``: idle TTL of merged session videos —
+  an entry is deleted when it has neither been produced nor streamed for
+  this long (streaming refreshes the entry's mtime). Default 86400 (24h).
+* ``MERGED_CACHE_MAX_BYTES``: total-size cap of the ``session_merged/``
+  namespace; over the cap the least-recently-used entries are evicted.
+  Default 21474836480 (20 GiB).
+* ``MERGED_CACHE_GRACE_SECONDS``: in-use guard — entries whose mtime is
+  fresher than this are never deleted by the TTL sweep or LRU eviction,
+  so a file being streamed / just produced survives. Default 1800 (30m);
+  keep it below the TTL for the two guards to agree.
+"""
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -66,6 +91,12 @@ class Settings(BaseSettings):
     ENTITY_IMAGE_ROOT: str = "/data/images"
     LOG_DIR: str = "/data/logs"
     SESSION_PLAYBACK_MODE: str = "merged_stream"
+
+    # Merged playback cache (PLAYBACK_CACHE_ROOT/session_merged): idle TTL,
+    # LRU size cap and the in-use grace window. See the module docstring.
+    MERGED_CACHE_TTL_SECONDS: int = 24 * 60 * 60
+    MERGED_CACHE_MAX_BYTES: int = 20 * 1024 * 1024 * 1024  # 20 GiB
+    MERGED_CACHE_GRACE_SECONDS: int = 30 * 60
 
     # Analysis
     ANALYSIS_LEASE_SECONDS: int = 300

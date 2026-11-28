@@ -28,7 +28,9 @@ Policy modules:
 * :mod:`.missing_file` — :func:`mark_missing_video_files`, the
   hourly reconciliation sweep.
 * :mod:`.retention` — :func:`cleanup_old_task_runs`, the 7-day
-  ``task_run`` retention cleanup.
+  ``task_run`` retention cleanup, plus
+  :func:`cleanup_merged_playback_cache`, the hourly TTL/LRU sweep of
+  the local merged playback cache.
 
 Each policy module is independently unit-testable; the existing
 ``tests/unit/test_task_maintenance.py`` is the load-bearing
@@ -48,7 +50,10 @@ from src.services.maintenance.constants import (
 )
 from src.services.maintenance.hot_scheduling import dispatch_hot_builds
 from src.services.maintenance.missing_file import mark_missing_video_files
-from src.services.maintenance.retention import cleanup_old_task_runs
+from src.services.maintenance.retention import (
+    cleanup_merged_playback_cache,
+    cleanup_old_task_runs,
+)
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import (
     recover_orphan_pending_tasks,
@@ -61,6 +66,7 @@ __all__ = [
     "DAILY_SUMMARY_TIMEOUT_SECONDS",
     "FULL_BUILD_TIMEOUT_SECONDS",
     "HOT_BUILD_TIMEOUT_SECONDS",
+    "cleanup_merged_playback_cache",
     "cleanup_old_task_runs",
     "dispatch_hot_builds",
     "mark_missing_video_files",
