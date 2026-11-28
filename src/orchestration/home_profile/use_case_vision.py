@@ -10,8 +10,10 @@ reusable from CLI / MCP entry points.
 
 The use case returns a plain dataclass carrying the HTTP response code
 (``0`` on success) and the resulting :class:`HomeEntityResponse` (or
-``None`` on failure), letting the endpoint stay a thin adapter between
-the dataclass and the FastAPI ``BaseResponse`` envelope.
+``None`` on failure), letting the endpoint stay a thin adapter between the
+dataclass and the FastAPI ``BaseResponse`` envelope. On success the use case
+commits the refreshed ``appearance_desc`` itself so the transport layer never
+issues Session writes.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ class GenerateEntityAppearanceResult:
 
     ``error_code`` follows the legacy business-code convention:
 
-    * ``0`` — success, ``entity`` carries the refreshed row
+    * ``0`` — success, ``entity`` carries the refreshed, committed row
     * ``4002`` — entity not found
     * ``4000`` — image has not been uploaded yet
     * ``5000`` — vision provider not configured, image read failure
@@ -153,10 +155,12 @@ def generate_entity_appearance_use_case(
         )
 
     entity.appearance_desc = result.strip()
+    entity_payload = entity_response_builder(entity)
+    db.commit()
     return GenerateEntityAppearanceResult(
         error_code=0,
         error_message="",
-        entity=entity_response_builder(entity),
+        entity=entity_payload,
     )
 
 
