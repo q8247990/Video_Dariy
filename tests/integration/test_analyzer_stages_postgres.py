@@ -15,10 +15,7 @@ The only allowed monkey-patches against ``src`` internals are:
   seam) — replaced once per test with a context manager that opens a
   Session against the migrated engine;
 * ``analyze_session_task.retry`` (Celery runtime port for deadlock
-  injection);
-* ``outbox_contracts._reset_emitted_event_ids_for_testing`` (authorized
-  test hook — listed for completeness even though no test in this file
-  uses it).
+  injection).
 """
 
 from __future__ import annotations

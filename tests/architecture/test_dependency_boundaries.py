@@ -1,28 +1,53 @@
-"""Architecture dependency boundary tests (Todo 2 — Wave 0 gate, locked at Todo 8).
+"""Architecture dependency boundary tests (Wave 0 gate; final matrix locked at Todo 58).
 
-This test module is the AST-driven, version-locked characterization of the
-target layered architecture described in ``.omo/plans/architecture-consolidation.md``
-(Wave 0, Todo 2). It exists **before** any structural cleanup and must stay
-green at every commit; it is the only guard that prevents new
-adapter-binding regressions from running code in.
+This test module is the machine-readable import matrix for the four-layer
+architecture defined in ``docs/adr/0018-target-architecture.md`` §4. Waves
+0-5 landed every structural move it guards (orchestration rename, ports /
+contracts / domain extraction, MCP into ``src/api/mcp``, thin endpoints and
+thin Celery wrappers, ``services/observability``, the frame-sampling leaf
+packages). From here the rules are a **fail-closed guardrail**: ``KNOWN_VIOLATIONS``
+is the empty tuple, and any newly introduced forbidden import must have its
+code fixed — registering a new exception row is forbidden.
 
-Layer rules enforced here:
+Rule inventory — **30 import rules + 2 ORM-write rules = 32 declarations**
+(Todo 58 final set). Every entry is pinned by name in
+``test_target_matrix_rule_names_and_allowlists`` and by
+``(source_root, target, owner)`` in ``test_rules_cover_all_target_layers``:
 
-==========================  ========================  =================================
-Source layer                Forbidden target module    Owner (per plan)
-==========================  ========================  =================================
-``src/api/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
-``src/api/mcp/**``              ``src.infrastructure.*``   Todo 6 (API/MCP use cases)
-``src/tasks/**``            ``src.infrastructure.*``   Todo 7 (Celery task DI)
-``src/services/**``         ``src.orchestration.*``      Todo 5 (composition root)
-``src/services/**``         ``src.infrastructure.*``   Todo 5 (composition root)
-``src/core/**``             ``src.db.session``         Todo 8 (boundary enforcement)
-==========================  ========================  =================================
-
-Todo 8 cleared the remaining ``KNOWN_VIOLATIONS`` rows; the table now
-acts as a guardrail — any new row requires the same justification a
-Wave 1 todo would, and ``test_no_remaining_violations`` asserts that
-the AST-detected violation set is the empty set.
+- ``src/api``: forbidden ``infrastructure`` / ``tasks`` / ``providers`` /
+  ``adapters`` (4 rules). The row's ``models`` / ``db`` cell is enforced as
+  zero Session-verb writes (``api_no_orm_writes``), not an import ban:
+  ``deps.py`` keeps the ``get_db`` DI wiring and pure ORM type annotations.
+- ``src/api/v1/endpoints``: no sibling-endpoint imports (ADR §2.2); router
+  aggregation lives outside this root (``src/api/v1/api.py``).
+- ``src/api/mcp``: forbidden ``src.api`` (a superset of the matrix's
+  ``api.deps`` / ``api.v1`` / ``api.pagination`` per ADR §2.3; self-imports
+  exempt), ``infrastructure``, ``tasks``, ``providers`` (4 rules); the
+  ``models`` / ``db`` cell rides the whole-``src/api`` ORM gate.
+- ``src/tasks``: forbidden ``infrastructure`` / ``api`` (2 rules); the
+  ``models`` / ``db`` cell is ``tasks_no_orm_writes`` (thin wrappers only
+  wire sessions / deliveries).
+- ``src/orchestration``: forbidden ``api`` (incl. ``api.mcp``) / ``tasks``;
+  ``infrastructure`` only from the composition root ``bootstrap.py`` (3 rules).
+- ``src/services``: forbidden ``orchestration`` / ``api`` / ``tasks`` /
+  ``infrastructure`` (4 rules).
+- ``src/core``: only ``src.core`` / ``src.domain`` + stdlib / 3rd-party;
+  ``core_no_db_session_import`` stays as the explicit ORM diagnostic (2 rules).
+- ``src/ports`` / ``src/contracts`` / ``src/domain``: deny-by-default leaf
+  allowlists — contracts+domain / domain / nothing (3 rules).
+- ``src/models``: allow ``domain`` + ``core`` only (models must not import
+  ``db`` — ADR §2.4 Base single-source).
+- ``src/db``: allow ``models`` + ``domain`` + ``core`` only (metrics moved to
+  ``services/observability`` in Wave 5).
+- ``src/schemas``: allow ``domain`` + ``core`` only (ADR §4 补充约定).
+- ``src/infrastructure``: downward-only allowlist (ports / contracts / domain
+  / core / models / db / services / providers; ``packages.*`` imports never
+  start with ``src.`` and are naturally allowed).
+- ``src/providers`` / ``src/adapters``: leaf library packages — ``core`` /
+  ``domain`` (+ ``contracts`` for providers) only (ADR §4: 不 import 任何上层).
+- ``src``: production never imports ``tests.*`` (whole-tree rule).
+- ``src/main.py``: operational probes exempt by placement (IS-3); the ORM
+  gates scan ``src/api`` + ``src/tasks`` only.
 
 Detection is AST-only (no grep/text matching) to dodge comment/docstring
 false positives, and walks every ``Import``/``ImportFrom`` node in the file —
@@ -30,14 +55,12 @@ including lazy imports inside functions and conditional branches — so a
 ``from src.infrastructure.foo import bar`` hidden behind ``if settings.FOO:``
 cannot hide.
 
-The target-matrix rules for ``orchestration`` / ``ports`` / ``contracts`` /
-``domain`` / ``infrastructure`` use the same AST scan as the earlier layer
-rules. A missing source root is skipped deliberately so future package
-declarations activate when the root appears. The API ORM detector is likewise
-AST-only and, since the Wave 4 endpoint migration closed out (Todo 52),
-fail-closed across the **whole** ``src/api`` tree via
-``test_api_orm_write_gate_is_whole_tree_zero_hits``: zero Session verbs
-(``query`` / ``add`` / ``commit`` / ``delete`` / ``flush`` / ``rollback``).
+The ORM-write detector (``_detect_orm_writes``) is likewise AST-only and
+fail-closed across the **whole** ``src/api`` (incl. ``src/api/mcp``) and
+``src/tasks`` trees via ``test_api_orm_write_gate_is_whole_tree_zero_hits``:
+zero Session verbs (``query`` / ``add`` / ``commit`` / ``delete`` / ``flush`` /
+``rollback``), established endpoint-by-endpoint in Wave 4 (Todo 52) and
+extended to ``src/tasks`` in Todo 58.
 ``test_no_new_orm_writes_introduced`` survives only as a redundant
 attribution layer; the tree gate is authoritative and must never be relaxed
 back to diff-only semantics.
@@ -120,6 +143,58 @@ RULES: tuple[BoundaryRule, ...] = (
             "binding Celery or LLM adapters directly from src/api is forbidden."
         ),
     ),
+    # ADR 0018 §4 src/api row, remaining forbidden cells. ``models`` / ``db``
+    # are deliberately NOT import-banned: deps.py keeps the ``get_db`` DI
+    # wiring and pure ORM type annotations, and that cell is enforced as
+    # zero Session-verb writes by api_no_orm_writes (fail-closed, whole tree).
+    BoundaryRule(
+        name="api_no_tasks_import",
+        source_root="src/api",
+        source_module_prefix="src.api",
+        target_module_prefix="src.tasks",
+        owner_todo="Todo 6",
+        description=(
+            "REST transports never import the Celery task container; dispatch "
+            "goes through orchestration use cases / TaskDispatcherPort."
+        ),
+    ),
+    BoundaryRule(
+        name="api_no_providers_import",
+        source_root="src/api",
+        source_module_prefix="src.api",
+        target_module_prefix="src.providers",
+        owner_todo="Todo 6",
+        description=(
+            "LLM clients bind in infrastructure/orchestration; importing "
+            "src.providers from src/api bypasses the provider single entry."
+        ),
+    ),
+    BoundaryRule(
+        name="api_no_adapters_import",
+        source_root="src/api",
+        source_module_prefix="src.api",
+        target_module_prefix="src.adapters",
+        owner_todo="Todo 6",
+        description=(
+            "Vendor directory parsers are consumed by services/session_build; "
+            "REST endpoints must not reach for them directly."
+        ),
+    ),
+    # ADR 0018 §2.2: endpoints are thin controllers and must not import each
+    # other. Router aggregation lives in src/api/v1/api.py (outside this
+    # source root); endpoints/__init__.py is empty, so no carve-outs.
+    BoundaryRule(
+        name="api_no_cross_endpoint_import",
+        source_root="src/api/v1/endpoints",
+        source_module_prefix="src.api.v1.endpoints",
+        target_module_prefix="src.api.v1.endpoints",
+        owner_todo="Todo 6",
+        description=(
+            "A src/api/v1/endpoints module must not import a sibling endpoint "
+            "module; shared HTTP helpers belong in deps / pagination / "
+            "presenters / services, not in another endpoint."
+        ),
+    ),
     BoundaryRule(
         name="mcp_no_infrastructure_import",
         source_root="src/api/mcp",
@@ -132,6 +207,28 @@ RULES: tuple[BoundaryRule, ...] = (
         ),
     ),
     BoundaryRule(
+        name="mcp_no_tasks_import",
+        source_root="src/api/mcp",
+        source_module_prefix="src.api.mcp",
+        target_module_prefix="src.tasks",
+        owner_todo="Todo 6",
+        description=(
+            "MCP is a read/ask transport; it must not dispatch Celery work by "
+            "importing the task container (orchestration owns dispatch)."
+        ),
+    ),
+    BoundaryRule(
+        name="mcp_no_providers_import",
+        source_root="src/api/mcp",
+        source_module_prefix="src.api.mcp",
+        target_module_prefix="src.providers",
+        owner_todo="Todo 6",
+        description=(
+            "LLM access for MCP goes through orchestration (HomeQueryService / "
+            "provider single entry), never a direct src.providers client."
+        ),
+    ),
+    BoundaryRule(
         name="tasks_no_infrastructure_import",
         source_root="src/tasks",
         source_module_prefix="src.tasks",
@@ -141,6 +238,17 @@ RULES: tuple[BoundaryRule, ...] = (
             "Celery task modules must obtain dispatcher / LLM gateway via "
             "the composition root (TaskDispatcherPort / LLMGatewayFactoryPort), "
             "not by importing src.infrastructure.* directly."
+        ),
+    ),
+    BoundaryRule(
+        name="tasks_no_api_import",
+        source_root="src/tasks",
+        source_module_prefix="src.tasks",
+        target_module_prefix="src.api",
+        owner_todo="Todo 7",
+        description=(
+            "The Celery entry-point layer is a sibling transport of REST/MCP; "
+            "importing src.api (incl. src.api.mcp) from src/tasks inverts it."
         ),
     ),
     BoundaryRule(
@@ -177,6 +285,20 @@ RULES: tuple[BoundaryRule, ...] = (
             "downward dependency on the entry-point layer."
         ),
     ),
+    # ADR 0018 §4 src/services row: the "forbid api" cell was the last
+    # services edge without a rule (IS-7 wording: services 不 import
+    # orchestration/api/tasks/infrastructure).
+    BoundaryRule(
+        name="services_no_api_import",
+        source_root="src/services",
+        source_module_prefix="src.services",
+        target_module_prefix="src.api",
+        owner_todo="Todo 5",
+        description=(
+            "Business rules must not import the transport layer; shared value "
+            "helpers live in src.core / src.domain, not behind src.api."
+        ),
+    ),
     BoundaryRule(
         name="core_only_domain_imports",
         source_root="src/core",
@@ -189,16 +311,20 @@ RULES: tuple[BoundaryRule, ...] = (
             "third-party packages, core-local modules, and domain leaf values."
         ),
     ),
+    # ADR 0018 §4 src/db row (allow models / domain / core), tightened from the
+    # services-only baseline after the Wave-5 metrics move to services/observability.
     BoundaryRule(
-        name="db_no_services_import",
+        name="db_only_models_domain_core_imports",
         source_root="src/db",
         source_module_prefix="src.db",
-        target_module_prefix="src.services",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.db", "src.models", "src.domain", "src.core"),
         owner_todo="Todo 8",
         description=(
-            "src/db owns session / readiness primitives; domain enums and "
-            "business constants belong in src.core so this layer never "
-            "imports src.services."
+            "src/db owns session / init / readiness primitives and may import "
+            "only persistence models, domain values, and core primitives; "
+            "services / api / orchestration / tasks / infrastructure / providers "
+            "are all upward dependencies."
         ),
     ),
     BoundaryRule(
@@ -214,26 +340,33 @@ RULES: tuple[BoundaryRule, ...] = (
             "in src.services."
         ),
     ),
+    # ADR 0018 §4 src/models row (allow domain / core): models must not import
+    # db (ADR §2.4 keeps Base single-sourced in models/base.py), services, or
+    # any transport / orchestration layer.
     BoundaryRule(
-        name="models_no_services_import",
+        name="models_only_domain_core_imports",
         source_root="src/models",
         source_module_prefix="src.models",
-        target_module_prefix="src.services",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.models", "src.domain", "src.core"),
         owner_todo="Todo 5",
         description=(
-            "ORM models may depend on core primitives only; business "
-            "services and crypto helpers live outside the persistence layer."
+            "ORM models may depend only on domain values and core primitives "
+            "(provider-key crypto lives in src.core); business services and "
+            "any upward layer are forbidden."
         ),
     ),
+    # ADR 0018 §4 补充约定: schemas depend only on domain / core (+ Pydantic).
     BoundaryRule(
-        name="schemas_no_services_import",
+        name="schemas_only_domain_core_imports",
         source_root="src/schemas",
         source_module_prefix="src.schemas",
-        target_module_prefix="src.services",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.schemas", "src.domain", "src.core"),
         owner_todo="Todo 5",
         description=(
-            "Request / response schemas must not import business services; "
-            "shared value helpers belong in src.core."
+            "Request / response schemas are pure transport DTOs; only domain "
+            "values and core primitives may be imported."
         ),
     ),
     BoundaryRule(
@@ -279,7 +412,7 @@ RULES: tuple[BoundaryRule, ...] = (
             "adapters; all other use cases receive ports from their caller."
         ),
     ),
-    # Wave 1 / todo 10 creates src/ports from src/orchestration/ports.
+    # src/ports (extracted from orchestration in Wave 1 / todo 10; rule live).
     # ``target=src`` plus exclusions is a deny-by-default allowlist: a new
     # internal dependency is forbidden unless ADR 0018 explicitly permits it.
     BoundaryRule(
@@ -294,7 +427,8 @@ RULES: tuple[BoundaryRule, ...] = (
             "contracts, and domain values are importable."
         ),
     ),
-    # Wave 1 / todo 10 creates src/contracts from orchestration/pipeline/commands.
+    # src/contracts (extracted from orchestration/pipeline/commands in Wave 1 /
+    # todo 10; rule live). Same deny-by-default pattern as ports.
     BoundaryRule(
         name="contracts_only_domain_imports",
         source_root="src/contracts",
@@ -307,8 +441,8 @@ RULES: tuple[BoundaryRule, ...] = (
             "types and domain values."
         ),
     ),
-    # Wave 2 / todo 27 creates src/domain; unlike the Wave 1 roots above, this
-    # rule intentionally stays dormant through the orchestration/ports rename.
+    # src/domain (created in Wave 2 / todo 27; rule live). Domain stays a zero
+    # internal-dependency leaf: unlike ports / contracts it grants no allowlist.
     BoundaryRule(
         name="domain_no_src_imports",
         source_root="src/domain",
@@ -352,7 +486,41 @@ RULES: tuple[BoundaryRule, ...] = (
             "dependencies that belong to the composition root only."
         ),
     ),
-    # Wave 2 / todo 11 moves the test doubles and the hermetic test
+    # ADR 0018 §4 补充约定: providers / adapters are leaf library packages
+    # consumed by services and infrastructure ("不 import 任何上层"). The
+    # providers → services probe-prompt import found at Todo 58 audit was
+    # fixed by moving the no-argument fallback into the gateway adapter.
+    BoundaryRule(
+        name="providers_only_core_domain_contracts_imports",
+        source_root="src/providers",
+        source_module_prefix="src.providers",
+        target_module_prefix="src",
+        excluded_target_subprefixes=(
+            "src.providers",
+            "src.core",
+            "src.domain",
+            "src.contracts",
+        ),
+        owner_todo="Todo 8",
+        description=(
+            "src/providers is an OpenAI-compatible HTTP client library; only "
+            "core / domain / contracts may be imported. Probe-message builders "
+            "stay in services/prompt_builder and are injected via the gateway."
+        ),
+    ),
+    BoundaryRule(
+        name="adapters_only_core_domain_imports",
+        source_root="src/adapters",
+        source_module_prefix="src.adapters",
+        target_module_prefix="src",
+        excluded_target_subprefixes=("src.adapters", "src.core", "src.domain"),
+        owner_todo="Todo 8",
+        description=(
+            "src/adapters parses vendor directory layouts as a pure library; "
+            "only core / domain may be imported."
+        ),
+    ),
+    # Wave 2 / todo 11 moved the test doubles and the hermetic test
     # container out of the production package into ``tests/fakes`` /
     # ``tests/support``. Production code must never import test code.
     BoundaryRule(
@@ -396,14 +564,31 @@ ORM_WRITE_RULES: tuple[OrmWriteRule, ...] = (
         # Todo 52 final verb set: the Wave 4 thinning removed every one of
         # these from src/api, so the whole-tree gate (see
         # test_api_orm_write_gate_is_whole_tree_zero_hits) is fail-closed.
+        # This rule's source_root covers src/api/mcp too (it sits under
+        # src/api), which is how the ADR §4 mcp row's models/db cell is gated.
         session_method_names=("query", "add", "commit", "delete", "flush", "rollback"),
-        # Reserved for the operational probe extraction in todo 53. The path
-        # does not exist yet and must not be created by this gate definition.
+        # Dormant since todo 53: the operational probes were kept in main.py
+        # under the explicit IS-3 exemption instead of a new src/api/ops/
+        # package. The path must NOT be created by this gate definition.
         excluded_source_subpaths=("src/api/ops/",),
         owner_todo="Todo 52",
         description=(
             "REST/MCP transports delegate persistence to orchestration/services; "
             "Session query/add/commit/delete calls are forbidden in src/api."
+        ),
+    ),
+    # ADR 0018 §4 src/tasks row, "禁止 ORM 写（AST 检测）": the thin wrappers
+    # only wire sessions / deliveries, so the same six verbs are fail-closed
+    # in src/tasks (zero hits measured at Todo 58).
+    OrmWriteRule(
+        name="tasks_no_orm_writes",
+        source_root="src/tasks",
+        source_module_prefix="src.tasks",
+        session_method_names=("query", "add", "commit", "delete", "flush", "rollback"),
+        owner_todo="Todo 58",
+        description=(
+            "Celery thin wrappers hand the Session to orchestration pipeline "
+            "entry points; Session verbs in src/tasks are a regression."
         ),
     ),
 )
@@ -827,8 +1012,28 @@ def test_orm_write_rule_declaration_is_final() -> None:
     assert rule.excluded_source_subpaths == ("src/api/ops/",)
 
 
+def test_orm_write_rules_cover_api_and_tasks() -> None:
+    """Todo 58: the ADR §4 ORM-write cells cover src/api (incl. mcp) + src/tasks."""
+
+    by_name = {rule.name: rule for rule in ORM_WRITE_RULES}
+    assert set(by_name) == {"api_no_orm_writes", "tasks_no_orm_writes"}
+    tasks_rule = by_name["tasks_no_orm_writes"]
+    assert tasks_rule.source_root == "src/tasks"
+    assert tasks_rule.source_module_prefix == "src.tasks"
+    assert tasks_rule.excluded_source_subpaths == ()
+    assert set(tasks_rule.session_method_names) == {
+        "query",
+        "add",
+        "commit",
+        "delete",
+        "flush",
+        "rollback",
+    }
+
+
 def test_api_orm_write_gate_is_whole_tree_zero_hits() -> None:
-    """Wave-4 closing gate (Todo 52): fail-closed over the WHOLE ``src/api`` tree.
+    """Fail-closed over the WHOLE ``src/api`` (incl. ``src/api/mcp``) tree and,
+    since Todo 58, ``src/tasks`` as well.
 
     The Wave 0 baseline (63 API Session calls) was migrated endpoint by
     endpoint; the last one — the bearer-token user lookup in
@@ -843,8 +1048,8 @@ def test_api_orm_write_gate_is_whole_tree_zero_hits() -> None:
 
     violations = _detect_orm_writes()
     assert not violations, (
-        "The whole-tree api_no_orm_writes gate found Session calls in "
-        "src/api:\n  - "
+        "The whole-tree ORM-write gates (src/api + src/tasks) found Session "
+        "calls:\n  - "
         + "\n  - ".join(
             f"{v.source_path}:{v.lineno}: {v.scope}: "
             f"{v.receiver}.{v.method_name}() (rule={v.rule_name})"
@@ -949,50 +1154,96 @@ def test_known_violations_match_detected_set() -> None:
 
 
 def test_rules_cover_all_target_layers() -> None:
-    """Sanity: every target layer described in the plan has a matching rule."""
+    """Pin RULES exactly against the ADR 0018 §4 matrix (bidirectional, Todo 58).
+
+    Every §4 source row must have its enforced (source_root, target, owner),
+    and RULES must not grow rules that are not part of the documented matrix.
+    """
 
     expected_layers = {
+        # src/api row (models / db cells enforced by api_no_orm_writes instead).
         ("src/api", "src.infrastructure", "Todo 6"),
+        ("src/api", "src.tasks", "Todo 6"),
+        ("src/api", "src.providers", "Todo 6"),
+        ("src/api", "src.adapters", "Todo 6"),
+        ("src/api/v1/endpoints", "src.api.v1.endpoints", "Todo 6"),
+        # src/api/mcp row.
         ("src/api/mcp", "src.infrastructure", "Todo 6"),
         ("src/api/mcp", "src.api", "Todo 6"),
+        ("src/api/mcp", "src.tasks", "Todo 6"),
+        ("src/api/mcp", "src.providers", "Todo 6"),
+        # src/tasks row.
         ("src/tasks", "src.infrastructure", "Todo 7"),
+        ("src/tasks", "src.api", "Todo 7"),
+        # src/services row.
         ("src/services", "src.orchestration", "Todo 5"),
-        ("src/services", "src.infrastructure", "Todo 5"),
+        ("src/services", "src.api", "Todo 5"),
         ("src/services", "src.tasks", "Todo 5"),
+        ("src/services", "src.infrastructure", "Todo 5"),
+        # src/core row (+ the kept core_no_db_session_import diagnostic).
         ("src/core", "src", "Todo 8"),
         ("src/core", "src.db.session", "Todo 8"),
-        ("src/db", "src.services", "Todo 8"),
-        ("src/models", "src.services", "Todo 5"),
-        ("src/schemas", "src.services", "Todo 5"),
+        # src/db / src/models / src/schemas rows.
+        ("src/db", "src", "Todo 8"),
+        ("src/models", "src", "Todo 5"),
+        ("src/schemas", "src", "Todo 5"),
+        # src/orchestration row.
         ("src/orchestration", "src.api", "Todo 8"),
         ("src/orchestration", "src.tasks", "Todo 8"),
         ("src/orchestration", "src.infrastructure", "Todo 8"),
+        # Leaf seams and the adapter layer.
         ("src/ports", "src", "Todo 8"),
         ("src/contracts", "src", "Todo 8"),
         ("src/domain", "src", "Todo 8"),
         ("src/infrastructure", "src", "Todo 8"),
+        ("src/providers", "src", "Todo 8"),
+        ("src/adapters", "src", "Todo 8"),
+        # Whole-tree guard.
         ("src", "tests", "Todo 8"),
     }
     actual_layers = {(r.source_root, r.target_module_prefix, r.owner_todo) for r in RULES}
     missing = expected_layers - actual_layers
-    assert not missing, "Boundary rules missing from RULES:\n  - " + "\n  - ".join(
-        f"{a}->{b} ({c})" for a, b, c in sorted(missing)
+    extra = actual_layers - expected_layers
+    assert not missing and not extra, (
+        "RULES drifted from the documented ADR 0018 §4 matrix:\n"
+        + "".join(f"  missing: {a}->{b} ({c})\n" for a, b, c in sorted(missing))
+        + "".join(f"  extra:   {a}->{b} ({c})\n" for a, b, c in sorted(extra))
     )
 
 
 def test_target_matrix_rule_names_and_allowlists() -> None:
+    """Pin EVERY rule name plus its exact (root, target, allowlist) triple.
+
+    Todo 58 final set: the expected dict is total over RULES (both directions
+    are asserted), so adding, deleting, or silently widening a rule fails here
+    with the rule name in the diff, not just in the scan tests.
+    """
+
     expected = {
-        "services_no_orchestration_import": (
-            "src/services",
-            "src.orchestration",
+        # --- transport: src/api ---
+        "api_no_infrastructure_import": ("src/api", "src.infrastructure", ()),
+        "api_no_tasks_import": ("src/api", "src.tasks", ()),
+        "api_no_providers_import": ("src/api", "src.providers", ()),
+        "api_no_adapters_import": ("src/api", "src.adapters", ()),
+        "api_no_cross_endpoint_import": (
+            "src/api/v1/endpoints",
+            "src.api.v1.endpoints",
             (),
         ),
-        "core_only_domain_imports": (
-            "src/core",
-            "src",
-            ("src.core", "src.domain"),
-        ),
+        # --- transport: src/api/mcp ---
+        "mcp_no_infrastructure_import": ("src/api/mcp", "src.infrastructure", ()),
         "mcp_no_api_import": ("src/api/mcp", "src.api", ("src.api.mcp",)),
+        "mcp_no_tasks_import": ("src/api/mcp", "src.tasks", ()),
+        "mcp_no_providers_import": ("src/api/mcp", "src.providers", ()),
+        # --- transport: src/tasks ---
+        "tasks_no_infrastructure_import": ("src/tasks", "src.infrastructure", ()),
+        "tasks_no_api_import": ("src/tasks", "src.api", ()),
+        # --- src/services ---
+        "services_no_orchestration_import": ("src/services", "src.orchestration", ()),
+        "services_no_api_import": ("src/services", "src.api", ()),
+        "services_no_tasks_import": ("src/services", "src.tasks", ()),
+        "services_no_infrastructure_import": ("src/services", "src.infrastructure", ()),
+        # --- src/orchestration ---
         "orchestration_no_api_import": ("src/orchestration", "src.api", ()),
         "orchestration_no_tasks_import": ("src/orchestration", "src.tasks", ()),
         "orchestration_no_infrastructure_import": (
@@ -1000,6 +1251,26 @@ def test_target_matrix_rule_names_and_allowlists() -> None:
             "src.infrastructure",
             (),
         ),
+        # --- src/core ---
+        "core_only_domain_imports": ("src/core", "src", ("src.core", "src.domain")),
+        "core_no_db_session_import": ("src/core", "src.db.session", ()),
+        # --- persistence & DTO leaves ---
+        "models_only_domain_core_imports": (
+            "src/models",
+            "src",
+            ("src.models", "src.domain", "src.core"),
+        ),
+        "db_only_models_domain_core_imports": (
+            "src/db",
+            "src",
+            ("src.db", "src.models", "src.domain", "src.core"),
+        ),
+        "schemas_only_domain_core_imports": (
+            "src/schemas",
+            "src",
+            ("src.schemas", "src.domain", "src.core"),
+        ),
+        # --- protocol / value leaves ---
         "ports_only_contracts_domain_imports": (
             "src/ports",
             "src",
@@ -1011,6 +1282,7 @@ def test_target_matrix_rule_names_and_allowlists() -> None:
             ("src.contracts", "src.domain"),
         ),
         "domain_no_src_imports": ("src/domain", "src", ()),
+        # --- adapter layer & library packages ---
         "infrastructure_only_downward_imports": (
             "src/infrastructure",
             "src",
@@ -1026,16 +1298,32 @@ def test_target_matrix_rule_names_and_allowlists() -> None:
                 "src.providers",
             ),
         ),
+        "providers_only_core_domain_contracts_imports": (
+            "src/providers",
+            "src",
+            ("src.providers", "src.core", "src.domain", "src.contracts"),
+        ),
+        "adapters_only_core_domain_imports": (
+            "src/adapters",
+            "src",
+            ("src.adapters", "src.core", "src.domain"),
+        ),
+        # --- whole-tree guard ---
+        "src_no_tests_import": ("src", "tests", ()),
     }
     rules_by_name = {rule.name: rule for rule in RULES}
+    missing_names = sorted(set(expected) - set(rules_by_name))
+    extra_names = sorted(set(rules_by_name) - set(expected))
+    assert not missing_names and not extra_names, (
+        f"RULES names drifted from the pinned matrix: missing={missing_names} extra={extra_names}"
+    )
     actual = {
         name: (
-            rules_by_name[name].source_root,
-            rules_by_name[name].target_module_prefix,
-            rules_by_name[name].excluded_target_subprefixes,
+            rule.source_root,
+            rule.target_module_prefix,
+            rule.excluded_target_subprefixes,
         )
-        for name in expected
-        if name in rules_by_name
+        for name, rule in rules_by_name.items()
     }
     assert actual == expected
 

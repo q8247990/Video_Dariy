@@ -39,9 +39,7 @@ pattern to the summarizer cluster:
 The only allowed monkey-patches against ``src`` internals are:
 
 * :func:`src.db.session.SessionLocal` rebound to the
-  ``postgres_real_engine``-bound sessionmaker (DB-env seam);
-* :func:`src.orchestration.outbox.contracts._reset_emitted_event_ids_for_testing`
-  reset (authorised ``*_for_testing`` hook).
+  ``postgres_real_engine``-bound sessionmaker (DB-env seam).
 """
 
 from __future__ import annotations
@@ -117,9 +115,9 @@ def _base_action(
     are visible from the test's verify session, and the per-test
     ``TRUNCATE … RESTART IDENTITY CASCADE`` keeps test isolation.
 
-    :func:`outbox_contracts._reset_emitted_event_ids_for_testing` is
-    called in setup and teardown so the outbox contract layer's
-    in-memory emitted-id set does not leak across tests.
+    Dispatch ids are per-call ``uuid4`` values with no process-local
+    state, so there is nothing to reset between tests (the retired
+    outbox contract layer's emitted-id hook no longer exists).
     """
 
     dispatcher = FakeTaskDispatcher()

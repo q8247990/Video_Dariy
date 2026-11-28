@@ -52,9 +52,11 @@ def test_connectivity_probe_builder_uses_legacy_messages() -> None:
     assert build_connectivity_probe_messages() == _LEGACY_CONNECTIVITY_MESSAGES
 
 
-def test_openai_client_tool_probe_no_args_uses_legacy_messages(
+def test_gateway_tool_probe_no_args_uses_legacy_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Todo 58：providers 不再反向 import services，无参兜底归属网关层（ADR 0018 §4）。"""
+
     client = _make_client()
     captured: dict[str, Any] = {}
 
@@ -63,8 +65,9 @@ def test_openai_client_tool_probe_no_args_uses_legacy_messages(
         return None, [{"id": "tool-call"}]
 
     monkeypatch.setattr(client, "chat_completion_with_tools", fake_chat_completion_with_tools)
+    gateway = OpenAICompatGateway(client)
     try:
-        result = client.probe_tool_calling()
+        result = gateway.probe_tool_calling()
     finally:
         client.close()
 
@@ -72,9 +75,11 @@ def test_openai_client_tool_probe_no_args_uses_legacy_messages(
     assert captured["messages"] == _LEGACY_TOOL_MESSAGES
 
 
-def test_openai_client_vision_probe_no_args_uses_legacy_messages(
+def test_gateway_vision_probe_no_args_uses_legacy_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Todo 58：无参 vision 探测在网关层兜底，消息文案单源仍是 prompt_builder。"""
+
     client = _make_client()
     captured: dict[str, Any] = {}
 
@@ -83,8 +88,9 @@ def test_openai_client_vision_probe_no_args_uses_legacy_messages(
         return "white"
 
     monkeypatch.setattr(client, "chat_completion", fake_chat_completion)
+    gateway = OpenAICompatGateway(client)
     try:
-        result = client.probe_vision()
+        result = gateway.probe_vision()
     finally:
         client.close()
 

@@ -4,11 +4,6 @@ from typing import Any
 
 import httpx
 
-from src.services.prompt_builder.v2.provider_probe import (
-    build_tool_calling_probe_messages,
-    build_vision_probe_messages,
-)
-
 logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
@@ -188,8 +183,13 @@ class OpenAIClient:
             )
             raise
 
-    def probe_tool_calling(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
-        """探测模型是否支持 tool_calling；无参调用沿用既有探针消息。"""
+    def probe_tool_calling(self, *, messages: list[dict[str, Any]]) -> bool:
+        """探测模型是否支持 tool_calling；探针消息由调用方传入。
+
+        ADR 0018 §4：``src/providers`` 是被消费的下层库型包，禁止反向
+        import ``src.services``；无参调用的探针消息兜底位于网关适配层
+        :class:`src.infrastructure.llm.openai_gateway.OpenAICompatGateway`。
+        """
         dummy_tools = [
             {
                 "type": "function",
@@ -204,10 +204,9 @@ class OpenAIClient:
                 },
             }
         ]
-        probe_messages = messages if messages is not None else build_tool_calling_probe_messages()
         try:
             _, tool_calls = self.chat_completion_with_tools(
-                messages=probe_messages,
+                messages=messages,
                 tools=dummy_tools,
                 temperature=0,
                 max_tokens=64,
@@ -217,12 +216,11 @@ class OpenAIClient:
             logger.info("probe_tool_calling failed: %s", e)
             return False
 
-    def probe_vision(self, *, messages: list[dict[str, Any]] | None = None) -> bool:
-        """探测模型是否支持视觉输入；无参调用沿用既有探针消息。"""
-        probe_messages = messages if messages is not None else build_vision_probe_messages()
+    def probe_vision(self, *, messages: list[dict[str, Any]]) -> bool:
+        """探测模型是否支持视觉输入；探针消息由调用方传入（同 ``probe_tool_calling``）。"""
         try:
             result = self.chat_completion(
-                messages=probe_messages,
+                messages=messages,
                 temperature=0,
                 max_tokens=16,
             )

@@ -17,10 +17,7 @@ The only allowed monkey-patches against ``src`` internals are:
 * :func:`src.orchestration.pipeline.analyzer.task_db_session` (DB-env
   seam);
 * ``analyze_session_task.retry`` (Celery runtime port for deadlock /
-  retry injection);
-* ``outbox_contracts._reset_emitted_event_ids_for_testing`` (authorized
-  test hook — listed for completeness even though no test in this file
-  uses it).
+  retry injection).
 """
 
 from __future__ import annotations
