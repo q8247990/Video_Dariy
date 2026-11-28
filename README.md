@@ -227,7 +227,7 @@ backend 进程内没有任何第二份抽帧实现（不 ffmpeg 解码、不 cv2
 启用；独立运行时）：
 
 ```bash
-docker build -t video-dairy-sampler ./sampler
+docker build -f sampler/Dockerfile -t video-dairy-sampler .
 docker run --rm -d --name fs-sampler \
   -p 18080:18080 \
   -v /path/to/videos:/videos:ro \
@@ -277,16 +277,19 @@ python3 -c "from cryptography.fernet import Fernet; print('v1:' + Fernet.generat
 | `DEFAULT_ADMIN_PASSWORD` | 默认管理员密码 | 建议修改 |
 | `DATABASE_URL` | PostgreSQL 连接串 | Docker 部署保持默认即可 |
 | `REDIS_URL` | Redis 连接串 | Docker 部署保持默认即可 |
-| `PLAYBACK_CACHE_ROOT` | HLS 播放缓存目录 | Docker 部署保持默认即可 |
+| `PLAYBACK_CACHE_ROOT` | 播放缓存根（HLS 清单、抽帧帧集、合并回放缓存 `session_merged/` 三个命名空间） | Docker 部署保持默认即可 |
 | `LOG_DIR` | 四进程 JSON 文件日志目录，同时仍写 stdout | 默认 `/data/logs`，需与日志卷挂载一致 |
 
 > 启动时若 `PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内，后端会打印 WARNING（非致命）——
 > 合并回放缓存会写满 NAS 视频盘。请将 `PLAYBACK_CACHE_ROOT` 配置在视频根目录之外。
 >
-> **回放缓存目标行为（wave-6，本文档写作时尚未落地）**：Session 合并回放缓存将统一生成到
-> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），带 TTL 24 小时与 20GB 总量上限（超限按
-> LRU 清理）；届时旧版本遗留在 `VIDEO_ROOT_PATH/session_merged` 的 NAS 缓存会提供一次性
-> 受控清理命令。运维上现在就该把 `PLAYBACK_CACHE_ROOT` 指到视频根目录之外的本地盘。
+> **回放缓存现状（wave-6 已落地）**：Session 合并回放缓存统一生成在
+> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），由三个环境变量控制：
+> `MERGED_CACHE_TTL_SECONDS`（默认 86400 = 24 小时空闲 TTL，回放流会刷新 mtime 防回收）、
+> `MERGED_CACHE_MAX_BYTES`（默认 21474836480 = 20GB 总量上限，超限按 LRU 清理）、
+> `MERGED_CACHE_GRACE_SECONDS`（默认 1800 秒在用保护窗口）。旧版本遗留在
+> `VIDEO_ROOT_PATH/session_merged` 的 NAS 缓存提供一次性受控清理命令：
+> `python3 -m scripts.cleanup_legacy_merged_cache`（默认 dry-run，加 `--yes` 才删除）。
 | `MCP_TOKEN` | MCP 接口鉴权 Token | 需要 MCP 时配置 |
 | `DEFAULT_LOCALE` | 界面语言（zh-CN / en-US） | 默认 zh-CN |
 | `SESSION_PLAYBACK_MODE` | 回放模式（`merged_stream` / `direct_file` / `hls_index_only`） | 默认 merged_stream |

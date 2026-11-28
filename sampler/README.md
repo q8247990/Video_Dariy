@@ -170,8 +170,12 @@ they are not part of the HTTP response.
 
 ## Build
 
+Run from the **repo root** (the Dockerfile COPYs the shared contract package
+under `packages/`, so the build context must be the repo root — `docker build
+./sampler` no longer works):
+
 ```bash
-docker build -t video-dairy-sampler ./sampler
+docker build -f sampler/Dockerfile -t video-dairy-sampler .
 ```
 
 ## Run

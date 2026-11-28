@@ -511,19 +511,23 @@ compose profile `sampler`):
 
 - `./xiaomi_video:/data/videos`
 - `./data:/data`
+- `./logs:/data/logs`
 - `./postgres_data:/var/lib/postgresql/data`
 - `./redis_data:/data`
 
 Where:
 
 - `/data/videos`: Raw surveillance recordings
-- `/data/hls`: Session HLS playback cache
+- `/data/hls`: Playback cache root (`PLAYBACK_CACHE_ROOT`; three namespaces: HLS manifests, sampled frame sets, merged playback cache)
+- `/data/logs`: Per-process JSON file log directory (`LOG_DIR`; release uses the `log_data` named volume)
 
-> Target behaviour (wave-6; not implemented as of this writing): session merged playback
-> files will be generated under `PLAYBACK_CACHE_ROOT/session_merged` (local disk) with a
-> 24-hour TTL and a 20GB total cap (LRU eviction beyond that). Current releases still merge
-> into `VIDEO_ROOT_PATH/session_merged`; a one-shot controlled cleanup command for those
-> legacy NAS caches ships with that wave. Startup logs a WARNING when `PLAYBACK_CACHE_ROOT`
+> Current state (wave-6 shipped): session merged playback files are generated under
+> `PLAYBACK_CACHE_ROOT/session_merged` (local disk) with a 24-hour idle TTL
+> (`MERGED_CACHE_TTL_SECONDS`), a 20GB total cap (`MERGED_CACHE_MAX_BYTES`, LRU eviction
+> beyond it), and a 1800-second in-use guard window (`MERGED_CACHE_GRACE_SECONDS`); legacy
+> caches left under `VIDEO_ROOT_PATH/session_merged` by older releases are handled by the
+> one-shot controlled cleanup command `python3 -m scripts.cleanup_legacy_merged_cache`
+> (dry-run by default; `--yes` to delete). Startup logs a WARNING when `PLAYBACK_CACHE_ROOT`
 > sits inside `VIDEO_ROOT_PATH`.
 
 ### 7.4 Environment Variables

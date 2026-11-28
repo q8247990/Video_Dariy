@@ -506,18 +506,22 @@ DailySummary 1 --- 1 summary_date
 
 - `./xiaomi_video:/data/videos`
 - `./data:/data`
+- `./logs:/data/logs`
 - `./postgres_data:/var/lib/postgresql/data`
 - `./redis_data:/data`
 
 其中：
 
 - `/data/videos`：原始监控录像
-- `/data/hls`：Session HLS 播放缓存
+- `/data/hls`：播放缓存根（`PLAYBACK_CACHE_ROOT`；HLS 清单、抽帧帧集、合并回放缓存三个命名空间）
+- `/data/logs`：四进程 JSON 文件日志目录（`LOG_DIR`；release 使用 `log_data` 命名卷）
 
-> 目标行为（wave-6，写作时尚未落地）：Session 合并回放缓存将统一生成到
-> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），TTL 24 小时、总量上限 20GB（超限按 LRU
-> 清理）；当前版本合并文件仍生成在 `VIDEO_ROOT_PATH/session_merged`，升级后提供一次性清理
-> 旧 NAS 缓存的受控命令。`PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内时启动打印 WARNING。
+> 现状（wave-6 已落地）：Session 合并回放缓存统一生成在
+> `PLAYBACK_CACHE_ROOT/session_merged`（本地盘），TTL 24 小时（`MERGED_CACHE_TTL_SECONDS`）、
+> 总量上限 20GB（`MERGED_CACHE_MAX_BYTES`，超限按 LRU 清理）、在用保护窗口 1800 秒
+> （`MERGED_CACHE_GRACE_SECONDS`）；旧版本遗留在 `VIDEO_ROOT_PATH/session_merged` 的 NAS
+> 缓存由一次性受控清理命令 `python3 -m scripts.cleanup_legacy_merged_cache` 处理（默认
+> dry-run，`--yes` 才删除）。`PLAYBACK_CACHE_ROOT` 落在 `VIDEO_ROOT_PATH` 内时启动打印 WARNING。
 
 ### 7.4 环境变量
 

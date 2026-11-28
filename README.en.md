@@ -224,7 +224,7 @@ are stored as ciphertext only; responses return a mask. Keyless local vLLM provi
 | `POSTGRES_PASSWORD` | PostgreSQL container password (docker-compose only; not an app setting) | Required for Docker |
 | `DATABASE_URL` | PostgreSQL connection string | Keep default for Docker |
 | `REDIS_URL` | Redis connection string | Keep default for Docker |
-| `PLAYBACK_CACHE_ROOT` | HLS playback cache directory | Keep default for Docker |
+| `PLAYBACK_CACHE_ROOT` | Playback cache root (three namespaces: HLS manifests, sampled frame sets, merged playback `session_merged/`) | Keep default for Docker |
 | `LOG_DIR` | Per-process JSON file log directory; stdout remains enabled | Default `/data/logs`; keep aligned with the log volume mount |
 | `MCP_TOKEN` | MCP API authentication token | Configure when using MCP |
 
@@ -232,11 +232,14 @@ are stored as ciphertext only; responses return a mask. Keyless local vLLM provi
 > at startup: merged playback caches would inflate the NAS video share. Keep
 > `PLAYBACK_CACHE_ROOT` on a local disk outside the video root.
 >
-> **Target playback-cache behaviour (wave-6; not yet implemented as of this writing)**: session
-> merged playback files will be generated under `PLAYBACK_CACHE_ROOT/session_merged` with a
-> 24-hour TTL and a 20GB total cap (LRU eviction beyond that). At that point a one-shot cleanup
-> command will be provided for legacy caches left under `VIDEO_ROOT_PATH/session_merged` by
-> older releases.
+> **Playback-cache behaviour (wave-6, now shipped)**: session merged playback files live under
+> `PLAYBACK_CACHE_ROOT/session_merged` (local disk), controlled by three environment variables:
+> `MERGED_CACHE_TTL_SECONDS` (default 86400, a 24-hour idle TTL; streaming refreshes the entry's
+> mtime), `MERGED_CACHE_MAX_BYTES` (default 21474836480, a 20GB total cap with LRU eviction
+> beyond it), and `MERGED_CACHE_GRACE_SECONDS` (default 1800, an in-use guard window). A one-shot
+> controlled cleanup command is provided for legacy caches left under
+> `VIDEO_ROOT_PATH/session_merged` by older releases:
+> `python3 -m scripts.cleanup_legacy_merged_cache` (dry-run by default; pass `--yes` to delete).
 
 ### Media Signed URLs and Expiry
 
