@@ -17,11 +17,12 @@ in :mod:`src.api.v1.endpoints.tasks`:
   endpoint nor the retry orchestration needs to import
   :mod:`src.infrastructure.tasks.celery_dispatcher` directly.
 
-The use cases own **no** SQLAlchemy session: the caller passes the
-request-scoped ``Session`` and is responsible for committing it on
-success. This matches the pre-existing ``src/api`` pattern (endpoint
-functions take a ``db: Session`` FastAPI dependency) and avoids the use
-case holding long-lived ORM state.
+The use cases own **no** SQLAlchemy session instance — the caller passes the
+request-scoped ``Session`` — but they do own the transaction boundary: each
+one commits on success only, and never commits a rejected mutation. Retry
+additionally wraps the orchestration in :func:`pending_deliveries` and flushes
+the staged broker intents after the commit, i.e. it owns the at-least-once
+delivery ordering the endpoints used to hand-roll.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from src.domain.enums import TaskStatus
 from src.models.task_run import TaskRun
 from src.orchestration.bootstrap import Container
 from src.orchestration.tasks.use_case_retry import retry_task
+from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 from src.services.pipeline_state import apply_task_status
 
 logger = logging.getLogger(__name__)
@@ -91,7 +93,9 @@ def stop_task_run_use_case(
     * Revoke failure → ``5001`` (``task.stop_failed``) and no status mutation
     * Otherwise: ``cancel_requested = True``; ``PENDING`` rows flip to
       ``CANCELLED`` with a finished_at timestamp; ``RUNNING`` rows keep
-      their status and receive the ``task.cancel_requested`` message.
+      their status and receive the ``task.cancel_requested`` message. The
+      caller session is committed once (and only once) the mutation is
+      recorded.
     """
 
     row = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
@@ -133,6 +137,7 @@ def stop_task_run_use_case(
         "status": row.status,
         "cancel_requested": row.cancel_requested,
     }
+    db.commit()
     return StopTaskRunResult(error_code=0, error_message="", payload=payload)
 
 
@@ -150,29 +155,40 @@ def retry_task_run_use_case(
     preserve the legacy HTTP status mapping (``502``). All other
     validation outcomes are produced by
     :func:`src.orchestration.tasks.use_case_retry.retry_task` and returned verbatim.
+
+    The dispatch intent is staged inside :func:`pending_deliveries`; on
+    success the session is committed and the staged intents flushed to the
+    broker (at-least-once, published only after the commit). Failure paths
+    commit nothing.
     """
 
     from kombu.exceptions import OperationalError  # local import — keeps use case hermetic in tests
 
-    row = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
-    if row is None:
-        return RetryTaskRunResult(error_code=4002, error_message=t("task.run_not_found", locale))
+    with pending_deliveries() as deliveries:
+        row = db.query(TaskRun).filter(TaskRun.id == task_run_id).first()
+        if row is None:
+            return RetryTaskRunResult(
+                error_code=4002, error_message=t("task.run_not_found", locale)
+            )
 
-    try:
-        result = retry_task(db, row, container.dispatcher)
-    except OperationalError as exc:
-        logger.exception("Failed to retry task run id=%s", task_run_id)
-        return RetryTaskRunResult(
-            error_code=5001,
-            error_message=t("task.queue_unavailable", locale, error=exc),
-        )
+        try:
+            result = retry_task(db, row, container.dispatcher)
+        except OperationalError as exc:
+            logger.exception("Failed to retry task run id=%s", task_run_id)
+            return RetryTaskRunResult(
+                error_code=5001,
+                error_message=t("task.queue_unavailable", locale, error=exc),
+            )
 
-    if not result.success:
-        return RetryTaskRunResult(
-            error_code=result.error_code,
-            error_message=result.error_message,
-            task_id=result.task_id,
-        )
+        if not result.success:
+            return RetryTaskRunResult(
+                error_code=result.error_code,
+                error_message=result.error_message,
+                task_id=result.task_id,
+            )
+
+        db.commit()
+        flush_task_deliveries(db, deliveries)
 
     return RetryTaskRunResult(
         error_code=0,
