@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
+from src.core.i18n import DEFAULT_LOCALE as FALLBACK_LOCALE
+from src.core.i18n import reload_catalogs
 from src.models.system_config import SystemConfig
 
 DAILY_SUMMARY_SCHEDULE: Final = "daily_summary_schedule"
@@ -171,3 +173,44 @@ def set_config(db: Session, key: str, value: Any) -> None:
         db.add(SystemConfig(config_key=key, config_value=parsed))
     else:
         row.config_value = parsed
+
+
+#: Keys whose raw values must never serialise back to a browser session.
+#: The client only learns whether one is configured (``mcp_token_set``);
+#: writes stay one-way.
+REDACTED_CONFIG_KEYS: Final[frozenset[str]] = frozenset({MCP_TOKEN})
+
+
+def masked_configs(db: Session) -> dict[str, str | int | float | bool]:
+    """Build the admin settings payload: every registered key, secrets redacted.
+
+    An empty stored ``default_locale`` falls back to the core i18n default.
+    The raw MCP token key is dropped entirely (mask = key absent) and replaced
+    by the boolean ``mcp_token_set``.
+    """
+    result = get_configs(db, REGISTRY)
+    if not result[DEFAULT_LOCALE]:
+        result[DEFAULT_LOCALE] = FALLBACK_LOCALE
+
+    result["mcp_token_set"] = bool(get_mcp_token(db).strip())
+    for key in REDACTED_CONFIG_KEYS:
+        result.pop(key, None)
+    return result
+
+
+def apply_updates(db: Session, raw_updates: dict[str, Any]) -> None:
+    """Validate and persist one admin update in a single commit.
+
+    Raises :class:`SystemConfigValidationError` (before any write) for unknown
+    keys or mistyped values. When the update touches ``default_locale``, the
+    i18n catalogs are reloaded after the commit so following requests see it.
+    """
+    updates = validate_updates(raw_updates)
+    locale_changed = DEFAULT_LOCALE in updates
+    for key, value in updates.items():
+        set_config(db, key, value)
+
+    db.commit()
+
+    if locale_changed:
+        reload_catalogs()

@@ -1,19 +1,14 @@
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Query
 
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
-from src.api.error_status import BusinessCode
 from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
-from src.core.i18n import t
-from src.models.chat_query import ChatQuery
-from src.orchestration.qa.errors import QAProviderInvokeError, QAProviderNotConfiguredError
-from src.orchestration.qa.schemas import QARequest, project_event_references
-from src.orchestration.qa.service import QAService
+from src.orchestration.qa.history_query import chat_history_query
+from src.orchestration.qa.schemas import project_event_references
+from src.orchestration.qa.use_case_ask import ask_home_question
 from src.schemas.chat import ChatAskRequest, ChatAskResponse, ChatQueryResponse
 from src.schemas.response import BaseResponse, PaginatedResponse
-from src.services.home_timezone import get_home_timezone
 
 router = APIRouter()
 
@@ -26,26 +21,14 @@ def ask_question(
     container: ContainerDep,
     request: ChatAskRequest,
 ) -> Any:
-    try:
-        service = QAService(db, llm_factory=container.llm_factory)
-        result = service.answer(
-            QARequest(
-                question=request.question,
-                now=datetime.now(timezone.utc),
-                timezone=get_home_timezone(db).key,
-                write_query_log=True,
-                request_source="web",
-                locale=locale,
-            )
-        )
-    except QAProviderNotConfiguredError:
-        return BaseResponse(
-            code=BusinessCode.INTERNAL_ERROR, message=t("chat.no_qa_provider", locale)
-        )
-    except QAProviderInvokeError as e:
-        return BaseResponse(code=BusinessCode.UNAVAILABLE, message=str(e))
-    except ValueError as e:
-        return BaseResponse(code=BusinessCode.VALIDATION_ERROR, message=str(e))
+    result = ask_home_question(
+        db,
+        llm_factory=container.llm_factory,
+        question=request.question,
+        locale=locale,
+    )
+    if result.code != 0:
+        return BaseResponse(code=result.code, message=result.message)
 
     return BaseResponse(
         data=ChatAskResponse(
@@ -64,5 +47,5 @@ def get_chat_history(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
 ) -> Any:
-    query = db.query(ChatQuery).order_by(ChatQuery.created_at.desc())
+    query = chat_history_query(db)
     return paginate(query, page, page_size, ChatQueryResponse)
