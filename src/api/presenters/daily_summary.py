@@ -1,3 +1,5 @@
+"""Daily-summary response projection (response shaping is a transport concern)."""
+
 from src.models.daily_summary import DailySummary
 from src.schemas.daily_summary import DailySummaryResponse
 from src.services.prompt_builder.locale_directive import get_presenter_label

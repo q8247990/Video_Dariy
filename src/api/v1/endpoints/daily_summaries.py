@@ -7,12 +7,12 @@ from sqlalchemy.exc import OperationalError
 from src.api.deps import DB, CurrentUser, Locale, Orchestrator
 from src.api.error_status import BusinessCode
 from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
+from src.api.presenters.daily_summary import to_daily_summary_response
 from src.contracts.commands import GenerateDailySummaryCommand
 from src.core.i18n import t
 from src.domain.enums import SessionAnalysisStatus, TaskType
 from src.models.daily_summary import DailySummary
 from src.models.video_session import VideoSession
-from src.orchestration.daily_summary import to_daily_summary_response
 from src.schemas.daily_summary import DailySummaryResponse
 from src.schemas.response import BaseResponse, PaginatedResponse
 from src.services.dispatch import build_dedupe_key, find_duplicate_active_task

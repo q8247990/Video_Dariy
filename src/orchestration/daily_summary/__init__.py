@@ -1,3 +1,4 @@
-from src.orchestration.daily_summary.presenter import to_daily_summary_response
+"""Daily-summary orchestration package.
 
-__all__ = ["to_daily_summary_response"]
+Response shaping lives in ``src.api.presenters.daily_summary`` (transport concern).
+"""
