@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -10,10 +11,13 @@ from src.domain.errors import DomainError
 from src.models.llm_provider import LLMProvider
 from src.orchestration.bootstrap import Container
 from src.orchestration.llm_providers.frame_plan_validation import validate_image_frame_plan
+from src.schemas.llm_provider import LLMProviderResponse, LLMProviderUsageDailyItem
 from src.services.llm_provider_tester import check_provider_connectivity
+from src.services.llm_qos import get_daily_usage_stats, provider_availability
 from src.services.provider_selector import (
     PROVIDER_TYPE_QA,
     PROVIDER_TYPE_VISION,
+    capability_field_for_provider_type,
     derive_provider_type,
     find_enabled_provider,
     reset_other_default_providers,
@@ -293,3 +297,110 @@ def test_provider_use_case(
             "frame_plan": result.frame_plan,
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Read-side payloads and commit-aware HTTP wrappers (todo 50).
+#
+# The mutation primitives above stay flush-only: direct callers (unit tests)
+# run them inside their own transactions. The ``*_payload`` wrappers own the
+# endpoint transaction (commit + refresh on success only) so the HTTP layer
+# performs no ``db.commit()`` itself — same split as
+# ``src/services/home_profile.py``.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ProviderListResult:
+    error_code: int = 0
+    error_message: str = ""
+    items: list[LLMProviderResponse] = field(default_factory=list)
+    total: int = 0
+
+
+def _provider_response_builder(provider: LLMProvider) -> dict[str, Any]:
+    """Masked provider schema enriched with live availability fields."""
+    availability_status, availability_message = provider_availability(provider)
+    payload = LLMProviderResponse.model_validate(provider).model_dump()
+    payload.update(
+        availability_status=availability_status,
+        availability_message=availability_message,
+    )
+    return payload
+
+
+def list_providers_payload(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    provider_type: str | None = None,
+    enabled: bool | None = None,
+) -> ProviderListResult:
+    """Filter, count and page the provider table; build the list payload.
+
+    Reproduces the legacy ``api.pagination.paginate`` shape exactly
+    (``count()`` then ``offset/limit``, no ORDER BY — insertion order is the
+    frozen contract). An unsupported ``provider_type`` filter maps to
+    business code 4001 (``BusinessCode.CONFLICT``) with an empty page, as the
+    inline endpoint did before.
+    """
+    query = db.query(LLMProvider)
+    if provider_type:
+        try:
+            capability_field = capability_field_for_provider_type(provider_type)
+        except ValueError as exc:
+            return ProviderListResult(error_code=4001, error_message=str(exc))
+        capability_column = getattr(LLMProvider, capability_field)
+        query = query.filter(capability_column.is_(True))
+    if enabled is not None:
+        query = query.filter(LLMProvider.enabled == enabled)
+
+    total = query.count()
+    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    return ProviderListResult(
+        items=[LLMProviderResponse.model_validate(_provider_response_builder(row)) for row in rows],
+        total=total,
+    )
+
+
+def daily_usage_payload(db: Session, days: int) -> list[LLMProviderUsageDailyItem]:
+    """Clamp the usage window (1..30 days) and aggregate the LLMUsage ledger."""
+    safe_days = min(max(days, 1), 30)
+    items = get_daily_usage_stats(db, days=safe_days)
+    return [LLMProviderUsageDailyItem.model_validate(item) for item in items]
+
+
+def create_provider_payload(db: Session, dump: dict, locale: str) -> ProviderMutationResult:
+    """Create + commit + refresh so the endpoint only maps the envelope."""
+    result = create_provider_use_case(db, dump, locale)
+    if result.error_code == 0 and result.provider is not None:
+        db.commit()
+        db.refresh(result.provider)
+    return result
+
+
+def update_provider_payload(
+    db: Session, id: int, dump: dict, locale: str
+) -> ProviderMutationResult:
+    """Update + commit + refresh so the endpoint only maps the envelope."""
+    result = update_provider_use_case(db, id, dump, locale)
+    if result.error_code == 0 and result.provider is not None:
+        db.commit()
+        db.refresh(result.provider)
+    return result
+
+
+def test_provider_payload(
+    db: Session, id: int, locale: str, container: Container
+) -> ProviderMutationResult:
+    """Run the probe and persist the test outcome in one commit.
+
+    Mirrors the legacy endpoint ordering exactly: the payload dict is built
+    from the provider attributes before ``db.commit()`` and is never read
+    back after the commit (no ``refresh``).
+    """
+    result = test_provider_use_case(db, id, locale, container)
+    if result.error_code == 0:
+        db.commit()
+    return result

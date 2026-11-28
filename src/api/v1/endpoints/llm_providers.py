@@ -3,14 +3,14 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from src.api.deps import DB, ContainerDep, CurrentUser, Locale
-from src.api.error_status import BusinessCode
-from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
-from src.models.llm_provider import LLMProvider
+from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from src.orchestration.llm_providers import (
-    create_provider_use_case,
+    create_provider_payload,
+    daily_usage_payload,
     delete_provider_use_case,
-    test_provider_use_case,
-    update_provider_use_case,
+    list_providers_payload,
+    test_provider_payload,
+    update_provider_payload,
 )
 from src.schemas.llm_provider import (
     LLMProviderCreate,
@@ -19,20 +19,8 @@ from src.schemas.llm_provider import (
     LLMProviderUsageDailyItem,
 )
 from src.schemas.response import BaseResponse, PaginatedData, PaginatedResponse, PaginationDetails
-from src.services.llm_qos import get_daily_usage_stats, provider_availability
-from src.services.provider_selector import capability_field_for_provider_type
 
 router = APIRouter()
-
-
-def _provider_response_builder(provider: LLMProvider) -> dict[str, Any]:
-    availability_status, availability_message = provider_availability(provider)
-    payload = LLMProviderResponse.model_validate(provider).model_dump()
-    payload.update(
-        availability_status=availability_status,
-        availability_message=availability_message,
-    )
-    return payload
 
 
 @router.get("", response_model=PaginatedResponse[LLMProviderResponse])
@@ -44,30 +32,23 @@ def get_providers(
     provider_type: str | None = None,
     enabled: bool | None = None,
 ) -> Any:
-    query = db.query(LLMProvider)
-    if provider_type:
-        try:
-            capability_field = capability_field_for_provider_type(provider_type)
-        except ValueError as e:
-            return PaginatedResponse[LLMProviderResponse](
-                code=BusinessCode.CONFLICT,
-                message=str(e),
-                data=PaginatedData(
-                    list=[],
-                    pagination=PaginationDetails(page=page, page_size=page_size, total=0),
-                ),
-            )
-        capability_column = getattr(LLMProvider, capability_field)
-        query = query.filter(capability_column.is_(True))
-    if enabled is not None:
-        query = query.filter(LLMProvider.enabled == enabled)
-
-    return paginate(
-        query,
-        page=page,
-        page_size=page_size,
-        schema=LLMProviderResponse,
-        transform=_provider_response_builder,
+    result = list_providers_payload(
+        db, page=page, page_size=page_size, provider_type=provider_type, enabled=enabled
+    )
+    if result.error_code != 0:
+        return PaginatedResponse[LLMProviderResponse](
+            code=result.error_code,
+            message=result.error_message,
+            data=PaginatedData(
+                list=[],
+                pagination=PaginationDetails(page=page, page_size=page_size, total=0),
+            ),
+        )
+    return PaginatedResponse[LLMProviderResponse](
+        data=PaginatedData(
+            list=result.items,
+            pagination=PaginationDetails(page=page, page_size=page_size, total=result.total),
+        ),
     )
 
 
@@ -75,11 +56,9 @@ def get_providers(
 def create_provider(
     db: DB, current_user: CurrentUser, locale: Locale, data: LLMProviderCreate
 ) -> Any:
-    result = create_provider_use_case(db, data.model_dump(), locale)
+    result = create_provider_payload(db, data.model_dump(), locale)
     if result.error_code != 0:
         return BaseResponse(code=result.error_code, message=result.error_message)
-    db.commit()
-    db.refresh(result.provider)
     return BaseResponse(data=LLMProviderResponse.model_validate(result.provider))
 
 
@@ -87,11 +66,9 @@ def create_provider(
 def update_provider(
     db: DB, current_user: CurrentUser, locale: Locale, id: int, data: LLMProviderUpdate
 ) -> Any:
-    result = update_provider_use_case(db, id, data.model_dump(exclude_unset=True), locale)
+    result = update_provider_payload(db, id, data.model_dump(exclude_unset=True), locale)
     if result.error_code != 0:
         return BaseResponse(code=result.error_code, message=result.error_message)
-    db.commit()
-    db.refresh(result.provider)
     return BaseResponse(data=LLMProviderResponse.model_validate(result.provider))
 
 
@@ -105,9 +82,7 @@ def delete_provider(db: DB, current_user: CurrentUser, locale: Locale, id: int) 
 
 @router.get("/usage/daily", response_model=BaseResponse[list[LLMProviderUsageDailyItem]])
 def get_provider_daily_usage(db: DB, current_user: CurrentUser, days: int = 7) -> Any:
-    safe_days = min(max(days, 1), 30)
-    items = get_daily_usage_stats(db, days=safe_days)
-    return BaseResponse(data=[LLMProviderUsageDailyItem.model_validate(item) for item in items])
+    return BaseResponse(data=daily_usage_payload(db, days))
 
 
 @router.post("/{id}/test", response_model=BaseResponse[dict])
@@ -118,8 +93,7 @@ def test_provider(
     id: int,
     container: ContainerDep,
 ) -> Any:
-    result = test_provider_use_case(db, id, locale, container)
+    result = test_provider_payload(db, id, locale, container)
     if result.error_code != 0:
         return BaseResponse(code=result.error_code, message=result.error_message)
-    db.commit()
     return BaseResponse(data=result.payload)
