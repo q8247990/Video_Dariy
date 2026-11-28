@@ -2,8 +2,11 @@
 
 The client POSTs a sampling request to ``{frame_sampler_url}/sample`` and
 parses the 200 response into :class:`src.services.frame_sampling.FrameSet`
-value types. The sampler is a single container, so the client applies two
-protective behaviours:
+value types. Both sides of the wire are defined once, in
+``packages/frame_sampling_contract`` (``SampleRequest`` / ``SampleResponse``);
+this module builds and validates through those models and keeps no local
+payload definitions. The sampler is a single container, so the client applies
+two protective behaviours:
 
 1. **Retries with deterministic backoff.** 5xx responses, connection
     errors and timeouts are retried at most twice (3 attempts total) with
@@ -13,12 +16,14 @@ protective behaviours:
     configuration/input errors that will not self-heal, and the sampler's
     ``detail`` text is surfaced verbatim (truncated to 300 chars).
 
-2. **Strict response parsing.** A malformed 200 payload (missing keys,
-    non-list shapes, invalid base64, non-ascending timestamps) raises
-    :class:`SamplerUnavailable` rather than silently dropping frames: a
-    partially sampled session is worse than a failed sub-chunk, which the
-    checkpoint machinery can re-run. Extra keys the sampler may still send
-    (``candidates``, ``duration_seconds``) are ignored.
+2. **Strict response parsing.** The 200 payload is validated against the
+    shared :class:`frame_sampling_contract.SampleResponse` model (missing
+    keys, non-list shapes, invalid base64, non-ascending timestamps all fail
+    validation), which raises :class:`SamplerUnavailable` rather than
+    silently dropping frames: a partially sampled session is worse than a
+    failed sub-chunk, which the checkpoint machinery can re-run. Extra keys
+    the sampler may still send (``candidates``, ``duration_seconds``) are
+    ignored (``extra="ignore"`` in the contract).
 
 **No client-side concurrency bound.** There is deliberately no semaphore
 in this client: :func:`build_frame_set` constructs a fresh
@@ -38,15 +43,14 @@ drift cannot silently starve the LLM call of lease time.
 from __future__ import annotations
 
 import base64
-import binascii
 import logging
-import math
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import httpx
+from frame_sampling_contract import SampleRequest, SampleResponse, SamplingMode
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from src.db.session import task_db_session
@@ -138,37 +142,18 @@ def load_frame_sampler_settings(db: Session) -> FrameSamplerSettings:
     )
 
 
-FailFn = Callable[[str], SamplerUnavailable]
+def _validation_reason(exc: ValidationError) -> str:
+    """Summarise contract validation errors as ``loc: msg`` pairs.
 
-
-def _parse_frames(frames_raw: list[Any], fail: FailFn) -> tuple[FrameSample, ...]:
-    """Parse the ``frames`` list; reject missing keys, bad base64, non-ascending time."""
-    frames: list[FrameSample] = []
-    prev_t: float | None = None
-    for i, item in enumerate(frames_raw):
-        if not isinstance(item, dict) or "t_seconds" not in item or "jpeg_base64" not in item:
-            raise fail(f"frames[{i}] is missing 't_seconds' or 'jpeg_base64'")
-        t_raw = item["t_seconds"]
-        if (
-            isinstance(t_raw, bool)
-            or not isinstance(t_raw, (int, float))
-            or not math.isfinite(float(t_raw))
-            or float(t_raw) < 0
-        ):
-            raise fail(f"frames[{i}].t_seconds must be a non-negative finite number, got {t_raw!r}")
-        t = float(t_raw)
-        if prev_t is not None and t < prev_t:
-            raise fail(f"frames[{i}].t_seconds={t} is not ascending (previous {prev_t})")
-        b64 = item["jpeg_base64"]
-        if not isinstance(b64, str):
-            raise fail(f"frames[{i}].jpeg_base64 must be a base64 string, got {b64!r}")
-        try:
-            jpeg_bytes = base64.b64decode(b64, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise fail(f"frames[{i}].jpeg_base64 is not valid base64 ({exc})") from exc
-        frames.append(FrameSample(t_seconds=t, jpeg_bytes=jpeg_bytes))
-        prev_t = t
-    return tuple(frames)
+    Only ``loc`` and ``msg`` are rendered — never the offending ``input`` —
+    so a malformed frame payload cannot be echoed into the error text (and
+    from there into TaskRun details or logs).
+    """
+    parts: list[str] = []
+    for error in exc.errors():
+        loc = ".".join(str(component) for component in error["loc"])
+        parts.append(f"{loc}: {error['msg']}" if loc else str(error["msg"]))
+    return "; ".join(parts) or "payload failed contract validation"
 
 
 class FrameSamplerClient:
@@ -303,16 +288,14 @@ class FrameSamplerClient:
     def _build_request_body(
         *, video_path: str, policy: FramePolicy, plan: FramePlan, mode: str
     ) -> dict[str, Any]:
-        """Map ``policy`` + ``plan`` + ``mode`` onto the frozen request contract.
+        """Map ``policy`` + ``plan`` + ``mode`` onto the contract request model.
 
-        Request fields: ``video_path`` / ``probe_fps`` / ``min_frames`` /
-        ``max_frames`` / ``max_edge`` / ``jpeg_quality`` / ``mode`` /
-        ``dedupe_phash_distance`` / ``window_pre_seconds`` /
-        ``window_post_seconds`` / ``max_event_windows`` / ``mad_threshold`` /
-        ``periodic_anchor_seconds`` / ``activity_gate`` /
-        ``static_change_ratio`` / ``static_max_frames``. Older samplers
-        ignore unknown keys (``extra="ignore"``), so the three activity-gate
-        keys are always sent.
+        ``frame_sampling_contract.SampleRequest`` is the single source for the
+        wire field names, constraints and — crucially — the field order:
+        ``model_dump()`` emits the historical ``_build_request_body`` key
+        order, so the serialized request body stays byte-identical on the
+        wire. Older samplers ignore unknown keys (``extra="ignore"``), so the
+        three activity-gate keys are always sent.
 
         ``max_frames`` is the budgeted frame count (``plan.frames``); the
         plan's client-side ``timestamps`` are intentionally not sent — the
@@ -320,24 +303,27 @@ class FrameSamplerClient:
         tunables (``mad_threshold`` / ``periodic_anchor_seconds``) are sent
         for every mode; the sampler only consults them in ``keyframe`` mode.
         """
-        return {
-            "video_path": video_path,
-            "probe_fps": policy.probe_fps,
-            "min_frames": policy.min_frames,
-            "max_frames": plan.frames,
-            "max_edge": policy.max_edge,
-            "jpeg_quality": policy.jpeg_quality,
-            "mode": mode,
-            "dedupe_phash_distance": policy.dedupe_phash_distance,
-            "window_pre_seconds": policy.window_pre_seconds,
-            "window_post_seconds": policy.window_post_seconds,
-            "max_event_windows": policy.max_event_windows,
-            "mad_threshold": policy.mad_threshold,
-            "periodic_anchor_seconds": policy.periodic_anchor_seconds,
-            "activity_gate": policy.activity_gate,
-            "static_change_ratio": policy.static_change_ratio,
-            "static_max_frames": policy.static_max_frames,
-        }
+        request = SampleRequest(
+            video_path=video_path,
+            probe_fps=policy.probe_fps,
+            min_frames=policy.min_frames,
+            max_frames=plan.frames,
+            max_edge=policy.max_edge,
+            jpeg_quality=policy.jpeg_quality,
+            # sample() rejected every mode outside the contract's mode tuple
+            # before reaching this point.
+            mode=cast(SamplingMode, mode),
+            dedupe_phash_distance=policy.dedupe_phash_distance,
+            window_pre_seconds=policy.window_pre_seconds,
+            window_post_seconds=policy.window_post_seconds,
+            max_event_windows=policy.max_event_windows,
+            mad_threshold=policy.mad_threshold,
+            periodic_anchor_seconds=policy.periodic_anchor_seconds,
+            activity_gate=policy.activity_gate,
+            static_change_ratio=policy.static_change_ratio,
+            static_max_frames=policy.static_max_frames,
+        )
+        return request.model_dump()
 
     @staticmethod
     def _extract_detail(response: httpx.Response) -> str:
@@ -372,21 +358,28 @@ class FrameSamplerClient:
         if not isinstance(payload, dict):
             raise malformed("body is not a JSON object")
 
-        frames_raw = payload.get("frames")
-        if not isinstance(frames_raw, list):
+        # Frozen legacy wording: the old parser rejected a missing/non-list
+        # ``frames`` key before touching anything else, and that exact message
+        # is pinned by the wire golden tests.
+        if not isinstance(payload.get("frames"), list):
             raise malformed("'frames' is missing or not a list")
-        frames = _parse_frames(frames_raw, malformed)
 
-        # Wire contract: ``candidates`` / ``duration_seconds`` may still be
-        # present in the sampler response and are intentionally ignored.
-        elapsed = payload.get("elapsed_ms")
-        if isinstance(elapsed, bool) or not isinstance(elapsed, int):
-            raise malformed(f"'elapsed_ms' must be an int, got {elapsed!r}")
+        try:
+            parsed = SampleResponse.model_validate(payload)
+        except ValidationError as exc:
+            raise malformed(_validation_reason(exc)) from exc
 
+        frames = tuple(
+            FrameSample(
+                t_seconds=frame.t_seconds,
+                jpeg_bytes=base64.b64decode(frame.jpeg_base64),
+            )
+            for frame in parsed.frames
+        )
         return FrameSet(
-            frames=tuple(frames),
+            frames=frames,
             source="sampler",
-            elapsed_ms=int(elapsed),
+            elapsed_ms=parsed.elapsed_ms,
         )
 
 

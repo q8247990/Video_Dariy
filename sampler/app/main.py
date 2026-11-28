@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import base64
 import logging
-from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from frame_sampling_contract import FrameOut, SampleRequest, SampleResponse
 
 from app.config import allowed_roots, get_settings
 from app.extract import SCENE_THRESHOLD, ExtractionFailed, extract_frames
@@ -54,50 +53,11 @@ app = FastAPI(title="video-dairy-sampler")
 SAMPLE_TIMEOUT_SECONDS = 120.0
 
 
-# ---------------------------------------------------------------------------
-# Contract models (fixed; the backend client codes against these)
-# ---------------------------------------------------------------------------
-
-
-class SampleRequest(BaseModel):
-    """Request body for ``POST /sample`` (extra fields are ignored)."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    video_path: str = Field(..., min_length=1)
-    probe_fps: float = Field(default=2.0, gt=0)
-    min_frames: int = Field(default=4, ge=1)
-    max_frames: int = Field(default=120, ge=1)
-    max_edge: int | None = Field(default=640, ge=1)
-    jpeg_quality: int = Field(default=85, ge=1, le=100)
-    mode: Literal["uniform", "dedupe", "event", "keyframe"] = "uniform"
-    dedupe_phash_distance: int | None = Field(default=None, ge=0)
-    mad_threshold: float = Field(default=1.0, ge=0)
-    periodic_anchor_seconds: float = Field(default=8.0, ge=0)
-    window_pre_seconds: float = Field(default=5.0, ge=0)
-    window_post_seconds: float = Field(default=10.0, ge=0)
-    max_event_windows: int = Field(default=4, ge=1)
-    activity_gate: bool = True
-    static_change_ratio: float = Field(default=0.05, ge=0, le=1)
-    static_max_frames: int = Field(default=2, ge=1, le=60)
-
-
-class FrameOut(BaseModel):
-    """One selected frame in the ``/sample`` response."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    t_seconds: float
-    jpeg_base64: str
-
-
-class SampleResponse(BaseModel):
-    """Response body for ``POST /sample``."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    frames: list[FrameOut]
-    elapsed_ms: int
+# The ``/sample`` wire models (``SampleRequest`` / ``FrameOut`` /
+# ``SampleResponse``) are imported above from ``frame_sampling_contract``:
+# one definition shared with the backend client
+# (``src/infrastructure/frame_sampler/client.py``). When the wire changes,
+# the package changes first and both deployables ship together.
 
 
 # ---------------------------------------------------------------------------
