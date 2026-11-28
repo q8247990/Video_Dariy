@@ -194,6 +194,18 @@ bash scripts/package_release.sh --tag v1.0.0
 只返回「峰值对帧」（变化最剧烈的一帧 + 其邻居，默认 `static_max_frames=2`）；否则维持原有
 选择逻辑与预算。一文件仍然只调用一次 LLM，活跃文件的选择结果逐字节不变。
 
+模块布局：抽帧是**一条链路按职责拆成的四个位置，不是两套实现**，全系统唯一的解码点在
+`sampler` 容器（完整决策见 ADR 0018 §9 `docs/adr/0018-target-architecture.md`）：
+
+| 角色 | 位置 | 职责 |
+|------|------|------|
+| server | `sampler/` | 独立容器，唯一抽帧解码实现（ffmpeg 解码 + 选帧 + JPEG 输出），不 import `src.*` |
+| client | `src/infrastructure/frame_sampler/` | backend 侧 HTTP 客户端与取帧唯一入口 `acquire_frame_set`（调用 `/sample`、重试、契约校验、帧缓存），不解码 |
+| policy | `src/services/frame_sampling/` | 输入模式判定、每模型策略解析与帧预算推导（`compute_frame_plan`），纯业务规则，不解码 |
+| contract | `packages/frame_sampling_contract/` | 双端共享的 `POST /sample` wire 契约（纯 Pydantic），wire 变更先改包、随同一发布两侧升级 |
+
+backend 进程内没有任何第二份抽帧实现（不 ffmpeg 解码、不 cv2 / numpy、不进程内 ONNX）。
+
 配置分两层（零迁移）：
 
 - 每模型抽帧策略：`LLMProvider.extra_config_json.frame_sampling`（设置页 → 模型连接）

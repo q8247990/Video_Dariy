@@ -169,6 +169,20 @@ bash scripts/package_release.sh --tag v1.0.0
 
 Output is located at `output/<tag>/`, containing image archives and a streamlined `docker-compose.yml`. Users only need to change one video directory mount to get running.
 
+### Frame Sampling Module Layout
+
+Frame sampling is one pipeline split by responsibility into four locations,
+not duplicate implementations. The only decoder in the system lives in the
+sampler container; the backend process never decodes video (full decision:
+ADR 0018 §9, mirrored in `README.md` "Image input & frame sampling"):
+
+| Role | Location | Responsibility |
+|------|----------|----------------|
+| server | `sampler/` | Standalone container; the only frame-extraction decoder (ffmpeg decode + frame selection + JPEG output); never imports `src.*` |
+| client | `src/infrastructure/frame_sampler/` | Backend-side HTTP client and single acquisition entry `acquire_frame_set` (calls `/sample`, retries, contract validation, frame caching); no decoding |
+| policy | `src/services/frame_sampling/` | Input-mode resolution, per-model policy parsing, frame-budget derivation (`compute_frame_plan`); pure business rules, no decoding |
+| contract | `packages/frame_sampling_contract/` | Shared pure-Pydantic `POST /sample` wire contract; wire changes land in this package first and both deployables ship in the same release |
+
 ### Configuration Reference
 
 ### Production Key Lifecycle
