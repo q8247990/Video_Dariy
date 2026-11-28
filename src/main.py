@@ -167,6 +167,25 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(mcp_router)
 
 
+# ---------------------------------------------------------------------------
+# Operational probes — sanctioned transport-layer exemption (IS-3, ADR 0018).
+#
+# IS-3 places every *business* HTTP entry under ``src/api`` as a thin
+# controller and explicitly waives the operational probes at ``main.py``
+# level ("运维探针在 main.py 明确豁免"). The five routes below are that
+# waiver, in full: ``GET /health``, ``GET /livez``, ``GET /readyz``,
+# ``GET /metrics`` and ``GET /health/bootstrap``. They are consumed by
+# docker-compose healthchecks and the Nginx edge (``/health``), carry no
+# auth/``get_db``/orchestration dependencies, and are intentionally NOT
+# business endpoints — moving them under ``src/api`` would only churn the
+# frozen monkeypatch anchors ``src.main.readiness_checks``
+# (``tests/unit/test_livez_readyz.py``) and ``src.main.metrics_snapshot``
+# (``tests/unit/test_metrics_endpoint.py``). The ``api_no_orm_writes`` gate scans
+# ``src/api`` only; its reserved ``src/api/ops/`` exclusion path therefore
+# stays dormant (todo 52 finalizes the gate matrix).
+# ---------------------------------------------------------------------------
+
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
