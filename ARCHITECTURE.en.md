@@ -107,7 +107,7 @@ Sub-modules:
 - `orchestration/query/`
   - Shared `HomeQueryService` plus the MCP/QA shared tool core `tool_service.py`
     (single dispatch `dispatch_tool`, single schema table `build_tool_specs`)
-- `orchestration/daily_summary/`, `orchestration/summary_attempt/`, `orchestration/summary_publication/`
+- `orchestration/daily_summary/`
   - Daily-summary attempt recording and atomic publication
 - `orchestration/auth/`, `orchestration/home_profile/`, `orchestration/llm_providers/`, `orchestration/system_config/`
   - Orchestration use cases for the remaining business domains

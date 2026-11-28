@@ -108,7 +108,7 @@
 - `orchestration/query/`
   - 共享查询服务 `HomeQueryService` 与 MCP/QA 共用的工具核心 `tool_service.py`
     （唯一执行分发 `dispatch_tool` 与唯一 schema 表 `build_tool_specs`）
-- `orchestration/daily_summary/`、`orchestration/summary_attempt/`、`orchestration/summary_publication/`
+- `orchestration/daily_summary/`
   - 日报生成的尝试记录与原子发布
 - `orchestration/auth/`、`orchestration/home_profile/`、`orchestration/llm_providers/`、`orchestration/system_config/`
   - 各业务域的编排用例
