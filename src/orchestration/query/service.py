@@ -5,6 +5,7 @@ Provides ``get_data_availability`` / ``search_events`` / ``get_sessions``
 """
 
 import logging
+from datetime import date
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, func, or_, text
@@ -223,20 +224,41 @@ class HomeQueryService:
     # get_daily_summary
     # ------------------------------------------------------------------
 
+    def daily_summary_query(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> Query:
+        """日报查询构造器（可选日期闭区间过滤 + 按日期倒序）。
+
+        HTTP 端点（列表 / 单日）与 MCP / QA 工具（``get_daily_summary``）
+        共用这一份过滤与排序事实；分页交给 ``api.pagination.paginate``。
+        """
+        query = self.db.query(DailySummary)
+        if start_date is not None:
+            query = query.filter(DailySummary.summary_date >= start_date)
+        if end_date is not None:
+            query = query.filter(DailySummary.summary_date <= end_date)
+        return query.order_by(DailySummary.summary_date.desc())
+
+    def get_daily_summary_for_date(self, target_date: date) -> DailySummary | None:
+        """单日日报 ORM 行（不存在返回 ``None``）。
+
+        ``start == end`` 的闭区间等价于 ``summary_date == target_date``，
+        与历史端点查询语义一致。
+        """
+        return self.daily_summary_query(start_date=target_date, end_date=target_date).first()
+
     def get_daily_summary(
         self,
         date_range: DateRange,
     ) -> list[DailySummaryResult]:
         """按日期范围查询日报。"""
-        rows = (
-            self.db.query(DailySummary)
-            .filter(
-                DailySummary.summary_date >= date_range.start_date,
-                DailySummary.summary_date <= date_range.end_date,
-            )
-            .order_by(DailySummary.summary_date.desc())
-            .all()
-        )
+        rows = self.daily_summary_query(
+            start_date=date_range.start_date,
+            end_date=date_range.end_date,
+        ).all()
 
         return [
             DailySummaryResult(
