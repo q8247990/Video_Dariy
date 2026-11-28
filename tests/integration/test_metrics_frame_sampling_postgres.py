@@ -4,7 +4,8 @@ Drives the analyzer pipeline in **image mode** through the public
 :func:`analyze_session_task` Celery entry against real PostgreSQL — one
 successful run (cache-served frame set) and one sampler-failure run — then
 asserts the per-provider counters surfaced by
-:func:`src.db.metrics.metrics_snapshot` (the exact function the
+:func:`src.services.observability.metrics.metrics_snapshot`
+(the exact function the
 ``/metrics`` endpoint returns).
 
 The counters are persisted under the ``AppRuntimeState`` key
@@ -27,7 +28,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY, metrics_snapshot
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.event_record import EventRecord
@@ -41,6 +41,10 @@ from src.orchestration import container_holder as _ports_holder
 from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.types import FrameSample, FrameSet
+from src.services.observability.metrics import (
+    FRAME_SAMPLING_COUNTERS_KEY,
+    metrics_snapshot,
+)
 from src.services.video_analysis.schemas import (
     RecognitionResultDTO,
     RecognizedEventDTO,

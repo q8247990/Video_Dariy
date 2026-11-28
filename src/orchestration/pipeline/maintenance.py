@@ -24,7 +24,7 @@ from typing import Any
 
 from src.db.session import task_db_session
 from src.orchestration.container_holder import get_container
-from src.orchestration.summary_attempt.repository import DailySummaryAttemptRepository
+from src.orchestration.daily_summary.attempt_repository import DailySummaryAttemptRepository
 from src.services.dispatch.outbox import (
     flush_task_deliveries,
     pending_deliveries,
@@ -96,8 +96,8 @@ def _persist_heartbeat_counters(db: Any, counters: dict[str, int]) -> None:
     """
     from sqlalchemy import inspect
 
-    from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
+    from src.services.observability.metrics import HEARTBEAT_COUNTERS_KEY
 
     if db.bind is None or not inspect(db.bind).has_table(AppRuntimeState.__tablename__):
         return

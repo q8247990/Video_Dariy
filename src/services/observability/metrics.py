@@ -1,5 +1,10 @@
 """Observability metrics for the /metrics health surface.
 
+Service-layer read model (moved out of ``src.db`` so the persistence
+package depends only on models / domain / core). It composes read-only
+SQLAlchemy gauges; the transport exemption for the ``GET /metrics``
+route itself lives in ``src/main.py`` (IS-3 / ADR 0018).
+
 Pulls the operational gauges a dashboard / operator wants to watch,
 straight from the live database:
 

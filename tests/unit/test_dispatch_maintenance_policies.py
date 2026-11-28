@@ -34,7 +34,9 @@ from src.domain.enums import (
     TaskStatus,
     TaskType,
 )
+from src.models.chat_query import ChatQuery
 from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
+from src.models.llm_usage import LLMUsage
 from src.models.outbox import OutboxEvent
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
@@ -1013,6 +1015,98 @@ def test_retention_keeps_recent_outbox_rows(db_session: Session) -> None:
     assert db.query(OutboxEvent).filter_by(status="published").count() == 1
 
 
+def test_retention_never_deletes_non_terminal_task_runs(db_session: Session) -> None:
+    """Old ``pending`` / ``running`` TaskRuns survive the sweep; only terminal rows go.
+
+    The terminal-status filter is the load-bearing guard: lease / recovery
+    policies own the lifecycle of non-terminal runs, retention must not
+    touch them regardless of age (todo 56).
+    """
+    db = db_session
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=8)
+    stale_running = TaskRun(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=901,
+        status=TaskStatus.RUNNING,
+        created_at=old,
+        started_at=old,
+    )
+    stale_pending = TaskRun(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=902,
+        status=TaskStatus.PENDING,
+        created_at=old,
+    )
+    stale_terminal = TaskRun(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=903,
+        status=TaskStatus.SUCCESS,
+        created_at=old,
+        finished_at=old,
+    )
+    db.add_all([stale_running, stale_pending, stale_terminal])
+    db.commit()
+    running_id, pending_id, terminal_id = (
+        stale_running.id,
+        stale_pending.id,
+        stale_terminal.id,
+    )
+
+    deleted = cleanup_old_task_runs(db, now)
+    db.commit()
+
+    assert deleted == 1
+    assert db.query(TaskRun).filter_by(id=terminal_id).first() is None
+    assert db.query(TaskRun).filter_by(id=running_id).first() is not None
+    assert db.query(TaskRun).filter_by(id=pending_id).first() is not None
+    assert db.query(TaskRun).filter_by(id=running_id).one().status == TaskStatus.RUNNING
+    assert db.query(TaskRun).filter_by(id=pending_id).one().status == TaskStatus.PENDING
+
+
+def test_retention_keeps_business_fact_rows(db_session: Session) -> None:
+    """ChatQuery / LLMUsage are business facts — no retention window applies to them.
+
+    Old rows in both tables survive the hourly sweep untouched even while a
+    terminal TaskRun past the window is deleted in the same call.
+    """
+    db = db_session
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=8)
+    stale_terminal = TaskRun(
+        task_type=TaskType.SESSION_BUILD,
+        task_target_id=911,
+        status=TaskStatus.FAILED,
+        created_at=old,
+        finished_at=old,
+    )
+    chat = ChatQuery(
+        user_question="retention probe question",
+        answer_text="retention probe answer",
+        created_at=old,
+    )
+    usage = LLMUsage(
+        usage_date=old.date(),
+        scene="analysis",
+        provider_name_snapshot="retention-probe-provider",
+        prompt_tokens=1,
+        completion_tokens=1,
+        total_tokens=2,
+        created_at=old,
+    )
+    db.add_all([stale_terminal, chat, usage])
+    db.commit()
+    terminal_id, chat_id, usage_id = stale_terminal.id, chat.id, usage.id
+
+    deleted = cleanup_old_task_runs(db, now)
+    db.commit()
+
+    assert deleted == 1
+    assert db.query(TaskRun).filter_by(id=terminal_id).first() is None
+    assert db.query(ChatQuery).filter_by(id=chat_id).first() is not None
+    assert db.query(LLMUsage).filter_by(id=usage_id).first() is not None
+
+
 def test_outbox_fk_nulls_task_run_link_on_run_delete(db_session: Session) -> None:
     """Migration 20261124_0029: deleting the task_run NULLs ``outbox_event.task_run_id``.
 
@@ -1169,9 +1263,9 @@ def test_heartbeat_aggregates_results_no_branching(
     """
     import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
-    from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
     from src.models.video_file import VideoFile
+    from src.services.observability.metrics import HEARTBEAT_COUNTERS_KEY
 
     session_factory = pg_db_factory
 
@@ -1313,9 +1407,9 @@ def test_heartbeat_skips_hourly_stages_outside_minute_zero(
     """
     import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
-    from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
     from src.models.video_file import VideoFile
+    from src.services.observability.metrics import HEARTBEAT_COUNTERS_KEY
 
     session_factory = pg_db_factory
 
@@ -1439,8 +1533,8 @@ def test_heartbeat_survives_failing_retention_and_still_marks_missing_files(
     """
     import src.orchestration.pipeline.maintenance as heartbeat_orchestration
     import src.tasks.task_maintenance as heartbeat_module
-    from src.db.metrics import HEARTBEAT_COUNTERS_KEY
     from src.models.app_runtime_state import AppRuntimeState
+    from src.services.observability.metrics import HEARTBEAT_COUNTERS_KEY
 
     session_factory = pg_db_factory
 

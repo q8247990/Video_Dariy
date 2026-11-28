@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY
 from src.infrastructure.frame_sampler import SamplerDisabled, SamplerUnavailable
 from src.models.app_runtime_state import AppRuntimeState
 from src.services.frame_sampling import (
@@ -18,6 +17,7 @@ from src.services.frame_sampling import (
     record_frame_sampling_failure,
     record_frame_sampling_success,
 )
+from src.services.observability.metrics import FRAME_SAMPLING_COUNTERS_KEY
 
 
 def _get_counters_row(db: Session) -> AppRuntimeState | None:

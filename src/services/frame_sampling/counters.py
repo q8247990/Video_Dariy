@@ -6,7 +6,8 @@ doing per provider.
 
 **Storage (no migration).** The counters live in the existing
 :class:`~src.models.app_runtime_state.AppRuntimeState` JSON snapshot
-column under the key :data:`~src.db.metrics.FRAME_SAMPLING_COUNTERS_KEY`
+column under the key
+:data:`~src.services.observability.metrics.FRAME_SAMPLING_COUNTERS_KEY`
 (the same app-runtime mechanism the heartbeat uses for
 ``heartbeat_last_counters``)::
 
@@ -44,8 +45,11 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.db.metrics import FRAME_SAMPLING_COUNTER_FIELDS, FRAME_SAMPLING_COUNTERS_KEY
 from src.models.app_runtime_state import AppRuntimeState
+from src.services.observability.metrics import (
+    FRAME_SAMPLING_COUNTER_FIELDS,
+    FRAME_SAMPLING_COUNTERS_KEY,
+)
 
 logger = logging.getLogger(__name__)
 

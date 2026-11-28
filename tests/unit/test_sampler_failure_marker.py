@@ -32,7 +32,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.db.metrics import FRAME_SAMPLING_COUNTERS_KEY, build_frame_sampling_payload
 from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.event_record import EventRecord
@@ -48,6 +47,10 @@ from src.orchestration import container_holder as _ports_holder
 from src.services.analysis.execute import PROVISIONAL_FRAMES_FINGERPRINT
 from src.services.analysis.plan import build_analysis_plan
 from src.services.frame_sampling.types import FrameSample, FrameSet
+from src.services.observability.metrics import (
+    FRAME_SAMPLING_COUNTERS_KEY,
+    build_frame_sampling_payload,
+)
 from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
@@ -72,7 +75,7 @@ ALLOWED_RETRY_EXCEPTIONS: dict[str, str] = {
     "infrastructure/frame_sampler/client.py": "internal HTTP retries (transport-level)",
     # Docstring mentions the heartbeat retry sweep (delivery outbox
     # recovery); no sampler-related retry logic.
-    "db/metrics.py": "docstring: heartbeat retry sweep (unrelated)",
+    "services/observability/metrics.py": "docstring: heartbeat retry sweep (unrelated)",
 }
 
 

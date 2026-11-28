@@ -24,10 +24,10 @@ from src.core.config import settings
 from src.core.i18n import get_system_default_locale, normalize_locale
 from src.core.logging_config import configure_logging, set_correlation_id
 from src.db.init_db import get_current_alembic_revision, get_registered_table_names, init_db
-from src.db.metrics import metrics_snapshot
 from src.db.readiness import readiness_checks
 from src.db.session import engine
 from src.domain.errors import DomainError
+from src.services.observability.metrics import metrics_snapshot
 
 UVICORN_LOG_CONFIG: dict[str, Any] = {
     "version": 1,
@@ -227,8 +227,8 @@ def metrics_check() -> JSONResponse:
     (the same app-runtime mechanism as the heartbeat counters — no
     dedicated table, no migration), incremented transactionally with
     each sub-chunk's checkpoint success / failure write. See
-    :func:`src.db.metrics.frame_sampling_metrics` and
-    :mod:`src.services.frame_sampling.counters`.
+    :func:`src.services.observability.metrics.frame_sampling_metrics`
+    and :mod:`src.services.frame_sampling.counters`.
     """
     return JSONResponse(content=metrics_snapshot(engine))
 

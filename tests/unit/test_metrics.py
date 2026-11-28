@@ -2,7 +2,8 @@
 
 These tests use a dedicated real PostgreSQL schema so the outbox lag,
 task-recovery counters and checkpoint-progress queries from
-:mod:`src.db.metrics` are pinned against a live database. Rows are
+:mod:`src.services.observability.metrics` are pinned against a live
+database. Rows are
 inserted via the ORM (with proper FK parent rows) on the dedicated
 ``postgres_real_engine``; the fixture truncates that schema at teardown
 so each test starts from an empty database.
@@ -15,18 +16,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.orm import Session
 
-from src.db.metrics import (
-    checkpoint_progress,
-    delivery_metrics,
-    pending_backlog_metrics,
-    task_recovery_metrics,
-)
 from src.models.app_runtime_state import AppRuntimeState
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
 from src.models.task_delivery import TaskDelivery
 from src.models.task_run import TaskRun
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
+from src.services.observability.metrics import (
+    checkpoint_progress,
+    delivery_metrics,
+    pending_backlog_metrics,
+    task_recovery_metrics,
+)
 
 
 @pytest.fixture

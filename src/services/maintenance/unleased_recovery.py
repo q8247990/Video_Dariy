@@ -16,7 +16,8 @@ The two policies:
   broker message still sitting in the single-concurrency vision queue,
   so wall-clock age is not evidence of message loss. Age alone never
   re-dispatches analysis work; stale rows are surfaced by
-  :func:`src.db.metrics.pending_backlog_metrics` for operator action
+  :func:`src.services.observability.metrics.pending_backlog_metrics`
+  for operator action
   (manual ``POST /api/v1/tasks/analyze/{session_id}``).
 * :func:`recover_orphan_pending_tasks` — sweep PENDING rows whose
   lease *did* expire (the worker held a lease, then crashed); the
@@ -81,7 +82,8 @@ def recover_unleased_pending_tasks(
     message was lost, so re-dispatching on age would duplicate the
     still-queued work. Published-but-lost messages are accepted as an
     outage case (Redis is AOF-backed); stale pending rows are exposed
-    via :func:`src.db.metrics.pending_backlog_metrics` and recovered
+    via :func:`src.services.observability.metrics.pending_backlog_metrics`
+    and recovered
     by an operator, or by the lease-based policies once a worker has
     actually taken the task.
 

@@ -1,6 +1,7 @@
 """Unit tests for the correlation middleware and the /metrics health surface.
 
-The /metrics endpoint fans out to :func:`src.db.metrics.metrics_snapshot`;
+The /metrics endpoint fans out to
+:func:`src.services.observability.metrics.metrics_snapshot`;
 here it is patched so no real database is required. The correlation
 middleware asserts an ``X-Request-ID`` is echoed back and a fresh id is
 minted when the caller sends none.
