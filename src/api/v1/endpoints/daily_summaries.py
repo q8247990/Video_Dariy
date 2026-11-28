@@ -1,36 +1,23 @@
-from datetime import date, datetime
+"""Daily-summary HTTP transport: DI + query-service / use-case call + envelope."""
+
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy.exc import OperationalError
 
 from src.api.deps import DB, CurrentUser, Locale, Orchestrator
 from src.api.error_status import BusinessCode
 from src.api.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from src.api.presenters.daily_summary import to_daily_summary_response
-from src.contracts.commands import GenerateDailySummaryCommand
 from src.core.i18n import t
-from src.domain.enums import SessionAnalysisStatus, TaskType
-from src.models.daily_summary import DailySummary
-from src.models.video_session import VideoSession
+from src.orchestration.daily_summary.use_case_generate_all import (
+    generate_all_daily_summaries_use_case,
+)
+from src.orchestration.query.service import HomeQueryService
 from src.schemas.daily_summary import DailySummaryResponse
 from src.schemas.response import BaseResponse, PaginatedResponse
-from src.services.dispatch import build_dedupe_key, find_duplicate_active_task
-from src.services.dispatch.outbox import flush_task_deliveries, pending_deliveries
 
 router = APIRouter()
-
-
-def _has_active_daily_summary_task(db: DB, target_date: date) -> bool:
-    dedupe_key = build_dedupe_key(
-        TaskType.DAILY_SUMMARY_GENERATION,
-        None,
-        {"target_date": str(target_date)},
-    )
-    return (
-        find_duplicate_active_task(db, TaskType.DAILY_SUMMARY_GENERATION, None, dedupe_key)
-        is not None
-    )
 
 
 @router.get("", response_model=PaginatedResponse[DailySummaryResponse])
@@ -41,7 +28,7 @@ def get_daily_summaries(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
 ) -> Any:
-    query = db.query(DailySummary).order_by(DailySummary.summary_date.desc())
+    query = HomeQueryService(db).daily_summary_query()
 
     return paginate(
         query,
@@ -56,57 +43,19 @@ def get_daily_summaries(
 def generate_all_daily_summaries(
     db: DB, current_user: CurrentUser, locale: Locale, orchestrator: Orchestrator
 ) -> Any:
-    session_end_times = (
-        db.query(VideoSession.session_end_time)
-        .filter(VideoSession.analysis_status == SessionAnalysisStatus.SUCCESS)
-        .order_by(VideoSession.session_end_time.asc())
-        .all()
-    )
-    if not session_end_times:
-        return BaseResponse(
-            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("summary.no_sessions", locale)
-        )
-
-    target_dates = sorted({item[0].date() for item in session_end_times if item[0] is not None})
-    if not target_dates:
-        return BaseResponse(
-            code=BusinessCode.UNPROCESSABLE_ENTITY, message=t("summary.no_sessions", locale)
-        )
-
-    earliest_date = target_dates[0]
-    latest_date = target_dates[-1]
-    queued_task_ids: list[str] = []
-    skipped_dates: list[str] = []
-
-    with pending_deliveries() as deliveries:
-        try:
-            for current_date in target_dates:
-                if _has_active_daily_summary_task(db, current_date):
-                    skipped_dates.append(str(current_date))
-                else:
-                    task_id = orchestrator.dispatch_generate_daily_summary(
-                        db,
-                        GenerateDailySummaryCommand(target_date_str=str(current_date)),
-                    )
-                    queued_task_ids.append(str(task_id))
-            db.commit()
-            flush_task_deliveries(db, deliveries)
-        except OperationalError as exc:
-            db.rollback()
-            return BaseResponse(
-                code=BusinessCode.UPSTREAM_ERROR,
-                message=t("task.queue_unavailable", locale, error=exc),
-            )
+    result = generate_all_daily_summaries_use_case(db, locale=locale, orchestrator=orchestrator)
+    if result.error_code != 0:
+        return BaseResponse(code=result.error_code, message=result.error_message)
 
     return BaseResponse(
         data={
-            "earliest_date": str(earliest_date),
-            "latest_date": str(latest_date),
-            "target_dates": [str(item) for item in target_dates],
-            "queued_count": len(queued_task_ids),
-            "skipped_count": len(skipped_dates),
-            "task_ids": queued_task_ids,
-            "skipped_dates": skipped_dates,
+            "earliest_date": result.earliest_date,
+            "latest_date": result.latest_date,
+            "target_dates": result.target_dates,
+            "queued_count": result.queued_count,
+            "skipped_count": result.skipped_count,
+            "task_ids": result.task_ids,
+            "skipped_dates": result.skipped_dates,
         }
     )
 
@@ -120,9 +69,8 @@ def get_daily_summary(db: DB, current_user: CurrentUser, locale: Locale, date_st
             code=BusinessCode.VALIDATION_ERROR, message=t("summary.invalid_date", locale)
         )
 
-    summary = db.query(DailySummary).filter(DailySummary.summary_date == target_date).first()
-    if not summary:
+    summary = HomeQueryService(db).get_daily_summary_for_date(target_date)
+    if summary is None:
         return BaseResponse(code=BusinessCode.NOT_FOUND, message=t("summary.not_found", locale))
 
-    payload = to_daily_summary_response(summary, locale)
-    return BaseResponse(data=payload)
+    return BaseResponse(data=to_daily_summary_response(summary, locale))
