@@ -29,7 +29,7 @@ FROM python:3.10-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app:/app/packages
 ENV TZ=Asia/Shanghai
 
 ARG USE_CN_MIRROR=true
@@ -50,6 +50,7 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 COPY alembic /app/alembic
 COPY alembic.ini /app/alembic.ini
 COPY src /app/src
+COPY packages /app/packages
 COPY supervisord.conf /app/supervisord.conf
 
 EXPOSE 8000

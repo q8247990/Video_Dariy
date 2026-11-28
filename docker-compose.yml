@@ -140,8 +140,11 @@ services:
   # No Postgres/Redis, no secrets; the video root is mounted read-only and
   # joined to app_bridge so the backend can reach it at http://sampler:18080.
   sampler:
+    # Repo-root context (todo 61): the image COPYs the shared
+    # packages/frame_sampling_contract tree alongside sampler/app.
     build:
-      context: ./sampler
+      context: .
+      dockerfile: sampler/Dockerfile
     container_name: hm_sampler
     profiles: ["sampler"]
     restart: unless-stopped

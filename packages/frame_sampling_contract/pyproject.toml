@@ -1,0 +1,38 @@
+# Shared frame_sampling_contract package (todo 61).
+#
+# UNUSUAL LAYOUT, ON PURPOSE: this directory is BOTH the project root AND the
+# importable package (``__init__.py`` sits next to this file), so
+# ``PYTHONPATH=packages python3 -c "import frame_sampling_contract"`` works
+# for the backend and the sampler without any install step. The
+# ``package-dir`` mapping below is what lets setuptools still build a correct
+# wheel from it (files at the project root install as
+# ``frame_sampling_contract/*``).
+#
+# Wiring reference:
+# - backend dev:  root pyproject.toml [tool.pytest.ini_options] pythonpath
+# - backend type: mypy.ini mypy_path = packages
+# - backend img:  Dockerfile COPY packages + ENV PYTHONPATH=/app:/app/packages
+# - sampler img:  sampler/Dockerfile COPY packages + ENV PYTHONPATH=/app/packages
+
+[project]
+name = "frame-sampling-contract"
+version = "0.1.0"
+description = "Shared HTTP wire contract (Pydantic models) between the Video Diary backend and the out-of-process frame sampler service"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.6.4",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["frame_sampling_contract"]
+
+[tool.setuptools.package-dir]
+frame_sampling_contract = "."
+
+[tool.setuptools.package-data]
+frame_sampling_contract = ["py.typed"]

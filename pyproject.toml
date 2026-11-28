@@ -37,7 +37,10 @@ testpaths = ["tests"]
 # prepends this root, so ``from tests.fakes import ...`` works regardless of
 # the invoking cwd. Production ``src/**`` must never import ``tests.*``
 # (enforced by tests/architecture/test_dependency_boundaries.py).
-pythonpath = ["."]
+# ``packages`` exposes the shared ``frame_sampling_contract`` package (todo 61)
+# to backend tests without requiring a wheel install; images wire the same
+# package via COPY + PYTHONPATH (Dockerfile / sampler/Dockerfile).
+pythonpath = [".", "packages"]
 markers = [
     "integration: 需要真实外部依赖（如 LLM）的集成测试",
     "postgres: 需要真实 PostgreSQL 的集成测试（必须显式提供 DATABASE_URL 环境变量）",
