@@ -66,12 +66,6 @@ from tests.conftest import run_alembic_upgrade_head
 pytestmark = pytest.mark.postgres
 
 
-@pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    """Dispatch ids are per-call uuid4 values; nothing process-local to reset."""
-    return None
-
-
 @pytest.fixture()
 def pg3_db(postgres_database_url: str) -> Iterator[Session]:
     """Function-scoped session on a throwaway schema via the **psycopg3** driver.
@@ -122,15 +116,6 @@ def generic_plan_mode(pg3_db: Session) -> Session:
             # Aborted transaction: the transaction-scoped GUC reverts with
             # the outer-transaction rollback the pg3_db fixture performs.
             pass
-
-
-def _analysis_command() -> TaskCommand:
-    return TaskCommand(
-        task_name="src.tasks.analyzer.analyze_session_task",
-        queue="analysis_hot",
-        args=(1,),
-        kwargs={},
-    )
 
 
 def test_claim_insert_matches_index_under_generic_plan(generic_plan_mode: Session) -> None:

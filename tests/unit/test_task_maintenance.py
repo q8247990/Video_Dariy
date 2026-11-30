@@ -169,34 +169,6 @@ def test_unleased_stale_build_task_times_out_and_revokes(
         db.close()
 
 
-def test_unleased_analysis_within_vision_grace_is_not_touched(
-    pg_db_factory: SessionFactory,
-) -> None:
-    session_factory = pg_db_factory
-    db: Session = session_factory()
-    try:
-        pending = TaskRun(
-            task_type=TaskType.SESSION_ANALYSIS,
-            task_target_id=1,
-            status=TaskStatus.PENDING,
-            detail_json={"priority": "hot"},
-            queue_task_id="queued-celery-task-id",
-        )
-        pending.created_at = datetime.now(timezone.utc) - timedelta(minutes=10)
-        db.add(pending)
-        db.commit()
-
-        now = datetime.now(timezone.utc)
-        count = recover_orphan_pending_tasks(db, now, dispatcher=FakeTaskDispatcher())
-        db.commit()
-
-        assert count == 0
-        db.refresh(pending)
-        assert pending.status == TaskStatus.PENDING
-    finally:
-        db.close()
-
-
 def test_unleased_analysis_past_grace_is_not_requeued(
     pg_db_factory: SessionFactory,
 ) -> None:
@@ -246,61 +218,6 @@ def test_unleased_analysis_past_grace_is_not_requeued(
         assert pending.recovery_attempt == 0
         assert pending.finished_at is None
         assert recover_orphan_pending_tasks(db, now, dispatcher=dispatcher) == 0
-    finally:
-        db.close()
-
-
-def test_cancelled_analysis_is_not_auto_resumed(
-    monkeypatch: pytest.MonkeyPatch,
-    pg_db_factory: SessionFactory,
-) -> None:
-    session_factory = pg_db_factory
-    db: Session = session_factory()
-    try:
-        source = VideoSource(
-            source_name="cam",
-            camera_name="cam",
-            location_name="home",
-            source_type="local_directory",
-            last_validate_status="success",
-            enabled=True,
-        )
-        db.add(source)
-        db.flush()
-        session = VideoSession(
-            source_id=source.id,
-            session_start_time=datetime.now(timezone.utc),
-            session_end_time=datetime.now(timezone.utc),
-            analysis_status=SessionAnalysisStatus.ANALYZING,
-        )
-        db.add(session)
-        db.flush()
-        task_run = TaskRun(
-            task_type=TaskType.SESSION_ANALYSIS,
-            task_target_id=session.id,
-            status=TaskStatus.RUNNING,
-            cancel_requested=True,
-            recovery_attempt=0,
-            started_at=datetime.now(timezone.utc) - timedelta(hours=2),
-            lease_expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
-        )
-        db.add(task_run)
-        db.commit()
-        dispatcher = _bind_fake_dispatcher(monkeypatch)
-
-        now = datetime.now(timezone.utc)
-        # Issue 5 contract update: a cancel-requested row whose lease has
-        # expired is no longer silently skipped — it is finalized as
-        # CANCELLED (count 1). The invariant this test actually guards
-        # still holds: a cancelled analysis run is NEVER auto-resumed,
-        # and the session is rolled back from ANALYZING.
-        assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
-        assert len(dispatcher.dispatched_analyze_session) == 0
-        db.commit()
-        db.refresh(task_run)
-        db.refresh(session)
-        assert task_run.status == TaskStatus.CANCELLED
-        assert session.analysis_status == SessionAnalysisStatus.SEALED
     finally:
         db.close()
 

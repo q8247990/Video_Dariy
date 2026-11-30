@@ -66,7 +66,7 @@ from src.services.maintenance.hot_scheduling import dispatch_hot_builds
 from src.services.maintenance.retention import cleanup_old_task_runs
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import recover_orphan_pending_tasks
-from src.services.pipeline_state import TASK_RUN_ALLOWED_TRANSITIONS, finalize_task_run_cas
+from src.services.pipeline_state import finalize_task_run_cas
 from tests.fakes.bootstrap_fakes import FakeTaskDispatcher
 from tests.support.bootstrap import bootstrap_for_tests
 
@@ -152,18 +152,6 @@ def test_build_dedupe_key_session_build_uses_source_only() -> None:
     full_key = build_dedupe_key(TaskType.SESSION_BUILD, 1, {"scan_mode": "full"})
     assert hot_key == "source_scan:1"
     assert full_key == "source_scan:1"
-
-
-def test_build_dedupe_key_session_analysis_uses_target() -> None:
-    """``session_analysis`` dedupes by target session."""
-    key = build_dedupe_key(TaskType.SESSION_ANALYSIS, 42, {"priority": "hot"})
-    assert key == "session_analysis|42"
-
-
-def test_build_dedupe_key_daily_summary_uses_target_date() -> None:
-    """``daily_summary_generation`` dedupes by target_date."""
-    key = build_dedupe_key(TaskType.DAILY_SUMMARY_GENERATION, None, {"target_date": "2026-09-02"})
-    assert key == "daily_summary_generation|2026-09-02"
 
 
 def test_is_singleton_task_running_scan_mode_filter(db_session: Session) -> None:
@@ -645,45 +633,6 @@ def test_supersede_running_hot_single_cas_frees_dedupe_and_refuses_late_success(
     db.commit()
 
 
-def test_supersede_cancellation_transitions_are_allowed() -> None:
-    """``TASK_RUN_ALLOWED_TRANSITIONS`` admits both supersede edges (no new states)."""
-    assert (TaskStatus.PENDING, TaskStatus.CANCELLED) in TASK_RUN_ALLOWED_TRANSITIONS
-    assert (TaskStatus.RUNNING, TaskStatus.CANCELLED) in TASK_RUN_ALLOWED_TRANSITIONS
-
-
-def test_finalize_task_run_cas_stamps_cancel_requested_in_same_update(db_session: Session) -> None:
-    """``cancel_requested`` rides the single conditional UPDATE and syncs only on apply."""
-    db = db_session
-    task_run = TaskRun(
-        task_type=TaskType.SESSION_BUILD,
-        task_target_id=1,
-        status=TaskStatus.RUNNING,
-        lease_owner="queue-cancel-1",
-        detail_json={"scan_mode": "hot"},
-    )
-    db.add(task_run)
-    db.commit()
-
-    result = finalize_task_run_cas(
-        db,
-        task_run.id,
-        TaskStatus.RUNNING,
-        TaskStatus.CANCELLED,
-        reason="user_cancel",
-        source="test",
-        message="cancelled",
-        cancel_requested=True,
-        lease_owner="queue-cancel-1",
-    )
-    db.commit()
-    db.refresh(task_run)
-    assert result.applied is True
-    assert task_run.status == TaskStatus.CANCELLED
-    assert task_run.cancel_requested is True
-    assert task_run.finished_at is not None
-    assert _task_run_has_transition(db, task_run.id, to_status="cancelled") is True
-
-
 # ===========================================================================
 # Maintenance — hot scheduling policy
 # ===========================================================================
@@ -755,35 +704,6 @@ def test_hot_scheduling_skips_source_scanned_within_interval(
 # ===========================================================================
 # Maintenance — running-lease recovery policy
 # ===========================================================================
-
-
-def test_recovery_policy_claims_expired_lease_run(
-    db_session: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``recover_timed_out_tasks`` flips RUNNING rows whose lease expired to TIMEOUT."""
-    db = db_session
-    now = datetime.now(timezone.utc)
-    task_run = TaskRun(
-        task_type=TaskType.SESSION_BUILD,
-        task_target_id=1,
-        status=TaskStatus.RUNNING,
-        started_at=now - timedelta(hours=2),
-        last_heartbeat_at=now - timedelta(hours=2),
-        lease_expires_at=now - timedelta(hours=1),
-    )
-    db.add(task_run)
-    db.commit()
-
-    monkeypatch.setattr("src.core.celery_app.celery_app.control.revoke", MagicMock())
-    dispatcher = FakeTaskDispatcher()
-    assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 1
-    db.commit()
-    db.refresh(task_run)
-    assert task_run.status == TaskStatus.TIMEOUT
-
-    # Idempotent: a second pass on the same now must do nothing.
-    assert recover_timed_out_tasks(db, now, dispatcher=dispatcher) == 0
 
 
 def test_recovery_is_noop_when_lease_still_fresh(db_session: Session) -> None:

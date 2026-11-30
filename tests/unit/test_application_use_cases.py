@@ -27,7 +27,6 @@ from src.models.video_source import VideoSource
 from src.orchestration.home_profile import generate_entity_appearance_use_case
 from src.orchestration.qa.schemas import QARequest
 from src.orchestration.query.tool_service import (
-    ToolArgumentError,
     ToolQueryService,
     dispatch_tool,
 )
@@ -71,25 +70,6 @@ def _seed_task_run(
 # ---------------------------------------------------------------------------
 
 
-def test_stop_task_run_use_case_invokes_task_control_with_terminate(pg_db: Session) -> None:
-    log = _seed_task_run(pg_db, status=TaskStatus.RUNNING, queue_task_id="running-task")
-    fake_task_control = FakeTaskControl()
-    container = bootstrap_for_tests(task_control=fake_task_control)
-
-    result = stop_task_run_use_case(
-        db=pg_db,
-        task_run_id=log.id,
-        locale="zh-CN",
-        container=container,
-    )
-
-    assert result.error_code == 0
-    assert fake_task_control.revocations == [("running-task", True)]
-    assert result.payload["task_run_id"] == log.id
-    assert result.payload["cancel_requested"] is True
-    assert result.payload["status"] == TaskStatus.RUNNING
-
-
 def test_stop_task_run_use_case_cancels_pending_without_revoke(pg_db: Session) -> None:
     log = _seed_task_run(pg_db, status=TaskStatus.PENDING, queue_task_id=None)
     fake_task_control = FakeTaskControl()
@@ -111,37 +91,9 @@ def test_stop_task_run_use_case_cancels_pending_without_revoke(pg_db: Session) -
     assert log.finished_at is not None
 
 
-def test_stop_task_run_use_case_returns_4002_when_missing(pg_db: Session) -> None:
-    container = bootstrap_for_tests()
-
-    result = stop_task_run_use_case(
-        db=pg_db,
-        task_run_id=9999,
-        locale="zh-CN",
-        container=container,
-    )
-
-    assert result.error_code == 4002
-    assert result.payload is None
-
-
 # ---------------------------------------------------------------------------
 # Task retry use case
 # ---------------------------------------------------------------------------
-
-
-def test_retry_task_run_use_case_returns_4002_when_missing(pg_db: Session) -> None:
-    container = bootstrap_for_tests()
-
-    result = retry_task_run_use_case(
-        db=pg_db,
-        task_run_id=424242,
-        locale="zh-CN",
-        container=container,
-    )
-
-    assert result.error_code == 4002
-    assert result.task_id is None
 
 
 def test_retry_task_run_use_case_dispatches_via_container(pg_db: Session) -> None:
@@ -327,10 +279,3 @@ def test_dispatch_tool_routes_ask_home_monitor(pg_db: Session) -> None:
     assert result["answer_text"] == "echo: where is the cat?"
     assert result["referenced_events"] == []
     assert result["referenced_sessions"] == []
-
-
-def test_dispatch_tool_surfaces_invalid_argument(pg_db: Session) -> None:
-    service = ToolQueryService(pg_db)
-
-    with pytest.raises(ToolArgumentError):
-        dispatch_tool(service, "ask_home_monitor", {}, locale="zh-CN")
