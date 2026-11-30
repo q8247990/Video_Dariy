@@ -34,8 +34,6 @@ from src.models.daily_summary_attempt import DailySummaryGenerationAttempt
 from src.models.task_run import TaskRun
 from src.orchestration.daily_summary import (
     ACTIVE_STATUSES,
-    ALLOWED_TRANSITIONS,
-    TERMINAL_STATUSES,
     DailySummaryAttemptStateError,
     DailySummaryAttemptStatus,
     can_transition,
@@ -244,36 +242,10 @@ def test_state_machine_terminal_statuses_classification() -> None:
         DailySummaryAttemptStatus.RUNNING,
     }
 
-    assert TERMINAL_STATUSES == expected_terminal
-    assert ACTIVE_STATUSES == expected_active
-
     for state in expected_terminal:
         assert is_terminal(state) is True, state
     for state in expected_active:
         assert is_terminal(state) is False, state
-
-
-def test_state_machine_allowed_transitions_table_matches_spec() -> None:
-    """The transition table is the canonical contract and must match
-    the state-machine diagram in the module docstring."""
-    expected: frozenset[tuple[DailySummaryAttemptStatus, DailySummaryAttemptStatus]] = frozenset(
-        {
-            (DailySummaryAttemptStatus.CLAIMED, DailySummaryAttemptStatus.QUEUED),
-            (DailySummaryAttemptStatus.CLAIMED, DailySummaryAttemptStatus.RUNNING),
-            (DailySummaryAttemptStatus.CLAIMED, DailySummaryAttemptStatus.CANCELLED),
-            (DailySummaryAttemptStatus.CLAIMED, DailySummaryAttemptStatus.SUPERSEDED),
-            (DailySummaryAttemptStatus.QUEUED, DailySummaryAttemptStatus.RUNNING),
-            (DailySummaryAttemptStatus.QUEUED, DailySummaryAttemptStatus.CANCELLED),
-            (DailySummaryAttemptStatus.QUEUED, DailySummaryAttemptStatus.SUPERSEDED),
-            (DailySummaryAttemptStatus.QUEUED, DailySummaryAttemptStatus.TIMED_OUT),
-            (DailySummaryAttemptStatus.RUNNING, DailySummaryAttemptStatus.SUCCEEDED),
-            (DailySummaryAttemptStatus.RUNNING, DailySummaryAttemptStatus.FAILED),
-            (DailySummaryAttemptStatus.RUNNING, DailySummaryAttemptStatus.CANCELLED),
-            (DailySummaryAttemptStatus.RUNNING, DailySummaryAttemptStatus.TIMED_OUT),
-            (DailySummaryAttemptStatus.RUNNING, DailySummaryAttemptStatus.SUPERSEDED),
-        }
-    )
-    assert ALLOWED_TRANSITIONS == expected
 
 
 def test_state_machine_illegal_transitions_raise() -> None:

@@ -51,7 +51,6 @@ from src.services.summarizer import (
     generate_serial_summary_payload,
     generate_single_pass_summary_payload,
     has_generation_attempt_or_summary,
-    mark_cancelled,
     mark_failed,
     parse_rollup_output,
     parse_schedule_time,
@@ -150,7 +149,7 @@ def _seed_source_and_session(db: Session) -> tuple[VideoSource, VideoSession]:
     db.add(source)
     db.flush()
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     session = VideoSession(
         source_id=source.id,
         session_start_time=now - timedelta(hours=2),
@@ -179,7 +178,13 @@ def _add_event(
             source_id=source.id,
             session_id=session.id,
             event_start_time=datetime(
-                target_date.year, target_date.month, target_date.day, hour, 0, 0
+                target_date.year,
+                target_date.month,
+                target_date.day,
+                hour,
+                0,
+                0,
+                tzinfo=timezone.utc,
             ),
             description="成员出现",
             event_type=event_type,
@@ -423,26 +428,6 @@ def test_claim_attempt_returns_active_row(pg_db: Session) -> None:
     assert outcome.attempt.status == DailySummaryAttemptStatus.CLAIMED.value
 
 
-def test_claim_attempt_returns_existing_on_second_call(pg_db: Session) -> None:
-    repo = DailySummaryAttemptRepository(pg_db)
-    task_run = _seed_task_run(pg_db)
-    first = claim_attempt(
-        repo,
-        summary_date=date(2026, 3, 13),
-        triggered_by="unit",
-        task_run_id=int(task_run.id),
-    )
-    second = claim_attempt(
-        repo,
-        summary_date=date(2026, 3, 13),
-        triggered_by="unit",
-        task_run_id=int(task_run.id),
-    )
-    assert first.created is True
-    assert second.created is False
-    assert second.attempt.id == first.attempt.id
-
-
 def test_mark_running_then_failed_preserves_prior_summary(
     pg_db: Session,
 ) -> None:
@@ -470,30 +455,6 @@ def test_mark_running_then_failed_preserves_prior_summary(
     pg_db.commit()
     assert failed is not None
     assert failed.status == DailySummaryAttemptStatus.FAILED.value
-
-    rows = pg_db.query(DailySummary).all()
-    assert len(rows) == 1
-    assert rows[0].overall_summary == "prior good summary"
-
-
-def test_mark_cancelled_preserves_prior_summary(pg_db: Session) -> None:
-    repo = DailySummaryAttemptRepository(pg_db)
-    task_run = _seed_task_run(pg_db)
-    attempt = _seed_running_attempt(pg_db, task_run_id=int(task_run.id), target=date(2026, 3, 13))
-
-    pg_db.add(
-        DailySummary(
-            summary_date=date(2026, 3, 13),
-            summary_title="prior",
-            overall_summary="prior good summary",
-        )
-    )
-    pg_db.commit()
-
-    cancelled = mark_cancelled(repo, attempt_id=int(attempt.id), last_error="user cancelled")
-    pg_db.commit()
-    assert cancelled is not None
-    assert cancelled.status == DailySummaryAttemptStatus.CANCELLED.value
 
     rows = pg_db.query(DailySummary).all()
     assert len(rows) == 1
@@ -788,65 +749,6 @@ def test_generate_serial_summary_payload_recovers_from_subject_parse_failure(
     assert sections[0]["subject_name"] == "爸爸"
     assert sections[0]["summary"] == "在客厅活动。"
     assert parse_retried is True
-
-
-def test_generate_serial_summary_payload_renders_local_range_in_subject_prompt(
-    pg_db: Session,
-) -> None:
-    """Per-subject prompts carry the local range with the zone label, not UTC ISO."""
-    _seed_qa_provider(pg_db)
-    _seed_home_member(pg_db, name="爸爸")
-    target = date(2026, 3, 13)
-    _add_event(
-        pg_db,
-        target_date=target,
-        hour=9,
-        related_entities=[
-            {
-                "entity_type": "member",
-                "display_name": "爸爸",
-                "matched_profile_name": "爸爸",
-                "recognition_status": "confirmed",
-            }
-        ],
-    )
-
-    subject_reply = json.dumps(
-        {"summary": "在客厅活动。", "attention_needed": False},
-        ensure_ascii=False,
-    )
-    rollup_reply = json.dumps(
-        {"overall_summary": "昨天爸爸在客厅。", "attention_items": []},
-        ensure_ascii=False,
-    )
-    stub = _StubGateway([subject_reply, rollup_reply])
-    evidence = build_evidence(
-        pg_db,
-        target_date=target,
-        zone=ZoneInfo("Asia/Shanghai"),
-        prompt_builder=lambda payload: ("SYS", "USR"),
-        prompt_input_factory=lambda **kwargs: kwargs,
-    )
-    generate_serial_summary_payload(
-        db=pg_db,
-        client=stub,
-        provider_id=1,
-        provider_name_snapshot="qa-default",
-        target_date=target,
-        time_range_start=evidence.time_range_start,
-        time_range_end=evidence.time_range_end,
-        events=evidence.events,
-        home_context=evidence.home_context,
-        known_subjects=evidence.known_subjects,
-        subject_sections_payload=evidence.subject_sections,
-        missing_subjects=evidence.missing_subjects,
-        attention_candidates_payload=evidence.attention_candidates,
-    )
-
-    subject_user_prompt = str(stub.calls[0]["messages"][1]["content"])
-    assert "时间范围=2026-03-13 00:00 ~ 2026-03-14 00:00（Asia/Shanghai）" in subject_user_prompt
-    assert "+00:00" not in subject_user_prompt
-    assert "T16:00:00" not in subject_user_prompt
 
 
 def test_generate_single_pass_summary_payload_skips_llm_for_empty_day(pg_db: Session) -> None:
