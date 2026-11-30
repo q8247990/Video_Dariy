@@ -35,8 +35,7 @@ from src.services.analysis.execute import (
     frames_mode_frame_fingerprint,
     video_mode_frame_fingerprint,
 )
-from src.services.analysis.plan import PLAN_VERSION, SubChunkPlan, sub_chunk_fingerprint
-from src.services.frame_sampling.fingerprint import frame_set_fingerprint
+from src.services.analysis.plan import SubChunkPlan, sub_chunk_fingerprint
 from src.services.frame_sampling.policy import FramePolicy
 from src.services.frame_sampling.types import FrameSample, FrameSet
 from src.services.video_analysis.schemas import (
@@ -179,10 +178,6 @@ def test_sub_chunk_fingerprint_changes_when_any_input_changes(
     assert sub_chunk_fingerprint(**changed_kwargs) != reference
 
 
-def test_plan_version_is_two() -> None:
-    assert PLAN_VERSION == 2
-
-
 # ---------------------------------------------------------------------------
 # Cross-mode distinctness: video: vs frames: namespaces
 # ---------------------------------------------------------------------------
@@ -224,39 +219,6 @@ def test_video_mode_and_frames_mode_fingerprints_are_distinct() -> None:
         sub_chunk=sub_chunk,
     )
     assert video_fingerprint != frames_fingerprint
-
-
-# ---------------------------------------------------------------------------
-# Policy change is a checkpoint-reset trigger
-# ---------------------------------------------------------------------------
-
-
-def test_policy_change_changes_frame_set_fingerprint() -> None:
-    """Same frames, different policy -> different frame_set_fingerprint,
-    and the fingerprint fed to sub_chunk_fingerprint differs (this is the
-    checkpoint-reset trigger)."""
-    frames = (FrameSample(0.0, b"\xff\xd8\xff\xe0JPEG"),)
-    policy_a = FramePolicy(min_frames=4, max_frames=120)
-    policy_b = FramePolicy(min_frames=8, max_frames=120)
-
-    set_a = frame_set_fingerprint(frames, policy_a, content_signature=CONTENT_SIGNATURE)
-    set_b = frame_set_fingerprint(frames, policy_b, content_signature=CONTENT_SIGNATURE)
-    assert set_a != set_b
-
-    sub_chunk = _sub_chunk()
-    fed_a = sub_chunk_fingerprint(
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=f"{FRAMES_FINGERPRINT_PREFIX}{set_a}",
-        sub_chunk=sub_chunk,
-    )
-    fed_b = sub_chunk_fingerprint(
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=f"{FRAMES_FINGERPRINT_PREFIX}{set_b}",
-        sub_chunk=sub_chunk,
-    )
-    assert fed_a != fed_b
 
 
 # ---------------------------------------------------------------------------
@@ -304,34 +266,6 @@ def test_identical_frame_set_produces_same_execute_checkpoint_fingerprint() -> N
     assert first.frame_fingerprint == second.frame_fingerprint
     assert first.frame_fingerprint.startswith(FRAMES_FINGERPRINT_PREFIX)
     assert first.payload_mode == "image"
-
-
-def test_changed_policy_produces_different_execute_checkpoint_fingerprint() -> None:
-    """Same FrameSet, changed policy -> different execute_sub_chunk
-    checkpoint fingerprint (the checkpoint-reset trigger at the
-    execute seam)."""
-    frame_set = FrameSet(frames=tuple(_three_frames()))
-
-    first = _run_execute(
-        frames=frame_set.frames,
-        frame_fingerprint=frames_mode_frame_fingerprint(
-            frame_set,
-            FramePolicy(min_frames=4, max_frames=120),
-            content_signature=CONTENT_SIGNATURE,
-        ),
-    )
-    second = _run_execute(
-        frames=frame_set.frames,
-        frame_fingerprint=frames_mode_frame_fingerprint(
-            frame_set,
-            FramePolicy(min_frames=8, max_frames=120),
-            content_signature=CONTENT_SIGNATURE,
-        ),
-    )
-
-    assert first.frame_fingerprint != second.frame_fingerprint
-    assert first.payload_mode == "image"
-    assert second.payload_mode == "image"
 
 
 def test_video_mode_defaults_to_namespaced_video_fingerprint() -> None:

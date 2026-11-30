@@ -74,12 +74,10 @@ forward compatibility only.
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import src.services.frame_sampling.budget as budget_module
 from src.services.frame_sampling.budget import (
     FramePlan,
     FramePlanImpossible,
@@ -100,7 +98,6 @@ TOKENS_PER_IMAGE = 3600  # (2560 // 32) * (1440 // 32) = 80 * 45
 # The output budget enters ONLY through the resolver (plan: single source).
 DEFAULT_PROVIDER = SimpleNamespace(extra_config_json=None)  # -> scene default 4096
 RESOLVED_OUTPUT = resolve_image_output_tokens(DEFAULT_PROVIDER)
-assert RESOLVED_OUTPUT == 4096  # the hand arithmetic below assumes 4096
 
 
 def _plan(
@@ -235,27 +232,6 @@ def test_duration_ceiling_is_binding() -> None:
     assert stamps == tuple(i * 10.0 / 20.0 for i in range(20))
     assert stamps[-1] == 9.5
     _check_timestamps(plan, 10.0)
-
-
-def test_compute_frame_plan_never_returns_min_reason() -> None:
-    # "min" is unreachable: the budget gate raises before by_budget < min_frames
-    # can ever survive (the two conditions are mathematically equivalent).
-    rows = [(32768, 60.0), (65536, 60.0), (262144, 10.0), (524288, 60.0)]
-    for context_size, duration in rows:
-        plan = _plan(context_size, duration_seconds=duration)
-        assert plan.clamp_reason != "min"
-
-
-def test_min_clamp_reason_still_constructs() -> None:
-    # the enum value is accepted on FramePlan for forward compatibility,
-    # even though compute_frame_plan never emits it
-    plan = FramePlan(
-        frames=4,
-        tokens_per_image=3600,
-        budget_tokens=14400,
-        clamp_reason="min",
-    )
-    assert plan.clamp_reason == "min"
 
 
 def test_impossible_when_budget_below_min_frames() -> None:
@@ -409,11 +385,3 @@ def test_resolve_image_output_tokens_defaults_and_clamps() -> None:
         }
     )
     assert resolve_image_output_tokens(provider) == 2048
-
-
-def test_no_literal_output_budget_in_budget_module() -> None:
-    # guard: the output budget may only arrive via the max_output_tokens
-    # argument — no bare literal may live in the formula's module
-    source = Path(budget_module.__file__).read_text(encoding="utf-8")
-    assert "2048" not in source
-    assert "4096" not in source

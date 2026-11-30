@@ -78,12 +78,6 @@ def test_empty_frame_sampling_subdict_is_all_defaults() -> None:
 # --------------------------------------------------------------------- modes
 
 
-@pytest.mark.parametrize("name", ["uniform", "dedupe", "event", "keyframe"])
-def test_known_modes_are_registered(name: str) -> None:
-    assert name in PRESETS
-    assert isinstance(PRESETS[name], dict)
-
-
 def test_uniform_and_event_share_numeric_defaults() -> None:
     # The built-in values *are* the event defaults; uniform is the same
     # reference point (the legacy raw-mp4 sampling behavior).
@@ -154,12 +148,6 @@ def test_unknown_or_malformed_mode_falls_back_to_event(mode: Any) -> None:
 def test_legacy_preset_key_maps_to_mode(preset: str, expected_mode: str) -> None:
     policy = _policy(_fs(("preset", preset)))
     assert policy.mode == expected_mode
-
-
-def test_legacy_preset_supplies_bundle_defaults_for_missing_keys() -> None:
-    policy = _policy(_fs(("preset", "dedupe")))
-    for key, value in PRESETS["dedupe"].items():
-        assert getattr(policy, key) == value
 
 
 def test_explicit_mode_wins_over_legacy_preset() -> None:

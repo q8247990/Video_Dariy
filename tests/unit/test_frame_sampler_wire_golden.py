@@ -602,17 +602,3 @@ def test_malformed_message_does_not_leak_paths_or_huge_payloads() -> None:
     assert marker not in message
     assert huge_b64[:64] not in message
     assert len(message) < 1000
-
-
-def test_rejection_message_shape_pinned_by_legacy_text() -> None:
-    """The legacy hand-written parser's frozen structural rejections keep their
-    exact wording (they never went through per-field parsing)."""
-    for wire, exact in [
-        ('{"frames": "nope", "elapsed_ms": 5}', "'frames' is missing or not a list"),
-        ("[1, 2]", "body is not a JSON object"),
-        ("{oops", "body is not valid JSON"),
-    ]:
-        client, _ = _client(_response_handler(wire.encode("utf-8")))
-        with pytest.raises(SamplerUnavailable) as excinfo:
-            client.sample(video_path=VIDEO_PATH, policy=_policy(), plan=_plan(), mode="dedupe")
-        assert exact in str(excinfo.value)

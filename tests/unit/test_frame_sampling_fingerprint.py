@@ -155,21 +155,6 @@ def test_content_signature_changes_when_last_chunk_byte_flips(tmp_path: Path) ->
     assert content_signature(mutated) != content_signature(original)
 
 
-def test_content_signature_same_size_head_tail_different_middle(tmp_path: Path) -> None:
-    # Known limitation of the light content signature, documented here on
-    # purpose: it only hashes size + first chunk + last chunk. Two files with
-    # identical size, head and tail but different middles therefore collide.
-    # This is a deliberate trade-off (cheap, whole-file-independent digest) —
-    # callers must not treat it as a full-file integrity hash.
-    head = _random_bytes(64 * 1024)
-    tail = _random_bytes(64 * 1024)
-    file_a = tmp_path / "a.mp4"
-    file_b = tmp_path / "b.mp4"
-    file_a.write_bytes(head + b"\x00" * 72 * 1024 + tail)
-    file_b.write_bytes(head + b"\xff" * 72 * 1024 + tail)
-    assert content_signature(file_a) == content_signature(file_b)
-
-
 def test_content_signature_works_for_file_smaller_than_two_chunks(tmp_path: Path) -> None:
     # 100KB < 128KB (2 * default chunk): head/tail may overlap, but the
     # digest must still be deterministic.

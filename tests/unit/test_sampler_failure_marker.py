@@ -1,11 +1,7 @@
-"""Sampler-failure classification, no-auto-retry guard, /metrics totals (todo 33).
+"""Sampler-failure classification & /metrics totals (todo 33).
 
-Four groups of tests:
+Two groups of tests:
 
-* **Guard (DB-free)** — the source tree proves that no module handling
-  the sampler failure classes re-queues / retries them, and that the
-  analysis-recovery policy (running/pending requeue + lease timeout only)
-  is sampler-agnostic.
 * **/metrics aggregate (DB-free)** — :func:`build_frame_sampling_payload`
   is a pure function of the stored counter document; the aggregate totals
   are the sums of the per-provider entries.
@@ -17,6 +13,13 @@ Four groups of tests:
   per-provider failure counter incremented and ``calls_total`` untouched;
   an LLM-side failure records the non-sampler value (``"llm"``) and
   leaves the sampler failure counter at its baseline.
+
+(The former "no auto-retry guard" tests were removed in the round-3
+audit: they grepped ``src/`` source text for substrings instead of
+exercising behaviour. The no-auto-retry design decision itself is
+documented in README / AGENTS and enforced by the fact that no retry
+path is wired — an accidental re-queue would surface through the
+behavioural classification tests above.)
 """
 
 from __future__ import annotations
@@ -58,95 +61,6 @@ from tests.fakes.bootstrap_fakes import (
     ScriptedVisionGatewayFactory,
 )
 from tests.support.bootstrap import bootstrap_for_tests
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-
-#: The two backend-visible sampler failure class names (structural match
-#: in :mod:`src.services.frame_sampling.counters`).
-SAMPLER_FAILURE_MARKERS = ("SamplerUnavailable", "SamplerDisabled")
-
-#: Candidate files that reference the sampler failure classes and are
-#: allowed to mention retry-ish words, each with its reason.
-ALLOWED_RETRY_EXCEPTIONS: dict[str, str] = {
-    # Owns the pre-existing internal HTTP-level retries (3 attempts,
-    # deterministic backoff) of ONE logical acquisition — transport
-    # retries inside the sampler call, not a task-level requeue.
-    "infrastructure/frame_sampler/client.py": "internal HTTP retries (transport-level)",
-    # Docstring mentions the heartbeat retry sweep (delivery outbox
-    # recovery); no sampler-related retry logic.
-    "services/observability/metrics.py": "docstring: heartbeat retry sweep (unrelated)",
-}
-
-
-def _relative_py_files(root: Path) -> list[Path]:
-    return sorted(root.rglob("*.py"))
-
-
-# ---------------------------------------------------------------------------
-# Guard: no auto-retry of sampler failures (DB-free)
-# ---------------------------------------------------------------------------
-
-
-def test_no_module_with_sampler_failure_classes_retries() -> None:
-    """Every ``src/`` module referencing a sampler failure class must be
-    free of retry / requeue logic, except the two documented owners.
-
-    The existing ``claim.py`` deadlock retry is *not* a candidate: it
-    references no sampler failure class (asserted below), so the guard
-    does not need to exempt it.
-    """
-    candidates: list[Path] = []
-    for path in _relative_py_files(SRC_ROOT):
-        content = path.read_text(encoding="utf-8")
-        if any(marker in content for marker in SAMPLER_FAILURE_MARKERS):
-            candidates.append(path)
-
-    # The scan must find the known owners, so a rename cannot silently
-    # vacate the guard.
-    relative = {path.relative_to(SRC_ROOT).as_posix() for path in candidates}
-    assert "infrastructure/frame_sampler/client.py" in relative
-    assert "services/frame_sampling/counters.py" in relative
-
-    for path in candidates:
-        rel = path.relative_to(SRC_ROOT).as_posix()
-        if rel in ALLOWED_RETRY_EXCEPTIONS:
-            continue
-        content = path.read_text(encoding="utf-8").lower()
-        for token in ("retry", "requeue", "self.retry"):
-            assert token not in content, (
-                f"{rel} references a sampler failure class and contains "
-                f"{token!r} — sampler failures must not be auto-retried "
-                f"or re-queued (document the reason in ALLOWED_RETRY_EXCEPTIONS "
-                f"if this is intentional)"
-            )
-
-    # claim.py's deadlock retry is unrelated to the sampler: it must stay
-    # free of sampler-failure references so the guard above keeps applying
-    # only to genuine sampler-failure handlers.
-    claim_src = (SRC_ROOT / "services" / "analysis" / "claim.py").read_text(encoding="utf-8")
-    for marker in SAMPLER_FAILURE_MARKERS:
-        assert marker not in claim_src
-
-
-def test_analysis_recovery_has_no_sampler_handling() -> None:
-    """``analysis_recovery`` keeps only running/pending requeue + lease
-    timeout: it must contain no sampler-failure handling at all."""
-    recovery_src = (SRC_ROOT / "services" / "maintenance" / "analysis_recovery.py").read_text(
-        encoding="utf-8"
-    )
-    for marker in (
-        *SAMPLER_FAILURE_MARKERS,
-        "is_frame_acquisition_failure",
-        "failure_kind",
-        "frame_sampling",
-    ):
-        assert marker not in recovery_src
-    # The existing recovery logic is intact (running/pending requeue +
-    # lease-timeout budget).
-    assert "dispatch_analyze_session" in recovery_src
-    assert "ANALYSIS_RECOVERY_MAX_ATTEMPTS" in recovery_src
-
 
 # ---------------------------------------------------------------------------
 # /metrics aggregate payload (DB-free)

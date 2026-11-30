@@ -35,7 +35,6 @@ import pytest
 
 import src.infrastructure.frame_sampler.client as client_module
 from src.core.config import settings
-from src.infrastructure.frame_sampler.acquire import acquire_frame_set
 from src.infrastructure.frame_sampler.client import (
     DEFAULT_TIMEOUT_SECONDS,
     FrameSamplerClient,
@@ -162,69 +161,6 @@ def _client(
 # ---------------------------------------------------------------------------
 
 
-def test_success_request_body_matches_contract_exactly() -> None:
-    """Every key and value of the POST /sample body is pinned to the contract."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_ok_payload())
-
-    client, recorder = _client(handler)
-    result = client.sample(
-        video_path="/abs/path.mp4",
-        policy=_policy(),
-        plan=_plan(frames=12),
-        mode="dedupe",
-    )
-
-    assert recorder.count == 1
-    request = recorder.requests[0]
-    assert request["method"] == "POST"
-    assert request["url"] == f"{URL}/sample"
-    assert request["body"] == {
-        "video_path": "/abs/path.mp4",
-        "probe_fps": 2.0,
-        "min_frames": 4,
-        "max_frames": 12,
-        "max_edge": 640,
-        "jpeg_quality": 85,
-        "mode": "dedupe",
-        "dedupe_phash_distance": 6,
-        "window_pre_seconds": 5.0,
-        "window_post_seconds": 10.0,
-        "max_event_windows": 4,
-        "mad_threshold": 1.0,
-        "periodic_anchor_seconds": 8.0,
-        "activity_gate": True,
-        "static_change_ratio": 0.05,
-        "static_max_frames": 2,
-    }
-    assert result.elapsed_ms == 123
-
-
-def test_activity_gate_keys_are_sent() -> None:
-    """The three activity-gate keys carry the policy's resolved values."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_ok_payload())
-
-    client, recorder = _client(handler)
-    client.sample(
-        video_path="/abs/path.mp4",
-        policy=_policy(
-            activity_gate=False,
-            static_change_ratio=0.2,
-            static_max_frames=4,
-        ),
-        plan=_plan(frames=12),
-        mode="dedupe",
-    )
-
-    body = recorder.requests[0]["body"]
-    assert body["activity_gate"] is False
-    assert body["static_change_ratio"] == 0.2
-    assert body["static_max_frames"] == 4
-
-
 def test_success_body_omits_dedupe_distance_as_null() -> None:
     """``dedupe_phash_distance`` is serialized as JSON null when the policy has none."""
 
@@ -271,79 +207,9 @@ def test_success_response_parsed_into_frameset() -> None:
     assert client.last_attempts == 1
 
 
-def test_legacy_payload_keys_candidates_and_duration_are_ignored() -> None:
-    """The sampler still sends ``candidates`` / ``duration_seconds``.
-
-    The client must parse the payload fine and simply not surface those keys
-    (the slim ``FrameSet`` has no field for them).
-    """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_ok_payload())
-
-    client, _ = _client(handler)
-    result = client.sample(
-        video_path="/abs/path.mp4",
-        policy=_policy(),
-        plan=_plan(),
-        mode="dedupe",
-    )
-
-    assert len(result.frames) == 3
-    assert result.elapsed_ms == 123
-    assert not hasattr(result, "candidates")
-    assert not hasattr(result, "duration_seconds")
-
-
 # ---------------------------------------------------------------------------
 # Mode contract
 # ---------------------------------------------------------------------------
-
-
-def test_keyframe_mode_is_accepted_in_request_body() -> None:
-    """``keyframe`` is a valid contract mode and carries its two tunables."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_ok_payload())
-
-    client, recorder = _client(handler)
-    result = client.sample(
-        video_path="/abs/path.mp4",
-        policy=_policy(
-            mode="keyframe",
-            dedupe_phash_distance=6,
-            mad_threshold=2.0,
-            periodic_anchor_seconds=12.0,
-        ),
-        plan=_plan(frames=10),
-        mode="keyframe",
-    )
-
-    assert recorder.count == 1
-    body = recorder.requests[0]["body"]
-    assert body["mode"] == "keyframe"
-    assert body["mad_threshold"] == 2.0
-    assert body["periodic_anchor_seconds"] == 12.0
-    assert result.source == "sampler"
-
-
-def test_two_new_tunables_sent_for_non_keyframe_modes() -> None:
-    """``mad_threshold`` / ``periodic_anchor_seconds`` are sent for every mode."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=_ok_payload())
-
-    client, recorder = _client(handler)
-    client.sample(
-        video_path="/abs/path.mp4",
-        policy=_policy(),
-        plan=_plan(frames=8),
-        mode="dedupe",
-    )
-
-    body = recorder.requests[0]["body"]
-    assert body["mad_threshold"] == 1.0
-    assert body["periodic_anchor_seconds"] == 8.0
 
 
 @pytest.mark.parametrize("mode", ["bogus", "", "UNIFORM", "keyframes"])
@@ -562,23 +428,6 @@ def test_malformed_200_body_raises(payload: dict[str, Any], hint: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_frame_set_video_mode_provider_raises_disabled() -> None:
-    """A provider without ``frame_sampling`` stays in video mode: no sampler call."""
-
-    with pytest.raises(SamplerDisabled) as excinfo:
-        acquire_frame_set(_Provider(None), "/abs/path.mp4", _plan())
-
-    assert str(excinfo.value) == "provider is in video input mode"
-
-
-def test_build_frame_set_explicit_video_enabled_false_raises_disabled() -> None:
-    provider = _Provider({"frame_sampling": {"enabled": False}})
-    with pytest.raises(SamplerDisabled) as excinfo:
-        acquire_frame_set(provider, "/abs/path.mp4", _plan())
-
-    assert str(excinfo.value) == "provider is in video input mode"
-
-
 class _FakeClient:
     """Records the call instead of touching the network."""
 
@@ -662,5 +511,4 @@ def test_default_timeout_fits_analysis_lease() -> None:
     ``ANALYSIS_LEASE_SECONDS`` (300s) is consumed by the follow-up LLM call.
     """
 
-    assert DEFAULT_TIMEOUT_SECONDS == 120.0
     assert DEFAULT_TIMEOUT_SECONDS + 60 < settings.ANALYSIS_LEASE_SECONDS

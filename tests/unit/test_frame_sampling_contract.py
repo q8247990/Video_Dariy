@@ -134,8 +134,6 @@ class TestSampleRequest:
 
 class TestModes:
     def test_modes_match_wire_literal(self) -> None:
-        assert SAMPLING_MODES == ("uniform", "dedupe", "event", "keyframe")
-
         for mode in SAMPLING_MODES:
             request = SampleRequest(video_path="/data/videos/clip.mp4", mode=mode)  # type: ignore[arg-type]
             assert request.mode == mode

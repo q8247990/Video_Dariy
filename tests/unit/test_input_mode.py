@@ -31,11 +31,6 @@ def _mode(extra: Any) -> str:
     return resolve_input_mode(_Provider(extra))
 
 
-def test_constants_have_expected_values() -> None:
-    assert INPUT_MODE_IMAGE == "image"
-    assert INPUT_MODE_VIDEO == "video"
-
-
 # -------------------------------------------------------- video defaults
 
 
