@@ -413,61 +413,65 @@ class TestRealCallSitesAndTokenLedger:
         container_holder.set_analysis_ports_for_tests(
             FakeAnalysisPorts(chunks=1, sub_chunks_per_chunk=1)
         )
+        try:
 
-        @contextmanager
-        def _task_session() -> Iterator[Session]:
+            @contextmanager
+            def _task_session() -> Iterator[Session]:
+                db = pg_db_factory()
+                try:
+                    yield db
+                finally:
+                    db.close()
+
+            monkeypatch.setattr(analyzer_orchestration, "task_db_session", _task_session)
+            monkeypatch.setattr(analyzer_task, "task_db_session", _task_session)
+            runtime_quota_calls: list[int] = []
+            analyzer_quota_calls: list[int] = []
+            monkeypatch.setattr(
+                provider_runtime,
+                "enforce_token_quota",
+                lambda _db, provider: runtime_quota_calls.append(int(provider.id)),
+            )
+            real_analyzer_quota = analyzer_orchestration.enforce_token_quota
+
+            def _record_analyzer_quota(db: Session, provider: LLMProvider) -> None:
+                analyzer_quota_calls.append(int(provider.id))
+                real_analyzer_quota(db, provider)
+
+            monkeypatch.setattr(
+                analyzer_orchestration, "enforce_token_quota", _record_analyzer_quota
+            )
+
             db = pg_db_factory()
             try:
-                yield db
+                provider = _seed_provider(
+                    db, role="vision", name="analysis-contract", is_default=True
+                )
+                provider_id = int(provider.id)
+                source = VideoSource(
+                    source_name="analysis-contract",
+                    camera_name="analysis-contract-camera",
+                    location_name="contract",
+                    source_type="local_directory",
+                    config_json={"root_path": "/tmp"},
+                    enabled=True,
+                )
+                db.add(source)
+                db.flush()
+                video_session = VideoSession(
+                    source_id=source.id,
+                    session_start_time=datetime(2026, 11, 26, 1, 0, 0, tzinfo=timezone.utc),
+                    session_end_time=datetime(2026, 11, 26, 1, 1, 0, tzinfo=timezone.utc),
+                    total_duration_seconds=60,
+                    analysis_status="sealed",
+                )
+                db.add(video_session)
+                db.flush()
+                session_id = int(video_session.id)
+                db.commit()
             finally:
                 db.close()
 
-        monkeypatch.setattr(analyzer_orchestration, "task_db_session", _task_session)
-        monkeypatch.setattr(analyzer_task, "task_db_session", _task_session)
-        runtime_quota_calls: list[int] = []
-        analyzer_quota_calls: list[int] = []
-        monkeypatch.setattr(
-            provider_runtime,
-            "enforce_token_quota",
-            lambda _db, provider: runtime_quota_calls.append(int(provider.id)),
-        )
-        real_analyzer_quota = analyzer_orchestration.enforce_token_quota
-
-        def _record_analyzer_quota(db: Session, provider: LLMProvider) -> None:
-            analyzer_quota_calls.append(int(provider.id))
-            real_analyzer_quota(db, provider)
-
-        monkeypatch.setattr(analyzer_orchestration, "enforce_token_quota", _record_analyzer_quota)
-
-        db = pg_db_factory()
-        try:
-            provider = _seed_provider(db, role="vision", name="analysis-contract", is_default=True)
-            provider_id = int(provider.id)
-            source = VideoSource(
-                source_name="analysis-contract",
-                camera_name="analysis-contract-camera",
-                location_name="contract",
-                source_type="local_directory",
-                config_json={"root_path": "/tmp"},
-                enabled=True,
-            )
-            db.add(source)
-            db.flush()
-            video_session = VideoSession(
-                source_id=source.id,
-                session_start_time=datetime(2026, 11, 26, 1, 0, 0, tzinfo=timezone.utc),
-                session_end_time=datetime(2026, 11, 26, 1, 1, 0, tzinfo=timezone.utc),
-                total_duration_seconds=60,
-                analysis_status="sealed",
-            )
-            db.add(video_session)
-            db.flush()
-            session_id = int(video_session.id)
-            db.commit()
-        finally:
-            db.close()
-
-        try:
             result = analyzer_task.analyze_session_task.run(session_id=session_id)
         finally:
             container_holder.reset_container_for_tests()

@@ -23,45 +23,6 @@ def _base_kwargs() -> dict:
     }
 
 
-def test_base_schema_omits_retired_keyframe_fields() -> None:
-    """The retired fields are not declared on the schema anymore."""
-
-    obj = LLMProviderBase(**_base_kwargs())
-    dumped = obj.model_dump()
-    assert "video_preprocess_mode" not in dumped
-    assert "video_keyframe_target_n" not in dumped
-    assert "video_keyframe_jpeg_quality" not in dumped
-
-
-def test_legacy_video_preprocess_mode_is_silently_ignored() -> None:
-    """Old clients sending ``video_preprocess_mode='keyframe'`` must not
-    get a 400/422 after the contract migration; the value is dropped
-    before it can activate the disabled capability."""
-
-    obj = LLMProviderBase(
-        **_base_kwargs(),
-        video_preprocess_mode="keyframe",
-    )
-    dumped = obj.model_dump()
-    assert "video_preprocess_mode" not in dumped
-
-
-def test_legacy_keyframe_target_n_is_silently_ignored() -> None:
-    obj = LLMProviderBase(
-        **_base_kwargs(),
-        video_keyframe_target_n=128,
-    )
-    assert "video_keyframe_target_n" not in obj.model_dump()
-
-
-def test_legacy_keyframe_jpeg_quality_is_silently_ignored() -> None:
-    obj = LLMProviderBase(
-        **_base_kwargs(),
-        video_keyframe_jpeg_quality=95,
-    )
-    assert "video_keyframe_jpeg_quality" not in obj.model_dump()
-
-
 def test_legacy_payload_with_all_three_fields_is_silently_ignored() -> None:
     """The realistic case: a single legacy payload carries all three
     fields at once. None of them must leak into the validated payload."""

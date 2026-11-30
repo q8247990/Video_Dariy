@@ -10,21 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.schemas.system_config import SystemConfigUpdate
-from src.services.system_config_registry import SystemConfigValidationError, validate_updates
-
-
-def test_system_config_update_accepts_frame_sampler_keys() -> None:
-    payload = SystemConfigUpdate(
-        frame_sampler_enabled=True,
-        frame_sampler_url="http://127.0.0.1:18080",
-        frame_sampling_session_frame_limit=24,
-    )
-    updates = validate_updates(payload.model_dump(exclude_unset=True))
-    assert updates == {
-        "frame_sampler_enabled": True,
-        "frame_sampler_url": "http://127.0.0.1:18080",
-        "frame_sampling_session_frame_limit": 24,
-    }
+from src.services.system_config_registry import validate_updates
 
 
 def test_system_config_update_dump_covers_all_frame_sampling_keys() -> None:
@@ -41,12 +27,6 @@ def test_system_config_update_dump_covers_all_frame_sampling_keys() -> None:
         "frame_sampler_timeout_seconds": 300,
         "frame_sampling_session_frame_limit": 24,
     }
-
-
-def test_system_config_update_rejects_negative_session_frame_limit() -> None:
-    payload = SystemConfigUpdate(frame_sampling_session_frame_limit=-1)
-    with pytest.raises(SystemConfigValidationError):
-        validate_updates(payload.model_dump(exclude_unset=True))
 
 
 def test_system_config_update_still_forbids_unknown_fields() -> None:

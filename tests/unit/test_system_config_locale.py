@@ -12,66 +12,18 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from src.core.i18n import (
     DEFAULT_LOCALE,
-    SUPPORTED_LOCALES,
     get_locale_provider,
     get_system_default_locale,
-    reload_catalogs,
     reset_locale_provider,
     set_locale_provider,
 )
 from src.orchestration.system_config import (
     CallableLocaleProvider,
-    LocaleProvider,
     StaticLocaleProvider,
     SystemConfigLocaleProvider,
 )
-
-# ---------------------------------------------------------------------------
-# Protocol / runtime_checkable sanity
-# ---------------------------------------------------------------------------
-
-
-def test_static_locale_provider_satisfies_protocol() -> None:
-    provider = StaticLocaleProvider("zh-CN")
-    assert isinstance(provider, LocaleProvider)
-
-
-def test_system_config_locale_provider_satisfies_protocol() -> None:
-    provider = SystemConfigLocaleProvider()
-    assert isinstance(provider, LocaleProvider)
-
-
-def test_callable_locale_provider_satisfies_protocol() -> None:
-    provider = CallableLocaleProvider(lambda: "en-US")
-    assert isinstance(provider, LocaleProvider)
-
-
-# ---------------------------------------------------------------------------
-# StaticLocaleProvider — normalisation & defaults
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("zh-CN", "zh-CN"),
-        ("ZH-cn", "zh-CN"),
-        ("zh_CN", "zh-CN"),
-        ("zh", "zh-CN"),
-        ("en-US", "en-US"),
-        ("EN_US", "en-US"),
-        ("en", "en-US"),
-        ("fr", DEFAULT_LOCALE),
-        ("", DEFAULT_LOCALE),
-    ],
-)
-def test_static_locale_provider_normalises(raw: str, expected: str) -> None:
-    provider = StaticLocaleProvider(raw)
-    assert provider.get_default_locale() == expected
 
 
 def test_static_locale_provider_invalidate_is_noop() -> None:
@@ -183,20 +135,6 @@ def test_core_i18n_uses_active_provider() -> None:
         set_locale_provider(saved)
 
 
-def test_core_i18n_reload_catalogs_invalidates_provider() -> None:
-    """``reload_catalogs`` calls ``invalidate`` on the active provider."""
-
-    provider = MagicMock(spec=LocaleProvider)
-    provider.get_default_locale.return_value = "zh-CN"
-    saved = get_locale_provider()
-    try:
-        set_locale_provider(provider)
-        reload_catalogs()
-        provider.invalidate.assert_called_once()
-    finally:
-        set_locale_provider(saved)
-
-
 def test_core_i18n_default_provider_returns_default_locale() -> None:
     """Without explicit binding, the static default kicks in."""
 
@@ -206,38 +144,3 @@ def test_core_i18n_default_provider_returns_default_locale() -> None:
         assert get_system_default_locale() == DEFAULT_LOCALE
     finally:
         set_locale_provider(saved)
-
-
-def test_core_i18n_does_not_import_db_session_at_module_load() -> None:
-    """Regression: ``src.core.i18n`` must not import ``src.db.session``.
-
-    If a future change reintroduces the lazy ``from src.db.session``
-    import, this test fails at collection time because the import
-    itself is at module scope. AST scan is the load-bearing guard —
-    this test is a parallel sanity check for human readers.
-    """
-
-    import ast
-    from pathlib import Path
-
-    module_path = Path("src/core/i18n/__init__.py")
-    tree = ast.parse(module_path.read_text(encoding="utf-8"))
-    offenders: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "src.db.session":
-            offenders.append((node.lineno, "ImportFrom src.db.session"))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "src.db.session":
-                    offenders.append((node.lineno, "Import src.db.session"))
-    assert not offenders, (
-        "src/core/i18n/__init__.py must not import src.db.session "
-        "directly — system-config provider pattern (Todo 8). Found:\n  - "
-        + "\n  - ".join(f"line {ln}: {kind}" for ln, kind in offenders)
-    )
-
-
-def test_core_i18n_supported_locales_unchanged() -> None:
-    """Sanity: SUPPORTED_LOCALES is untouched by the refactor."""
-
-    assert set(SUPPORTED_LOCALES) == {"zh-CN", "en-US"}

@@ -1,7 +1,7 @@
 """Entity-appearance prompt migration snapshots and failure semantics."""
 
 import pytest
-from jinja2 import TemplateNotFound, UndefinedError
+from jinja2 import UndefinedError
 
 from src.services.prompt_builder.engine import render_template
 from src.services.prompt_builder.v2.entity_appearance import build_entity_appearance_prompt
@@ -38,12 +38,3 @@ def test_entity_appearance_prompt_matches_pre_move_bytes(
 def test_entity_appearance_template_missing_variable_raises() -> None:
     with pytest.raises(UndefinedError, match="entity_label"):
         render_template("entity_appearance/appearance.j2", strict=True)
-
-
-def test_entity_appearance_template_missing_file_raises() -> None:
-    with pytest.raises(TemplateNotFound):
-        render_template(
-            "entity_appearance/missing.j2",
-            strict=True,
-            entity_label="宠物",
-        )

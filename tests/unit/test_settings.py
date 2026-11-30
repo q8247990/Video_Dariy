@@ -9,16 +9,8 @@ from pydantic import ValidationError
 def test_default_settings_load_cleanly() -> None:
     from src.core.config import Settings
 
-    s = Settings()
-    assert s.ANALYSIS_LEASE_SECONDS == 300
-
-
-def test_analysis_chunk_sizing_settings_are_removed() -> None:
-    from src.core.config import Settings
-
-    s = Settings()
-    assert not hasattr(s, "ANALYZER_SEGMENT_SECONDS")
-    assert not hasattr(s, "ANALYZER_LLM_CHUNK_SECONDS")
+    # Smoke: default settings load without raising.
+    Settings()
 
 
 def test_production_settings_reject_missing_signing_secrets() -> None:

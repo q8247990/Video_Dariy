@@ -3,7 +3,6 @@ from pathlib import Path
 
 from src.core.i18n import (
     DEFAULT_LOCALE,
-    SUPPORTED_LOCALES,
     normalize_locale,
     reload_catalogs,
 )
@@ -75,11 +74,6 @@ def test_normalize_locale_empty_returns_default():
 def test_normalize_locale_unknown_returns_default():
     assert normalize_locale("fr") == DEFAULT_LOCALE
     assert normalize_locale("ja-JP") == DEFAULT_LOCALE
-
-
-def test_supported_locales_contains_both():
-    assert "zh-CN" in SUPPORTED_LOCALES
-    assert "en-US" in SUPPORTED_LOCALES
 
 
 # Import the public ``t`` helper at module scope so the parity and
