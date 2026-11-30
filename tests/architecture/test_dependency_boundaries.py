@@ -72,7 +72,7 @@ import ast
 import importlib
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1769,46 +1769,3 @@ def _rules_for_source_path(path: Path) -> list[BoundaryRule]:
             continue
         rules.append(rule)
     return rules
-
-
-# ---------------------------------------------------------------------------
-# Diagnostic: print current violation summary when run with -s.
-#
-# Useful during review and as a baseline report; this is not a test of
-# behavior but makes the table machine-readable from ``pytest -s`` output.
-# ---------------------------------------------------------------------------
-
-
-def test_report_current_violations() -> None:
-    """Emit a human-readable listing of current violations (informational).
-
-    Always passes; exists so ``pytest -s`` produces a clean baseline report
-    that reviewers can diff against ``KNOWN_VIOLATIONS`` directly. See
-    ``.omo/evidence/architecture-consolidation/02-architecture-boundaries/manifest.md``
-    for the captured output.
-    """
-
-    actual = _detect_violations()
-    orm_writes = _detect_orm_writes()
-    print("\nArchitecture dependency boundary — current state")
-    print(f"  import rules: {len(RULES)}")
-    print(f"  ORM write rules: {len(ORM_WRITE_RULES)}")
-    print(f"  total rule declarations: {len(RULES) + len(ORM_WRITE_RULES)}")
-    print(f"  declared exceptions: {len(KNOWN_VIOLATIONS)}")
-    print(f"  detected import violations: {len(actual)}")
-    print(f"  API ORM calls (whole-tree gate, must be 0): {len(orm_writes)}")
-    grouped: dict[str, list[tuple[str, str, int]]] = {}
-    for path, module, lineno, owner in actual:
-        grouped.setdefault(owner, []).append((path, module, lineno))
-    for owner in sorted(grouped):
-        print(f"\n  [{owner}]")
-        for path, module, lineno in sorted(grouped[owner]):
-            in_table = (path, module) in _declared_pairs()
-            tag = " (declared)" if in_table else " *** UNDECLARED ***"
-            print(f"    {path}:{lineno}: {module}{tag}")
-
-
-def __iter_python_files_for_tests() -> Iterable[Path]:
-    """Public re-export kept for clarity in failure messages."""
-
-    return _iter_python_files(PROJECT_ROOT)

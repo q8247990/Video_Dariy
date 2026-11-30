@@ -45,7 +45,6 @@ PG_MARKED_FIXTURES = frozenset(
     {
         "postgres_engine",
         "postgres_migrated_engine",
-        "postgres_session",
         "postgres_real_engine",
         "pg_engine",
         "pg_db",
@@ -141,28 +140,6 @@ def postgres_migrated_engine(
 
     run_alembic_upgrade_head(postgres_database_url, postgres_schema)
     return postgres_engine
-
-
-@pytest.fixture()
-def postgres_session(postgres_engine: Engine) -> Iterator[Session]:
-    """函数级 Session：外层事务在测试结束后回滚，保证行级隔离。
-
-    Session 默认 ``join_transaction_mode="conditional_savepoint"`` 在
-    连接已带活跃外层事务时退化为 ``rollback_only`` —— 测试代码的
-    ``session.commit()`` 不真正提交（数据仍在将被 fixture 回滚的外层事务
-    中），``session.rollback()`` 直接回滚外层事务，从而清空测试内所有写入。
-    """
-
-    connection = postgres_engine.connect()
-    transaction = connection.begin()
-    session = Session(bind=connection)
-    try:
-        yield session
-    finally:
-        session.close()
-        if transaction.is_active:
-            transaction.rollback()
-        connection.close()
 
 
 # ---------------------------------------------------------------------------
