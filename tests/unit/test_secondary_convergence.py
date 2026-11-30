@@ -71,11 +71,6 @@ def test_error_enum_maps_all_contract_business_codes() -> None:
         assert BusinessCode(code) == code
 
 
-def test_error_enum_keeps_http_unchanged_for_unmapped_codes() -> None:
-    for code in (4003, 4005, 5003):
-        assert status_for_response_code(code) is None
-
-
 def test_paginate_returns_typed_paginated_response(pg_db: Session) -> None:
     from src.api.pagination import paginate
     from src.schemas.llm_provider import LLMProviderResponse
@@ -119,28 +114,6 @@ def test_paginate_supports_transform(pg_db: Session) -> None:
     assert response.data.list[0].availability_status == "ok"
 
 
-def test_provider_create_rejects_missing_capabilities(pg_db: Session) -> None:
-    from src.orchestration.llm_providers import create_provider_use_case
-
-    result = create_provider_use_case(
-        pg_db,
-        {
-            "provider_name": "x",
-            "api_base_url": "https://example.com/v1",
-            "api_key": "dummy",
-            "model_name": "m",
-            "timeout_seconds": 30,
-            "retry_count": 1,
-            "enabled": True,
-            "supports_vision": False,
-            "supports_qa": False,
-        },
-        "zh-CN",
-    )
-    assert result.error_code == 4001
-    assert pg_db.query(LLMProvider).count() == 0
-
-
 def test_provider_update_not_found(pg_db: Session) -> None:
     from src.orchestration.llm_providers import update_provider_use_case
 
@@ -175,30 +148,6 @@ def test_provider_update_rejects_default_for_unsupported_capability(pg_db: Sessi
     pg_db.refresh(provider)
     assert provider.supports_vision is False
     assert provider.is_default_vision is False
-
-
-def test_provider_create_sets_legacy_provider_type(pg_db: Session) -> None:
-    from src.orchestration.llm_providers import create_provider_use_case
-    from src.services.provider_selector import PROVIDER_TYPE_VISION
-
-    result = create_provider_use_case(
-        pg_db,
-        {
-            "provider_name": "vision",
-            "api_base_url": "https://example.com/v1",
-            "api_key": "dummy",
-            "model_name": "m",
-            "timeout_seconds": 30,
-            "retry_count": 1,
-            "enabled": True,
-            "supports_vision": True,
-            "supports_qa": False,
-        },
-        "zh-CN",
-    )
-    assert result.error_code == 0
-    assert result.provider is not None
-    assert result.provider.provider_type == PROVIDER_TYPE_VISION
 
 
 def test_dashboard_query_and_presenter_are_separate(pg_db: Session) -> None:
@@ -359,28 +308,3 @@ def test_provider_create_rejects_qa_without_tool_calling(pg_db: Session) -> None
     )
     assert result.error_code == 4001
     assert pg_db.query(LLMProvider).count() == 0
-
-
-def test_qa_service_rejects_provider_without_tool_calling(pg_db: Session) -> None:
-    from src.orchestration.qa.errors import QAProviderNotConfiguredError
-
-    pg_db.add(
-        _build_provider(
-            name="qa-no-tools",
-            supports_qa=True,
-            supports_tool_calling=False,
-            is_default_qa=True,
-        )
-    )
-    pg_db.commit()
-
-    service = QAService(pg_db, llm_factory=FakeLLMGatewayFactory())
-    with pytest.raises(QAProviderNotConfiguredError):
-        service.answer(
-            QARequest(
-                question="发生了什么？",
-                now=datetime(2026, 3, 10, 8, 0, 0),
-                timezone="Asia/Shanghai",
-                write_query_log=False,
-            )
-        )

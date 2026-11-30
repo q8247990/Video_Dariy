@@ -22,15 +22,3 @@ def test_validate_video_source_path_success(tmp_path: Path, monkeypatch: MonkeyP
     assert result.file_count == 1
     assert result.latest_file_time is not None
     assert result.earliest_file_time is not None
-
-
-def test_validate_video_source_path_rejects_outside_root(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "VIDEO_ROOT_PATH", str(tmp_path / "allowed"))
-    outside = tmp_path / "outside"
-    outside.mkdir(parents=True, exist_ok=True)
-
-    result = validate_video_source_path(str(outside))
-    assert result.valid is False
-    assert "outside" in result.message

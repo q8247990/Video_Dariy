@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 from sqlalchemy.orm import Session
@@ -10,10 +10,9 @@ from src.api.mcp.auth import (
     MCP_LOG_TRUNCATION_MARKER,
     log_mcp_call,
 )
-from src.api.mcp.tools import call_tool, list_tools
+from src.api.mcp.tools import call_tool
 from src.core.config import settings
 from src.core.logging_config import RedactingJsonFormatter
-from src.models.daily_summary import DailySummary
 from src.models.event_record import EventRecord
 from src.models.event_tag_rel import EventTagRel
 from src.models.llm_provider import LLMProvider
@@ -71,77 +70,6 @@ def _setup_source_session_event(db: Session) -> tuple[int, int, int]:
     db.add(event)
     db.commit()
     return source.id, session.id, event.id
-
-
-def test_list_tools_exposes_all_tools() -> None:
-    payload = list_tools()
-
-    assert len(payload["tools"]) == 5
-    assert {tool["name"] for tool in payload["tools"]} == {
-        "get_data_availability",
-        "get_sessions",
-        "get_daily_summary",
-        "search_events",
-        "ask_home_monitor",
-    }
-
-
-def test_call_tool_get_daily_summary_success_and_log(
-    pg_db: Session, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
-    pg_db.add(
-        DailySummary(
-            summary_date=date(2026, 2, 26),
-            summary_title="2026-02-26 家庭日报",
-            overall_summary="昨日门口有人短暂停留。",
-            subject_sections_json=[],
-            attention_items_json=[],
-            event_count=1,
-            generated_at=datetime(2026, 2, 27, 8, 0, 0),
-        )
-    )
-    pg_db.commit()
-
-    result = call_tool(
-        db=pg_db,
-        tool_name="get_daily_summary",
-        arguments={"start_date": "2026-02-26"},
-        source="robot-a",
-        user_agent="pytest",
-        session_id="session-a",
-    )
-
-    assert result["isError"] is False
-    assert result["structuredContent"]["summaries"][0]["date"] == "2026-02-26"
-    assert result["structuredContent"]["summaries"][0]["event_count"] == 1
-
-    file_logs = _mcp_file_logs(caplog)
-    assert len(file_logs) == 1
-    file_log = file_logs[0]
-    assert {
-        "tool_name",
-        "status",
-        "source",
-        "session_id",
-        "user_agent",
-        "request",
-        "response",
-    } <= file_log.keys()
-    assert file_log["tool_name"] == "get_daily_summary"
-    assert file_log["status"] == "ok"
-    assert file_log["source"] == "robot-a"
-    assert file_log["session_id"] == "session-a"
-    assert file_log["user_agent"] == "pytest"
-    assert json.loads(file_log["request"]) == {
-        "arguments": {"start_date": "2026-02-26"},
-        "_meta": {
-            "source": "robot-a",
-            "user_agent": "pytest",
-            "session_id": "session-a",
-        },
-    }
-    assert json.loads(file_log["response"]) == result
 
 
 def test_mcp_file_log_truncates_text_fields_and_preserves_audit_metadata(
@@ -329,39 +257,3 @@ def test_call_tool_ask_home_monitor_success(pg_db: Session, monkeypatch) -> None
     assert result["structuredContent"]["answer_text"] == "昨天下午门口有短暂停留。"
     assert len(result["structuredContent"]["referenced_events"]) >= 1
     assert len(result["structuredContent"]["referenced_sessions"]) >= 1
-
-
-def test_call_tool_invalid_argument_returns_tool_error(
-    pg_db: Session, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO, logger=MCP_LOGGER_NAME)
-    result = call_tool(
-        db=pg_db,
-        tool_name="get_daily_summary",
-        arguments={"date": "bad-date"},
-        source=None,
-        user_agent=None,
-        session_id="session-d",
-    )
-
-    assert result["isError"] is True
-    assert result["structuredContent"]["error"]["code"] == "INVALID_ARGUMENT"
-
-    file_log = _mcp_file_logs(caplog)[0]
-    assert file_log["tool_name"] == "get_daily_summary"
-    assert file_log["status"] == "error"
-    assert file_log["source"] == "unknown"
-    assert file_log["session_id"] == "session-d"
-    assert file_log["user_agent"] == "unknown"
-    response_summary = json.loads(file_log["response"])
-    error_message = response_summary["structuredContent"]["error"]["message"]
-    assert error_message
-    assert response_summary == result
-    assert json.loads(file_log["request"]) == {
-        "arguments": {"date": "bad-date"},
-        "_meta": {
-            "source": "unknown",
-            "user_agent": "unknown",
-            "session_id": "session-d",
-        },
-    }

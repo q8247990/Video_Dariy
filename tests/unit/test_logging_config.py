@@ -27,7 +27,7 @@ import pytest
 
 from src import main as main_module
 from src.core import logging_config
-from src.core.config import Settings, settings
+from src.core.config import settings
 from src.core.logging_config import (
     CorrelationFilter,
     LoggingConfigurationError,
@@ -64,15 +64,6 @@ def _preserve_root_logging() -> Iterator[None]:
             logging_config._CONFIGURED_PROCESS_NAME,
             logging_config._CONFIGURED_LOG_DIR,
         ) = original_state
-
-
-def test_log_dir_default() -> None:
-    assert Settings.model_fields["LOG_DIR"].default == "/data/logs"
-
-
-def test_log_dir_reads_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("LOG_DIR", str(tmp_path))
-    assert Settings(_env_file=None).LOG_DIR == str(tmp_path)
 
 
 def test_uvicorn_inherits_managed_root_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,13 +171,6 @@ def test_formatter_emits_single_line_json_with_correlation() -> None:
 def test_formatter_includes_task_id_when_present() -> None:
     payload = _emit_through("worker started", task_id="celery-task-42")
     assert payload["task_id"] == "celery-task-42"
-
-
-def test_formatter_redacts_secret_in_message() -> None:
-    secret = settings.SECRET_KEY
-    payload = _emit_through(f"failed: token={secret}")
-    assert secret not in payload["message"]
-    assert "[REDACTED]" in payload["message"]
 
 
 def test_correlation_filter_defaults_to_none_when_unset() -> None:

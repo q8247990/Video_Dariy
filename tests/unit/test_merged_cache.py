@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -186,10 +185,11 @@ def test_merged_cache_concurrent_merge_produces_single_file(
     )
 
     calls: list[str] = []
+    concat_entered = threading.Event()
 
     def slow_concat(source_paths: list[str], output_path: str, timeout: int = 300) -> None:
         calls.append(threading.current_thread().name)
-        time.sleep(0.5)
+        concat_entered.set()
         Path(output_path).write_bytes(b"merged-payload")
 
     monkeypatch.setattr("src.services.session_video.run_ffmpeg_concat_to_file", slow_concat)
@@ -197,11 +197,14 @@ def test_merged_cache_concurrent_merge_produces_single_file(
     results: list[str] = []
 
     def worker() -> None:
+        if threading.current_thread().name == "merger-b":
+            # Only race for the flock once merger-a demonstrably holds it
+            # and is inside the concat — no wall-clock staging.
+            assert concat_entered.wait(timeout=10)
         results.append(ensure_merged_video(None, 42))  # type: ignore[arg-type]
 
     first = threading.Thread(target=worker, name="merger-a")
     first.start()
-    time.sleep(0.1)
     second = threading.Thread(target=worker, name="merger-b")
     second.start()
     first.join(timeout=10)

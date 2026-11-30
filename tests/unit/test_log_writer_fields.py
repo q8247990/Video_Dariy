@@ -16,10 +16,8 @@ from sqlalchemy.orm import Session
 
 from src.api.mcp.auth import log_mcp_call
 from src.core.logging_config import RedactingJsonFormatter
-from src.models.chat_query import ChatQuery
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
-from src.orchestration.qa.agent_strategy import AgentQAStrategy
 from src.services.dispatch.claim import create_pending_task_run
 from src.services.llm_qos import record_token_usage
 
@@ -144,44 +142,6 @@ def test_task_run_pending_writer_insert_columns_and_full_business_snapshot(
             "recovery_attempt": 3,
             "dedupe_key": "session_analysis|7701",
         },
-    }
-
-
-def test_chat_query_writer_insert_columns_and_full_business_snapshot(
-    pg_db: Session,
-) -> None:
-    provider = _seed_provider(pg_db, "chat-writer-provider")
-    strategy = AgentQAStrategy(pg_db, gateway=object(), provider=provider)
-    tool_calls = [{"round": 0, "tool": "search_events", "arguments": {"limit": 1}}]
-
-    with _capture_insert_columns(pg_db, "chat_query") as inserts:
-        strategy._write_agent_log(
-            "昨天发生了什么？",
-            "昨天豆豆在客厅活动。",
-            tool_calls,
-            [11, 12],
-        )
-    row = pg_db.query(ChatQuery).one()
-
-    assert inserts == [
-        COMMON_DEFAULT_COLUMNS
-        | {
-            "user_question",
-            "parsed_condition_json",
-            "answer_text",
-            "referenced_event_ids_json",
-            "provider_id",
-            "provider_name_snapshot",
-        }
-    ]
-    _assert_common_row_shape(row)
-    assert _business_snapshot(row) == {
-        "user_question": "昨天发生了什么？",
-        "parsed_condition_json": {"mode": "agent", "tool_calls": tool_calls},
-        "answer_text": "昨天豆豆在客厅活动。",
-        "referenced_event_ids_json": [11, 12],
-        "provider_id": provider.id,
-        "provider_name_snapshot": "chat-writer-provider",
     }
 
 

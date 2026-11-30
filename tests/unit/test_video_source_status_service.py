@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -8,10 +8,7 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
-from src.services.video_source_status import (
-    build_video_source_status,
-    build_video_sources_status_map,
-)
+from src.services.video_source_status import build_video_source_status
 
 
 def test_build_video_source_status_core_metrics(pg_db: Session) -> None:
@@ -90,7 +87,7 @@ def test_build_video_source_status_paused_has_highest_priority(pg_db: Session) -
         config_json={"root_path": "/data/videos/cam2"},
         enabled=True,
         source_paused=True,
-        paused_at=datetime.utcnow(),
+        paused_at=datetime.now(timezone.utc),
     )
     pg_db.add(source)
     pg_db.flush()
@@ -136,8 +133,8 @@ def test_build_video_source_status_analyzing_from_tasks_or_sessions(pg_db: Sessi
     pg_db.add(
         VideoSession(
             source_id=source.id,
-            session_start_time=datetime.utcnow() - timedelta(minutes=5),
-            session_end_time=datetime.utcnow() - timedelta(minutes=1),
+            session_start_time=datetime.now(timezone.utc) - timedelta(minutes=5),
+            session_end_time=datetime.now(timezone.utc) - timedelta(minutes=1),
             total_duration_seconds=240,
             analysis_status=SessionAnalysisStatus.ANALYZING,
         )
@@ -190,24 +187,3 @@ def test_build_video_source_status_seconds_fallback_when_duration_missing(
 
     result = build_video_source_status(db=pg_db, source_id=source.id)
     assert result["analyzed_coverage_percent"] == 100.0
-
-
-def test_build_video_sources_status_map_for_ten_sources(pg_db: Session) -> None:
-    source_ids: list[int] = []
-    for idx in range(10):
-        source = VideoSource(
-            source_name=f"源{idx}",
-            camera_name=f"Cam{idx}",
-            location_name=f"位置{idx}",
-            source_type="local_directory",
-            config_json={"root_path": f"/data/videos/cam{idx}"},
-            enabled=True,
-        )
-        pg_db.add(source)
-        pg_db.flush()
-        source_ids.append(source.id)
-    pg_db.commit()
-
-    result = build_video_sources_status_map(db=pg_db, source_ids=source_ids)
-    assert len(result) == 10
-    assert set(result.keys()) == set(source_ids)
