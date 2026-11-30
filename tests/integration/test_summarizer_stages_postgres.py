@@ -68,11 +68,6 @@ from src.services.summarizer import (
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    return None
-
-
-@pytest.fixture(autouse=True)
 def _truncate_summarizer_tables(postgres_migrated_engine: Engine) -> None:
     """Wipe the four tables the summarizer stages touch (in FK-safe order)."""
     with postgres_migrated_engine.begin() as conn:

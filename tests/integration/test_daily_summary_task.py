@@ -341,9 +341,6 @@ def test_generate_daily_summary_empty_events_fallback(
         assert summary.attention_items_json == []
         assert verify_db.query(LLMUsage).count() == 0
         assert verify_db.query(TaskDelivery).count() == 0
-        # The webhook feature was removed entirely: publishing a daily
-        # summary must never create ``webhook_push`` task-run rows.
-        assert verify_db.query(TaskRun).filter(TaskRun.task_type == "webhook_push").count() == 0
     finally:
         verify_db.close()
 

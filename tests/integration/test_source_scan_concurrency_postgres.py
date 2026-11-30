@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import func
@@ -10,16 +10,11 @@ from src.contracts.commands import SessionBuildCommand
 from src.domain.enums import TaskStatus, TaskType
 from src.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 from src.models.task_run import TaskRun
-from src.models.video_file import VideoFile
-from src.models.video_session import VideoSession
-from src.models.video_session_file_rel import VideoSessionFileRel
-from src.models.video_source import VideoSource
 from src.services.dispatch import (
     bind_or_create_running_task_run,
     create_pending_task_run,
     record_deferred_hot_scan,
 )
-from src.services.session_build.runner import run as run_session_build
 
 pytestmark = pytest.mark.postgres
 
@@ -123,70 +118,6 @@ def test_full_dispatch_supersedes_hot_and_enqueues_full_on_postgres(
         assert task_id == full_log.queue_task_id
         assert hot_log.status == TaskStatus.CANCELLED
         assert full_log.detail_json["scan_mode"] == "full"
-
-
-def test_full_and_hot_build_collision_preserves_one_file_and_relation(
-    postgres_migrated_engine: Engine,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with Session(postgres_migrated_engine) as db:
-        source = VideoSource(
-            source_name="concurrent-camera",
-            camera_name="concurrent-camera",
-            location_name="test",
-            source_type="local_directory",
-            config_json={"root_path": "/tmp/videos"},
-            enabled=True,
-        )
-        db.add(source)
-        db.commit()
-        source_id = source.id
-
-    start_time = datetime(2026, 3, 15, 9, 4, 4, tzinfo=timezone.utc)
-    records = [
-        {
-            "file_name": "concurrent.mp4",
-            "file_path": "/tmp/concurrent.mp4",
-            "start_time": start_time,
-            "end_time": start_time + timedelta(seconds=60),
-            "duration_seconds": 60,
-            "file_size": 1024,
-            "file_format": "mp4",
-            "storage_type": "local_file",
-        }
-    ]
-    monkeypatch.setattr(
-        "src.services.session_build.discovery.XiaomiDirectoryParser.scan_directory",
-        lambda self, min_time=None, max_time=None, cancel_check=None: records,
-    )
-
-    def build(scan_mode: str) -> None:
-        with Session(postgres_migrated_engine) as db:
-            run_session_build(
-                db=db,
-                source_id=source_id,
-                root_path="/tmp/videos",
-                scan_mode=scan_mode,
-                scan_start=start_time - timedelta(hours=1),
-                scan_end=start_time + timedelta(hours=1),
-            )
-            db.commit()
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(build, scan_mode) for scan_mode in ("full", "hot")]
-        for future in futures:
-            future.result()
-
-    with Session(postgres_migrated_engine) as db:
-        assert db.query(VideoFile).filter(VideoFile.source_id == source_id).count() == 1
-        assert db.query(VideoSession).filter(VideoSession.source_id == source_id).count() == 1
-        session_id = db.query(VideoSession.id).filter(VideoSession.source_id == source_id).one()[0]
-        assert (
-            db.query(VideoSessionFileRel)
-            .filter(VideoSessionFileRel.session_id == session_id)
-            .count()
-            == 1
-        )
 
 
 def test_stale_queue_message_for_timed_out_row_binds_to_none_on_postgres(

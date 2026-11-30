@@ -53,41 +53,6 @@ def _seed_stale_daily_summary_run(
     return task_run, attempt
 
 
-def test_daily_summary_lease_timeout_terminalizes_correlated_attempt(
-    postgres_migrated_engine: Engine,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sweep TIMEOUT on a daily-summary row drives its attempt to timed_out too."""
-    monkeypatch.setattr(
-        "src.core.celery_app.celery_app.control.revoke", lambda *args, **kwargs: None
-    )
-    now = datetime.now(timezone.utc)
-    with Session(postgres_migrated_engine) as db:
-        task_run, attempt = _seed_stale_daily_summary_run(db, now)
-        task_run_id, attempt_id = int(task_run.id), int(attempt.id)
-
-    with Session(postgres_migrated_engine) as db:
-        recovered = recover_timed_out_tasks(
-            db,
-            now,
-            dispatcher=FakeTaskDispatcher(),
-            on_daily_summary_terminal=make_daily_summary_terminal_callback(db),
-        )
-        db.commit()
-        assert recovered == 1
-
-    with Session(postgres_migrated_engine) as db:
-        refreshed_log = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
-        refreshed_attempt = (
-            db.query(DailySummaryGenerationAttempt)
-            .filter(DailySummaryGenerationAttempt.id == attempt_id)
-            .one()
-        )
-        assert refreshed_log.status == TaskStatus.TIMEOUT
-        assert refreshed_attempt.status == "timed_out"
-        assert refreshed_attempt.failure_reason == "timeout"
-
-
 def test_daily_summary_cancelled_lease_terminalizes_correlated_attempt(
     postgres_migrated_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,

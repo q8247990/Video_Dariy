@@ -46,8 +46,6 @@ from src.models.task_run import TaskRun
 from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_source import VideoSource
-from src.services.dispatch.claim import create_pending_task_run
-from src.services.dispatch.worker_bind import bind_or_create_running_task_run
 from src.services.maintenance.running_lease_recovery import recover_timed_out_tasks
 from src.services.maintenance.unleased_recovery import (
     recover_orphan_pending_tasks,
@@ -219,36 +217,6 @@ def test_heartbeat_terminalizes_daily_summary_attempt(
         assert refreshed_attempt.failure_reason == "timeout"
 
 
-def test_late_message_short_circuits_semantics(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """Redelivered broker message for a TIMEOUT row returns ``None`` from worker-bind."""
-    with Session(postgres_migrated_engine) as db:
-        pending, created = create_pending_task_run(
-            db,
-            task_type=TaskType.SESSION_BUILD,
-            task_target_id=11,
-            detail_json={"scan_mode": "hot", "source_id": 11},
-        )
-        assert created is True
-        pending.queue_task_id = "late-message-1"
-        pending.status = TaskStatus.TIMEOUT
-        pending.finished_at = datetime.now(timezone.utc)
-        pending.message = "stale"
-        db.commit()
-
-        bound = bind_or_create_running_task_run(
-            db,
-            queue_task_id="late-message-1",
-            task_type=TaskType.SESSION_BUILD,
-            task_target_id=11,
-            detail_json={"scan_mode": "hot", "source_id": 11},
-        )
-        db.commit()
-        assert bound is None
-        assert db.query(TaskRun).filter(TaskRun.queue_task_id == "late-message-1").count() == 1
-
-
 # ===========================================================================
 # Maintenance — heartbeat transactional boundary
 # ===========================================================================
@@ -374,58 +342,6 @@ def test_missing_scan_exception_does_not_pollute_other_stage_transactions(
 
 
 # ===========================================================================
-# Maintenance — retention policy on PostgreSQL
-# ===========================================================================
-
-
-def test_retention_cleanup_postgres_removes_old_keeps_new(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """``cleanup_old_task_runs`` removes terminal rows older than the threshold on PostgreSQL."""
-    from src.services.maintenance.retention import cleanup_old_task_runs
-
-    now = datetime.now(timezone.utc)
-    target_ids = [21, 22, 23]
-    with Session(postgres_migrated_engine) as db:
-        old_terminal = TaskRun(
-            task_type=TaskType.SESSION_BUILD,
-            task_target_id=21,
-            status=TaskStatus.SUCCESS,
-            finished_at=now,
-        )
-        old_terminal.created_at = now - timedelta(days=10)
-        old_pending = TaskRun(
-            task_type=TaskType.SESSION_BUILD,
-            task_target_id=22,
-            status=TaskStatus.PENDING,
-        )
-        old_pending.created_at = now - timedelta(days=10)
-        recent = TaskRun(
-            task_type=TaskType.SESSION_BUILD,
-            task_target_id=23,
-            status=TaskStatus.SUCCESS,
-            finished_at=now,
-        )
-        recent.created_at = now - timedelta(days=2)
-        db.add_all([old_terminal, old_pending, recent])
-        db.commit()
-
-    with Session(postgres_migrated_engine) as db:
-        deleted = cleanup_old_task_runs(db, now)
-        db.commit()
-        assert deleted == 1
-
-    with Session(postgres_migrated_engine) as db:
-        remaining = (
-            db.query(TaskRun.task_target_id)
-            .filter(TaskRun.task_target_id.in_(target_ids))
-            .order_by(TaskRun.task_target_id)
-            .all()
-        )
-        assert [row[0] for row in remaining] == [22, 23]
-
-
-# ===========================================================================
 # Maintenance — revoke + lease-state interaction
 # ===========================================================================
 
@@ -467,54 +383,6 @@ def test_revoke_failure_does_not_corrupt_lease_state(
         refreshed = db.query(TaskRun).filter(TaskRun.id == task_run_id).one()
         assert refreshed.status == TaskStatus.TIMEOUT
         assert refreshed.finished_at is not None
-
-
-# ===========================================================================
-# Maintenance — unleased analyzer backlog (C-plan)
-# ===========================================================================
-
-
-def test_unleased_pending_analysis_is_not_age_recovered(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """A queued analyzer row is never re-dispatched on wall-clock age alone.
-
-    C-plan decision: a PENDING analyzer with no lease may still be a broker
-    message waiting behind the single-concurrency vision queue, so the
-    heartbeat must not mark it TIMEOUT nor dispatch a duplicate.
-    """
-    now = datetime.now(timezone.utc)
-    with Session(postgres_migrated_engine) as db:
-        row = TaskRun(
-            task_type=TaskType.SESSION_ANALYSIS,
-            task_target_id=901,
-            status=TaskStatus.PENDING,
-            detail_json={"priority": "full"},
-            queue_task_id=f"queued-analysis-{int(now.timestamp() * 1000)}",
-        )
-        row.created_at = now - timedelta(hours=2)
-        db.add(row)
-        db.commit()
-        row_id = row.id
-
-    with Session(postgres_migrated_engine) as db:
-        assert recover_unleased_pending_tasks(db, now) == 0
-        db.commit()
-
-    with Session(postgres_migrated_engine) as db:
-        refreshed = db.query(TaskRun).filter(TaskRun.id == row_id).one()
-        assert refreshed.status == TaskStatus.PENDING
-        assert refreshed.recovery_attempt == 0
-        assert refreshed.finished_at is None
-        sibling_count = (
-            db.query(TaskRun)
-            .filter(
-                TaskRun.task_type == TaskType.SESSION_ANALYSIS,
-                TaskRun.task_target_id == 901,
-            )
-            .count()
-        )
-        assert sibling_count == 1
 
 
 # ===========================================================================

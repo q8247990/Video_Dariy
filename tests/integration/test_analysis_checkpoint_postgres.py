@@ -25,7 +25,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.domain.enums import TaskStatus
-from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
 from src.models.session_analysis_checkpoint import SessionAnalysisCheckpoint
@@ -49,7 +48,6 @@ from src.services.video_analysis.schemas import (
     RecognizedEventDTO,
     SessionSummaryDTO,
 )
-from src.tasks.analyzer import analyze_session_task
 from tests.fakes.bootstrap_fakes import (
     FakeAnalysisPorts,
     ScriptedVisionGateway,
@@ -131,19 +129,6 @@ def _recognition_result(index: int) -> RecognitionResultDTO:
     )
 
 
-def _recognition_result_json(index: int) -> str:
-    return _recognition_result(index).model_dump_json()
-
-
-def _set_responses(*responses: str) -> None:
-    factory = _container.get_container().llm_factory
-    assert isinstance(factory, ScriptedVisionGatewayFactory)
-    if factory._gateway is not None:
-        factory._gateway.queue_responses(list(responses))
-    else:
-        factory.install_gateway(ScriptedVisionGateway(responses=list(responses)))
-
-
 # ---------------------------------------------------------------------------
 # A test (kept)
 # ---------------------------------------------------------------------------
@@ -207,90 +192,6 @@ def test_analysis_checkpoint_unique_work_key_on_postgres(postgres_migrated_engin
 # ---------------------------------------------------------------------------
 # B test (rewritten via the public seam)
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.postgres
-def test_analyze_session_failure_then_retry_resumes_only_remaining_on_postgres(
-    postgres_migrated_engine,
-) -> None:
-    """Three sub-chunks: two succeed, one fails. The retry resumes only the
-    remaining sub-chunk — the gateway's call log proves no LLM HTTP
-    request was re-issued for the already-success sub-chunks.
-    """
-
-    db = Session(bind=postgres_migrated_engine)
-    try:
-        _seed_provider(db)
-        source = VideoSource(
-            source_name="PG retry camera",
-            camera_name="PG retry camera",
-            location_name="home",
-            source_type="local_directory",
-            config_json={"root_path": "/tmp"},
-            enabled=True,
-        )
-        db.add(source)
-        db.flush()
-        session = VideoSession(
-            source_id=source.id,
-            session_start_time=datetime.now(timezone.utc),
-            session_end_time=datetime.now(timezone.utc),
-            total_duration_seconds=180,
-            analysis_status="sealed",
-        )
-        db.add(session)
-        db.commit()
-        session_id = session.id
-    finally:
-        db.close()
-
-    _set_responses(
-        _recognition_result_json(0),
-        _recognition_result_json(1),
-        "raise",
-    )
-    with pytest.raises(RuntimeError, match="provider failed"):
-        analyze_session_task.run(session_id=session_id)
-
-    factory = _container.get_container().llm_factory
-    assert isinstance(factory, ScriptedVisionGatewayFactory)
-    first_call_count = len(factory.gateways[-1].calls)
-
-    verify = Session(bind=postgres_migrated_engine)
-    try:
-        checkpoints = (
-            verify.query(SessionAnalysisCheckpoint)
-            .order_by(SessionAnalysisCheckpoint.sub_chunk_index)
-            .all()
-        )
-        failed_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
-        assert first_call_count == 3
-        assert [checkpoint.state for checkpoint in checkpoints] == ["success", "success", "error"]
-        assert sum(checkpoint.total_tokens for checkpoint in checkpoints) == 30
-        assert failed_session.analysis_status == "partial"
-        assert verify.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-        assert verify.query(LLMUsage).filter(LLMUsage.session_id == session_id).count() == 2
-    finally:
-        verify.close()
-
-    _set_responses(_recognition_result_json(2))
-    result = analyze_session_task.run(session_id=session_id)
-
-    retry_call_count = len(factory.gateways[-1].calls)
-    verify = Session(bind=postgres_migrated_engine)
-    try:
-        completed_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
-        events = verify.query(EventRecord).filter(EventRecord.session_id == session_id).all()
-        usage = verify.query(LLMUsage).filter(LLMUsage.session_id == session_id).all()
-        assert retry_call_count == 1
-        assert result["events_created"] == 3
-        assert completed_session.analysis_status == "success"
-        assert len(events) == 3
-        assert {event.summary for event in events} == {"event-0", "event-1", "event-2"}
-        assert len(usage) == 3
-        assert sum(item.total_tokens for item in usage) == 45
-    finally:
-        verify.close()
 
 
 @pytest.mark.postgres
@@ -482,6 +383,7 @@ def test_changed_fingerprint_rerun_replaces_checkpoint_usage_on_postgres(
         )
         assert second.id == checkpoint_id
         assert second.state == "pending"
+        assert second.event_payload is None
         assert second.total_tokens == 0
 
         mark_checkpoint_processing(db, claim=guards, checkpoint=second)

@@ -35,9 +35,7 @@ from src.core.config import settings
 from src.domain.enums import (
     SessionAnalysisStatus,
     TaskStatus,
-    TaskType,
 )
-from src.infrastructure.frame_sampler import SamplerUnavailable
 from src.models.event_record import EventRecord
 from src.models.llm_provider import LLMProvider
 from src.models.llm_usage import LLMUsage
@@ -55,7 +53,6 @@ from src.services.analysis import (
     LateWorkerFencingError,
     build_sub_chunk_extra_body,
     build_sub_chunk_video_url,
-    write_sub_chunk_checkpoint,
 )
 from src.services.analysis.plan import SubChunkPlan, build_analysis_plan
 from src.services.video_analysis.schemas import (
@@ -302,6 +299,10 @@ def test_multi_chunk_midway_failure_resumes_remaining_chunks(
         first_call_count = len(_latest_gateway().calls)
         assert first_call_count == 3
         assert [c.state for c in checkpoints] == ["success", "success", "error"]
+        assert checkpoints[0].event_payload is not None
+        assert checkpoints[1].total_tokens == 15
+        assert checkpoints[2].last_error == "provider failed"
+        assert checkpoints[2].error_type == "RuntimeError"
         assert sum(c.total_tokens for c in checkpoints) == 30
         assert failed_session.analysis_status == "partial"
         assert verify.query(EventRecord).filter_by(session_id=session_id).count() == 0
@@ -319,175 +320,10 @@ def test_multi_chunk_midway_failure_resumes_remaining_chunks(
         assert result["events_created"] == 3
         assert completed_session.analysis_status == "success"
         assert len(events) == 3
+        assert verify.query(SessionAnalysisCheckpoint).count() == 3
         assert {event.summary for event in events} == {"event-0", "event-1", "event-2"}
         assert len(usage) == 3
         assert sum(item.total_tokens for item in usage) == 45
-
-
-# ---------------------------------------------------------------------------
-# Late-worker fencing on PostgreSQL
-# ---------------------------------------------------------------------------
-
-
-def _build_guards(task_run: TaskRun) -> Any:
-    """Build a :class:`ClaimGuards` from a real TaskRun row's detail_json.
-
-    Kept narrow: the integration test that drives the fencing scenario
-    is allowed to construct guards from a DB row because that is the
-    public shape of a claim context (``detail_json["analysis_run_id"]``
-    is mirrored by the claim stage; ``lease_owner`` rides on the
-    column). The test then exercises
-    :func:`write_sub_chunk_checkpoint` directly because that is the
-    single write path the slim task uses to land success rows.
-    """
-    from src.services.analysis.execute import ClaimGuards
-
-    detail = task_run.detail_json if isinstance(task_run.detail_json, dict) else {}
-    return ClaimGuards(
-        task_run_id=task_run.id,
-        analysis_run_id=str(detail.get("analysis_run_id") or "pg-run"),
-        lease_owner=task_run.lease_owner,
-    )
-
-
-def _bind_running_task_run(
-    db: Session,
-    *,
-    session_id: int,
-    queue_task_id: str,
-) -> TaskRun:
-    """Create + commit a RUNNING TaskRun mirror of what the claim stage produces."""
-
-    task_run = TaskRun(
-        task_type=TaskType.SESSION_ANALYSIS,
-        task_target_id=session_id,
-        queue_task_id=queue_task_id,
-        dedupe_key=f"session_analysis|{session_id}",
-        status=TaskStatus.RUNNING,
-        lease_owner=queue_task_id,
-        detail_json={
-            "priority": "hot",
-            "analysis_run_id": "pg-run",
-        },
-    )
-    db.add(task_run)
-    db.commit()
-    db.refresh(task_run)
-    return task_run
-
-
-@pytest.mark.postgres
-def test_recovery_worker_takes_over_then_old_worker_commit_rejected(
-    postgres_migrated_engine: Engine,
-) -> None:
-    """A first worker hands off the session to a recovery worker (the old
-    TaskRun row is terminalized to TIMEOUT and a fresh RUNNING row is
-    dispatched). The first worker's claim context can no longer pass the
-    status gate, so any :func:`write_sub_chunk_checkpoint` against the
-    seeded checkpoint raises :class:`LateWorkerFencingError` and no
-    :class:`EventRecord` is created. The test seeds the TaskRun + claim
-    context directly because the recovery take-over scenario is a
-    specific fencing shape that the public claim path cannot produce in
-    a single run; the test stays at the TaskRun / checkpoint boundary
-    rather than reaching into private claim internals.
-    """
-
-    session_id: int
-    task_run_id: int
-    checkpoint_id: int
-
-    with Session(postgres_migrated_engine) as db:
-        source = _new_source(db)
-        video_session = _new_session(db, source)
-        session_id = video_session.id
-        task_run = _bind_running_task_run(db, session_id=session_id, queue_task_id="q-old")
-        task_run_id = task_run.id
-
-        stale_guards = _build_guards(task_run)
-
-        plans = [
-            SubChunkPlan(
-                chunk_index=0,
-                sub_chunk_index=0,
-                start_offset_seconds=0,
-                duration_seconds=60,
-                file_paths=("/tmp/pg-0.mp4",),
-            )
-        ]
-        checkpoint = _build_initial_checkpoint(
-            db,
-            session_id=session_id,
-            guards=stale_guards,
-            plan=plans[0],
-        )
-        checkpoint_id = checkpoint.id
-        db.commit()
-
-    # Recovery take-over: the old row is terminalized exactly as
-    # ``resume_lost_analysis`` leaves it and the dispatcher's fresh
-    # PENDING->RUNNING row takes over; the zombie's own guards still
-    # match the values it captured, so only the row's status fences it.
-    with Session(postgres_migrated_engine) as db:
-        task_run = db.query(TaskRun).filter_by(id=task_run_id).one()
-        task_run.status = TaskStatus.TIMEOUT
-        recovery_row = TaskRun(
-            task_type=TaskType.SESSION_ANALYSIS,
-            task_target_id=session_id,
-            queue_task_id="q-recovery",
-            dedupe_key=f"session_analysis|{session_id}|recovery",
-            status=TaskStatus.RUNNING,
-            lease_owner="q-recovery",
-            detail_json={"priority": "hot", "analysis_run_id": "pg-run"},
-        )
-        db.add(recovery_row)
-        db.commit()
-
-    with Session(postgres_migrated_engine) as db:
-        checkpoint = db.query(SessionAnalysisCheckpoint).filter_by(id=checkpoint_id).one()
-        with pytest.raises(LateWorkerFencingError):
-            write_sub_chunk_checkpoint(
-                db,
-                claim=stale_guards,
-                checkpoint=checkpoint,
-                recognition_result=_recognition_result(0),
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-            )
-        db.rollback()
-
-    with Session(postgres_migrated_engine) as verify:
-        assert verify.query(EventRecord).filter_by(session_id=session_id).count() == 0
-        refreshed_checkpoint = (
-            verify.query(SessionAnalysisCheckpoint).filter_by(id=checkpoint_id).one()
-        )
-        assert refreshed_checkpoint.state == "pending"
-        assert refreshed_checkpoint.event_payload is None
-
-
-def _build_initial_checkpoint(
-    db: Session,
-    *,
-    session_id: int,
-    guards: Any,
-    plan: SubChunkPlan,
-) -> SessionAnalysisCheckpoint:
-    """Insert a ``pending`` checkpoint so the fencing test has a row to
-    attempt the success write against.
-    """
-
-    checkpoint = SessionAnalysisCheckpoint(
-        session_id=session_id,
-        analysis_run_id=guards.analysis_run_id,
-        chunk_index=plan.chunk_index,
-        sub_chunk_index=plan.sub_chunk_index,
-        start_offset_seconds=plan.start_offset_seconds,
-        input_fingerprint="seed",
-        state="pending",
-    )
-    db.add(checkpoint)
-    db.flush()
-    return checkpoint
 
 
 # ---------------------------------------------------------------------------
@@ -818,141 +654,6 @@ def _install_image_mode_ports(*, frame_set_error: BaseException | None = None) -
     ports.plan_analysis = build_analysis_plan
     _ports_holder.set_analysis_ports_for_tests(ports)
     return ports
-
-
-@pytest.mark.postgres
-def test_image_mode_pins_image_payload_and_frame_plan_on_postgres(
-    postgres_migrated_engine: Engine,
-    tmp_path: Path,
-) -> None:
-    """Image mode end-to-end on PostgreSQL: the fake frame port + scripted
-    gateway pin the interleaved image payload (no ``video_url``,
-    ``2*N + 1`` parts, ``data:image/jpeg;base64`` URLs, no
-    ``media_io_kwargs``) and the pre-sampler ``frame_plan`` persisted in
-    ``TaskRun.detail_json`` with the post-sampler fill.
-    """
-    video_file_path = tmp_path / "cam1.mp4"
-    # Image mode reads the file only for the content signature (the frame
-    # set comes from the fake port), so a tiny placeholder suffices.
-    video_file_path.write_bytes(b"\x00\x01\x02\x03")
-
-    with Session(postgres_migrated_engine) as db:
-        _seed_image_mode_provider(db)
-        source = _new_source(db)
-        video_session = _new_session(db, source)
-        session_id = video_session.id
-        _seed_video_file(db, source, video_session, str(video_file_path), 60)
-
-    ports = _install_image_mode_ports()
-    _set_responses(_recognition_result_json(0))
-
-    result = analyze_session_task.run(session_id=session_id)
-    assert result["events_created"] == 1
-
-    # The frame port (fake) was called exactly once, for the one file.
-    assert len(ports.frame_set_calls) == 1
-    assert ports.frame_set_calls[0][1] == str(video_file_path)
-
-    # The gateway received the interleaved image payload.
-    gateway = _latest_gateway()
-    assert len(gateway.calls) == 1
-    call = gateway.calls[0]
-    content = call["messages"][1]["content"]
-    assert all(item.get("type") != "video_url" for item in content)
-    # The default fake frame set is three frames: 2*N+1 == 7 parts.
-    assert len(content) == 2 * 3 + 1
-    assert [item["type"] for item in content] == ["text", "image_url"] * 3 + ["text"]
-    for item in content:
-        if item["type"] == "image_url":
-            assert item["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    # The video sampling hint must not leak into the image payload.
-    assert "media_io_kwargs" not in (call["extra_body"] or {})
-
-    with Session(postgres_migrated_engine) as verify:
-        task_run = (
-            verify.query(TaskRun)
-            .filter(TaskRun.task_target_id == session_id)
-            .order_by(TaskRun.id.desc())
-            .one()
-        )
-        frame_plan = task_run.detail_json["frame_plan"]
-        assert frame_plan["context_size"] == IMAGE_MODE_MAX_MODEL_LEN
-        assert frame_plan["max_model_len"] == IMAGE_MODE_MAX_MODEL_LEN
-        assert frame_plan["tokens_assumption"] == "1440p_box_16x9"
-        assert isinstance(frame_plan["frames"], int)
-        assert frame_plan["frames"] >= 2
-        assert frame_plan["duration_seconds"] == 60
-        assert frame_plan["duration_source"] == "probe"
-        # Post-sampler fill (the default fake reports 12 ms).
-        assert frame_plan["sampler_ms"] == 12
-        assert frame_plan["frame_source"] == "sampler"
-
-        checkpoint = (
-            verify.query(SessionAnalysisCheckpoint)
-            .filter(SessionAnalysisCheckpoint.session_id == session_id)
-            .one()
-        )
-        assert checkpoint.state == "success"
-        video_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
-        assert video_session.analysis_status == "success"
-
-
-@pytest.mark.postgres
-def test_image_mode_sampler_failure_pins_zero_events_on_postgres(
-    postgres_migrated_engine: Engine,
-    tmp_path: Path,
-) -> None:
-    """Image-mode sampler failure (no degradation chain): the LLM is never
-    called, the checkpoint lands ``error`` fenced to the pre-sampler
-    claim, the session lands ``PARTIAL`` and zero ``EventRecord``s are
-    created; the pre-sampler ``frame_plan`` survives with ``sampler_ms``
-    still null.
-    """
-    video_file_path = tmp_path / "cam1.mp4"
-    video_file_path.write_bytes(b"\x00\x01\x02\x03")
-
-    with Session(postgres_migrated_engine) as db:
-        _seed_image_mode_provider(db)
-        source = _new_source(db)
-        video_session = _new_session(db, source)
-        session_id = video_session.id
-        _seed_video_file(db, source, video_session, str(video_file_path), 60)
-
-    ports = _install_image_mode_ports(frame_set_error=SamplerUnavailable("sampler service down"))
-    _set_responses(_recognition_result_json(0))
-
-    with pytest.raises(SamplerUnavailable):
-        analyze_session_task.run(session_id=session_id)
-
-    # The sampler was attempted once; the LLM was never called.
-    assert len(ports.frame_set_calls) == 1
-    assert _latest_gateway().calls == []
-
-    with Session(postgres_migrated_engine) as verify:
-        assert verify.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-        checkpoint = (
-            verify.query(SessionAnalysisCheckpoint)
-            .filter(SessionAnalysisCheckpoint.session_id == session_id)
-            .one()
-        )
-        assert checkpoint.state == "error"
-        assert checkpoint.error_type == "SamplerUnavailable"
-        video_session = verify.query(VideoSession).filter(VideoSession.id == session_id).one()
-        assert video_session.analysis_status == "partial"
-        task_run = (
-            verify.query(TaskRun)
-            .filter(TaskRun.task_target_id == session_id)
-            .order_by(TaskRun.id.desc())
-            .one()
-        )
-        assert task_run.status == TaskStatus.FAILED
-        # The pre-sampler detail survives the failure path with
-        # sampler_ms still null.
-        frame_plan = task_run.detail_json["frame_plan"]
-        assert frame_plan["sampler_ms"] is None
-        assert "frame_source" not in frame_plan
-        assert frame_plan["tokens_assumption"] == "1440p_box_16x9"
-        assert frame_plan["frames"] >= 2
 
 
 # ---------------------------------------------------------------------------

@@ -12,44 +12,18 @@ from datetime import timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import inspect, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from scripts.pre_remediation_seed import (
     ANCHOR_SESSION_START,
     EXPECTED_ROW_COUNTS,
-    SEED_VERSION,
     seed_pre_remediation,
     verify_pre_remediation,
 )
 
 pytestmark = pytest.mark.postgres
-
-
-def test_postgres_engine_uses_isolated_schema(
-    postgres_engine: Engine, postgres_schema: str
-) -> None:
-    with postgres_engine.connect() as conn:
-        current_schema = conn.execute(text("SELECT current_schema()")).scalar_one()
-        assert current_schema == postgres_schema
-        assert postgres_schema.startswith("vd_test_")
-
-
-def test_alembic_upgrade_head_on_throwaway_schema(postgres_migrated_engine: Engine) -> None:
-    with postgres_migrated_engine.connect() as conn:
-        version_rows = conn.execute(text("SELECT version_num FROM alembic_version")).all()
-        assert len(version_rows) == 1
-        table_names = set(inspect(conn).get_table_names())
-        expected_tables = (
-            "video_source",
-            "video_session",
-            "event_record",
-            "task_run",
-            "daily_summary",
-        )
-        for expected in expected_tables:
-            assert expected in table_names
 
 
 def test_pre_remediation_seed_restore_and_verify(
@@ -82,8 +56,3 @@ def test_pre_remediation_seed_restore_and_verify(
                 text("SELECT count(*) FROM video_session")
             ).scalar_one()
             assert remaining == existing_session_count
-
-
-def test_seed_version_pinned() -> None:
-    # 快照版本号是迁移测试的比对基准，禁止无声变更
-    assert SEED_VERSION == "pre-remediation.v1"

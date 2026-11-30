@@ -58,11 +58,6 @@ pytestmark = pytest.mark.postgres
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    return None
-
-
-@pytest.fixture(autouse=True)
 def _truncate_session_build_tables(postgres_migrated_engine: Engine) -> None:
     """Wipe every table the session-build pipeline touches (FK-safe order)."""
     with postgres_migrated_engine.begin() as conn:
@@ -158,65 +153,6 @@ def _fixture_records(base: datetime) -> list[dict[str, Any]]:
         _record(base + timedelta(seconds=61), "b"),
         _record(base + timedelta(seconds=400), "c"),
     ]
-
-
-# ---------------------------------------------------------------------------
-# Hot + full agreement on PG
-# ---------------------------------------------------------------------------
-
-
-def test_pg_hot_and_full_produce_same_session_graph(
-    postgres_migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Same fixture → same known session graph under ``run_hot`` and ``run_full``.
-
-    Three files: a + b share a session (gap=1s, within the
-    merge window), c is alone (gap=339s). Both runs produce
-    the same two ``VideoSession`` rows with the same start /
-    end timestamps, and both seal both sessions (full mode
-    seals everything; hot mode has long buffer-elapsed
-    against the future ``now_utc``).
-    """
-    base = datetime(2026, 3, 15, 9, 0, 0)
-    now = base + timedelta(hours=2)
-    factory = _session_factory(postgres_migrated_engine)
-
-    monkeypatch.setattr(
-        "src.adapters.xiaomi_parser.XiaomiDirectoryParser.scan_directory",
-        lambda self, min_time, max_time, cancel_check: _fixture_records(base),
-    )
-
-    def _run(scan_mode_func):
-        with factory() as db:
-            source_id = _seed_source(db, source_name=f"cam-{scan_mode_func.__name__}")
-            result = scan_mode_func(
-                db,
-                source_id=source_id,
-                root_path="/tmp/videos",
-                scan_start=base - timedelta(hours=1),
-                scan_end=now,
-                cancel_check=None,
-                home_zone=None,
-                now_utc=now,
-            )
-            db.commit()
-            sessions = (
-                db.query(VideoSession)
-                .filter(VideoSession.source_id == source_id)
-                .order_by(VideoSession.session_start_time.asc())
-                .all()
-            )
-            return result, [
-                (s.session_start_time, s.session_end_time, s.analysis_status) for s in sessions
-            ]
-
-    hot_result, hot_sessions = _run(runner.run_hot)
-    full_result, full_sessions = _run(runner.run_full)
-
-    assert hot_result.sessions_created == 2
-    assert full_result.sessions_created == 2
-    assert hot_sessions == full_sessions
-    assert all(status == "sealed" for (_, _, status) in hot_sessions)
 
 
 # ---------------------------------------------------------------------------

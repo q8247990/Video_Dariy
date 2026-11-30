@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -35,7 +35,7 @@ def _seed_basic_ready(pg_db: Session) -> None:
             config_json={"root_path": "/data/videos"},
             enabled=True,
             last_validate_status="success",
-            last_validate_at=datetime.utcnow(),
+            last_validate_at=datetime.now(timezone.utc),
         )
     )
     pg_db.add(
@@ -53,7 +53,7 @@ def _seed_basic_ready(pg_db: Session) -> None:
             supports_vision=True,
             is_default_vision=True,
             last_test_status="success",
-            last_test_at=datetime.utcnow(),
+            last_test_at=datetime.now(timezone.utc),
         )
     )
     pg_db.commit()

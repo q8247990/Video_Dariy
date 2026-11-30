@@ -44,11 +44,6 @@ pytestmark = pytest.mark.postgres
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitted_event_ids() -> None:
-    return None
-
-
-@pytest.fixture(autouse=True)
 def _truncate_session_build_tables(postgres_migrated_engine: Engine) -> None:
     with postgres_migrated_engine.begin() as conn:
         conn.execute(sql_text("TRUNCATE TABLE task_delivery RESTART IDENTITY CASCADE"))
