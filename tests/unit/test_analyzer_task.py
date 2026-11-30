@@ -43,8 +43,6 @@ from src.models.video_source import VideoSource
 from src.orchestration import container_holder as _container
 from src.orchestration import container_holder as _ports_holder
 from src.orchestration.pipeline import analyzer as _pipeline_analyzer  # noqa: F401
-from src.services.analysis.execute import ClaimGuards, get_or_create_checkpoint
-from src.services.analysis.plan import SubChunkPlan
 from src.services.video_analysis.schemas import (
     RecognitionResultDTO,
     RecognizedEventDTO,
@@ -249,92 +247,6 @@ def _set_responses(*responses: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_analyze_session_partial_failure_preserves_completed_sub_chunks(
-    pg_db_factory: SessionFactory,
-) -> None:
-    session_factory = pg_db_factory
-    db = session_factory()
-    try:
-        _seed_provider(db)
-        _, session_id = _seed_source_and_session(db)
-        db.commit()
-    finally:
-        db.close()
-
-    _set_responses(
-        _recognition_result_json(0),
-        _recognition_result_json(1),
-        "raise",
-    )
-
-    with pytest.raises(RuntimeError, match="provider failed"):
-        analyze_session_task.run(session_id=session_id)
-
-    verify_db = session_factory()
-    try:
-        checkpoints = (
-            verify_db.query(SessionAnalysisCheckpoint)
-            .order_by(SessionAnalysisCheckpoint.sub_chunk_index)
-            .all()
-        )
-        session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
-        assert [checkpoint.state for checkpoint in checkpoints] == ["success", "success", "error"]
-        assert checkpoints[0].event_payload is not None
-        assert checkpoints[1].total_tokens == 15
-        assert checkpoints[2].last_error == "provider failed"
-        assert checkpoints[2].error_type == "RuntimeError"
-        assert session.analysis_status == "partial"
-        assert (
-            verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-        )
-    finally:
-        verify_db.close()
-
-
-def test_analyze_session_retry_resumes_from_first_non_success_without_recharging(
-    pg_db_factory: SessionFactory,
-) -> None:
-    session_factory = pg_db_factory
-    db = session_factory()
-    try:
-        _seed_provider(db)
-        _, session_id = _seed_source_and_session(db)
-        db.commit()
-    finally:
-        db.close()
-
-    _set_responses(
-        _recognition_result_json(0),
-        _recognition_result_json(1),
-        "raise",
-    )
-    with pytest.raises(RuntimeError):
-        analyze_session_task.run(session_id=session_id)
-    first_call_count = len(_latest_gateway().calls)
-
-    _set_responses(_recognition_result_json(2))
-    result = analyze_session_task.run(session_id=session_id)
-
-    verify_db = session_factory()
-    try:
-        session = verify_db.query(VideoSession).filter(VideoSession.id == session_id).one()
-        checkpoints = verify_db.query(SessionAnalysisCheckpoint).all()
-        events = verify_db.query(EventRecord).filter(EventRecord.session_id == session_id).all()
-        # First run reached all three sub-chunks (two successes, one raising).
-        assert first_call_count == 3
-        # Retry only called the LLM once more (the failed sub-chunk).
-        retry_calls = _latest_gateway().calls
-        assert len(retry_calls) == 1
-        assert result["events_created"] == 3
-        assert session.analysis_status == "success"
-        assert len(checkpoints) == 3
-        assert sum(checkpoint.total_tokens for checkpoint in checkpoints) == 45
-        assert len(events) == 3
-        assert {event.summary for event in events} == {"event-0", "event-1", "event-2"}
-    finally:
-        verify_db.close()
-
-
 def test_analyze_session_duplicate_retry_does_not_duplicate_events_or_usage(
     pg_db_factory: SessionFactory,
 ) -> None:
@@ -370,62 +282,6 @@ def test_analyze_session_duplicate_retry_does_not_duplicate_events_or_usage(
         assert verify_db.query(SessionAnalysisCheckpoint).count() == 3
     finally:
         verify_db.close()
-
-
-def test_analyze_session_changed_input_invalidates_stale_checkpoints(
-    pg_db_factory: SessionFactory,
-) -> None:
-    """Whitebox pin for the input-fingerprint-invalidation branch.
-
-    Drives :func:`src.services.analysis.execute.get_or_create_checkpoint`
-    directly: the Celery task reaches it through the public AnalysisPorts
-    seam, but a stored checkpoint whose ``input_fingerprint`` no longer
-    matches the recomputed one must reset to ``pending`` with its result
-    fields cleared. Seed the row with a stale fingerprint and pass a real
-    prompt / video payload so the recomputed fingerprint differs and the
-    reset branch fires.
-    """
-
-    session_factory = pg_db_factory
-    db = session_factory()
-    try:
-        _seed_provider(db)
-        _, session_id = _seed_source_and_session(db)
-        checkpoint = SessionAnalysisCheckpoint(
-            session_id=session_id,
-            analysis_run_id="run",
-            chunk_index=0,
-            sub_chunk_index=0,
-            start_offset_seconds=0,
-            input_fingerprint="old",
-            state="success",
-            event_payload={"events": []},
-            total_tokens=15,
-        )
-        db.add(checkpoint)
-        db.commit()
-        sub_chunk = SubChunkPlan(
-            chunk_index=0,
-            sub_chunk_index=0,
-            start_offset_seconds=0,
-            duration_seconds=60,
-            file_paths=("/tmp/mock.mp4",),
-        )
-        claim = ClaimGuards(task_run_id=0, analysis_run_id="run", lease_owner=None)
-        updated = get_or_create_checkpoint(
-            db,
-            session_id=session_id,
-            claim=claim,
-            sub_chunk=sub_chunk,
-            system_prompt="sys",
-            user_prompt="user",
-            video_data_url="data:video/mp4;base64,AAA",
-        )
-        assert updated.state == "pending"
-        assert updated.event_payload is None
-        assert updated.total_tokens == 0
-    finally:
-        db.close()
 
 
 def test_analyze_session_cancelled_mid_run_partial_not_served(

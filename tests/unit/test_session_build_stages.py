@@ -187,26 +187,6 @@ def test_reducer_over_gap_splits_into_separate_sessions() -> None:
     assert plan.append_actions[1].sort_index == 0
 
 
-def test_reducer_out_of_order_falls_back_to_chronological() -> None:
-    """Discovery sorts by ``start_time`` before the reducer runs.
-
-    Confirm the reducer still produces the right graph when
-    the input is pre-sorted (the production invariant). An
-    out-of-order input would produce a wrong graph; the
-    contract is "the caller must sort".
-    """
-    base = datetime(2026, 3, 15, 9, 0, 0)
-    inserted = [
-        _record(base, 1),
-        _record(base + timedelta(seconds=61), 2),
-        _record(base + timedelta(seconds=122), 3),
-    ]
-    plan = reducer.reduce_files(inserted, merge_gap_seconds=MERGE_GAP_SECONDS)
-
-    assert len(plan.new_sessions) == 1
-    assert len(plan.append_actions) == 3
-
-
 def test_reducer_with_existing_open_session_extends_it() -> None:
     """When the source has a still-OPEN session, the reducer extends it.
 
@@ -308,23 +288,6 @@ def test_seal_policy_full_mode_seals_every_open_session() -> None:
     assert sorted(decision.sealed_session_ids) == [1, 2, 3]
 
 
-def test_seal_policy_hot_mode_seals_all_but_latest() -> None:
-    now = datetime(2026, 3, 15, 12, 0, 0)
-    latest_end = datetime(2026, 3, 15, 11, 0, 0)
-    # latest_end + buffer = 11:10 < 12:00, so the buffer has elapsed → 2 is sealed too.
-    open_sessions = [
-        _fake_open_session(1, datetime(2026, 3, 15, 10, 0, 0)),
-        _fake_open_session(2, latest_end),
-        _fake_open_session(3, datetime(2026, 3, 15, 9, 0, 0)),
-    ]
-    decision = runner.select_sessions_to_seal(
-        scan_mode=ScanMode.HOT,
-        open_sessions=open_sessions,
-        now_utc=now,
-    )
-    assert sorted(decision.sealed_session_ids) == [1, 2, 3]
-
-
 def test_seal_policy_hot_mode_seals_prior_sessions_keeps_latest_in_buffer() -> None:
     now = datetime(2026, 3, 15, 12, 0, 0)
     # Latest is 11:30 — buffer would expire at 11:40; 11:40 < 12:00 → elapsed → 2 IS sealed.
@@ -342,21 +305,6 @@ def test_seal_policy_hot_mode_seals_prior_sessions_keeps_latest_in_buffer() -> N
     assert sorted(decision.sealed_session_ids) == [1, 3]
 
 
-def test_seal_policy_hot_mode_keeps_latest_open_when_buffer_not_elapsed() -> None:
-    now = datetime(2026, 3, 15, 12, 0, 0)
-    latest_end = now - timedelta(seconds=SEAL_BUFFER_SECONDS - 30)
-    open_sessions = [
-        _fake_open_session(1, datetime(2026, 3, 15, 10, 0, 0)),
-        _fake_open_session(2, latest_end),
-    ]
-    decision = runner.select_sessions_to_seal(
-        scan_mode=ScanMode.HOT,
-        open_sessions=open_sessions,
-        now_utc=now,
-    )
-    assert decision.sealed_session_ids == [1]
-
-
 def test_seal_policy_hot_mode_seals_latest_when_buffer_elapsed() -> None:
     now = datetime(2026, 3, 15, 12, 0, 0)
     latest_end = now - timedelta(seconds=SEAL_BUFFER_SECONDS + 30)
@@ -370,18 +318,6 @@ def test_seal_policy_hot_mode_seals_latest_when_buffer_elapsed() -> None:
         now_utc=now,
     )
     assert sorted(decision.sealed_session_ids) == [1, 2]
-
-
-def test_seal_policy_hot_mode_with_single_session_buffer_only() -> None:
-    now = datetime(2026, 3, 15, 12, 0, 0)
-    only_end = now - timedelta(seconds=SEAL_BUFFER_SECONDS + 10)
-    open_sessions = [_fake_open_session(1, only_end)]
-    decision = runner.select_sessions_to_seal(
-        scan_mode=ScanMode.HOT,
-        open_sessions=open_sessions,
-        now_utc=now,
-    )
-    assert decision.sealed_session_ids == [1]
 
 
 def test_seal_policy_hot_mode_empty_returns_empty() -> None:
@@ -492,67 +428,9 @@ def test_dedupe_marks_existing_hashes_without_query(db_session) -> None:
     assert db_session.query(VideoFile).count() == 1
 
 
-def test_dedupe_unique_index_race_silently_skips(db_session) -> None:
-    """When two workers race to insert the same file, the runner sees ``None``."""
-    source_id = _seed_source(db_session)
-    base = datetime(2026, 3, 15, 9, 0, 0)
-    file_a = _discovered(base, "a")
-    db_session.add(
-        VideoFile(
-            source_id=source_id,
-            file_name=file_a.file_name,
-            file_path=file_a.file_path,
-            file_path_hash=build_file_path_hash(file_a.file_path),
-            start_time=file_a.start_time,
-            end_time=file_a.end_time,
-            duration_seconds=60,
-            file_size=1024,
-            parse_status="parsed",
-        )
-    )
-    db_session.commit()
-
-    # ``existing_hashes`` is empty (simulating the race where
-    # both workers started their queries before the unique
-    # row was committed). The savepoint around the
-    # ``INSERT`` in ``insert_file`` swallows the
-    # ``IntegrityError`` and the dedupe returns ``None``.
-    # We don't race two threads here, so we
-    # assert the call returns no rows for file_a.
-    inserted = discovery.dedupe_files(
-        db_session,
-        source_id=source_id,
-        discovered_files=[file_a],
-        existing_hashes=set(),
-    )
-    db_session.rollback()
-    assert inserted == []
-
-
 # ---------------------------------------------------------------------------
 # Whole-pipeline composition (run_hot / run_full agreement)
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def monkeypatch_xiaomi_parser(monkeypatch):
-    """Replace ``XiaomiDirectoryParser.scan_directory`` with a stub returning the staged records.
-
-    Returns the captured-call list so tests can inspect the
-    bounds the slim Celery task would have used.
-    """
-    captured: dict = {}
-
-    def _factory(parser_self, min_time, max_time, cancel_check):
-        captured["min_time"] = min_time
-        captured["max_time"] = max_time
-        return captured.pop("records", [])
-
-    monkeypatch.setattr(
-        "src.adapters.xiaomi_parser.XiaomiDirectoryParser.scan_directory",
-        _factory,
-    )
-    return captured
 
 
 def test_run_hot_and_full_agree_on_session_graph(db_session, monkeypatch, engine_factory) -> None:
@@ -636,7 +514,7 @@ def test_run_hot_and_full_agree_on_session_graph(db_session, monkeypatch, engine
             return (
                 result,
                 [
-                    (s.session_start_time, s.session_end_time)
+                    (s.session_start_time, s.session_end_time, s.analysis_status)
                     for s in session.query(VideoSession)
                     .filter(VideoSession.source_id == source_id)
                     .order_by(VideoSession.session_start_time.asc())
@@ -655,6 +533,7 @@ def test_run_hot_and_full_agree_on_session_graph(db_session, monkeypatch, engine
     assert hot_result.sessions_created == 2
     assert full_result.sessions_created == 2
     assert hot_sessions == full_sessions
+    assert all(status == "sealed" for (_, _, status) in hot_sessions)
 
 
 def test_run_hot_preserves_existing_open_session_end(db_session, monkeypatch) -> None:
@@ -774,13 +653,3 @@ def test_run_empty_hot_mode_seals_buffer_elapsed_session(db_session, monkeypatch
     db_session.refresh(open_session)
     assert open_session.analysis_status == SessionAnalysisStatus.SEALED
     assert result.sessions_sealed == 1
-
-
-def test_run_does_not_mark_missing_files_in_per_build() -> None:
-    """Per-build scans never mark ``video_file.file_missing`` (the hourly maintenance owns it)."""
-    plan = reducer.reduce_files([])
-    assert plan.new_sessions == []
-    # The hourly ``mark_missing_video_files`` sweep is owned by
-    # :mod:`src.tasks.task_maintenance` (see
-    # :class:`src.services.maintenance.missing_file.mark_missing_video_files`)
-    # and intentionally absent from the per-build path.

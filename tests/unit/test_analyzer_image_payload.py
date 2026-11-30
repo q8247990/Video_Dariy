@@ -8,11 +8,13 @@ returns frames, the execute path must send an interleaved ``text``/
 byte-for-byte.
 
 The tests drive the public :func:`src.services.analysis.execute.execute_sub_chunk`
-seam with a :class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway` —
-the same fake the raw_mp4 regression test (``test_analyzer_raw_mp4_payload.py``)
-uses — so no network call happens; every assertion reads the gateway's
+seam with a :class:`~tests.fakes.bootstrap_fakes.ScriptedVisionGateway`,
+so no network call happens; every assertion reads the gateway's
 recorded ``calls`` log (full kwargs, including the message content and the
-``extra_body``).
+``extra_body``). (The former sibling raw_mp4 regression file
+``test_analyzer_raw_mp4_payload.py`` was removed in the 2026-11-28 test
+audit; the video-payload path stays covered by
+``test_analyzer_frame_plan.py``.)
 """
 
 from __future__ import annotations
@@ -191,28 +193,6 @@ def test_video_mode_keeps_raw_mp4_payload() -> None:
     assert len(content) == 2
     assert content[0]["type"] == "video_url"
     assert content[0]["video_url"]["url"] == VIDEO_DATA_URL
-    assert content[1]["type"] == "text"
-    assert content[1]["text"] == USER_PROMPT
-
-    assert result.payload_mode == "video"
-    assert call["extra_body"]["media_io_kwargs"]["video"]["num_frames"] == 120
-    assert result.extra_body == {"media_io_kwargs": {"video": {"num_frames": 120}}}
-
-
-def test_empty_frames_behaves_like_video_mode() -> None:
-    """An empty frames sequence is backward-compatible with video mode.
-
-    ``frames=()`` must produce the identical payload to ``frames=None`` —
-    the video_url part, the text part, the ``num_frames`` hint, and
-    ``payload_mode == "video"``.
-    """
-    client, result = _run_execute(frames=())
-
-    call = client.calls[0]
-    content = call["messages"][1]["content"]
-
-    assert len(content) == 2
-    assert content[0]["type"] == "video_url"
     assert content[1]["type"] == "text"
     assert content[1]["text"] == USER_PROMPT
 

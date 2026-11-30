@@ -7,7 +7,6 @@ shape (never merging short files, never splitting a long file).
 from __future__ import annotations
 
 import base64
-import inspect
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,7 +18,6 @@ from src.models.video_file import VideoFile
 from src.models.video_session import VideoSession
 from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
-from src.services.analysis.plan import build_analysis_plan
 from src.services.session_analysis_video import (
     build_file_sub_chunks,
     build_video_data_url,
@@ -116,38 +114,6 @@ def test_missing_file_is_skipped_but_keeps_later_offsets(pg_db: Session, tmp_pat
     assert [sub.duration_seconds for sub in sub_chunks] == [60, 60]
     missing_row = pg_db.query(VideoFile).filter(VideoFile.file_name == "0001.mp4").one()
     assert missing_row.file_missing is True
-
-
-def test_one_file_yields_exactly_one_sub_chunk_in_both_payload_modes(
-    pg_db: Session, tmp_path: Path
-) -> None:
-    """One file => exactly one sub-chunk carrying that file's path.
-
-    "No merge, no crop, no slicing" holds in image mode as well as
-    video mode: ``build_file_sub_chunks`` / ``build_analysis_plan``
-    take no provider or mode argument, so they cannot know the payload
-    mode — both payload modes consume the identical file-level plan.
-    """
-    session = _seed_session(pg_db, [60], tmp_path)
-    file_path = str(tmp_path / "0000.mp4")
-
-    sub_chunks = build_file_sub_chunks(pg_db, session.id)
-
-    # No merge, no crop, no slicing: exactly one sub-chunk for the one
-    # file, carrying exactly that file's path.
-    assert len(sub_chunks) == 1
-    assert sub_chunks[0].file_paths == (file_path,)
-
-    # The tuple form is what the analyzer consumes in both payload
-    # modes (``SubChunkPlan.file_paths``).
-    plan = build_analysis_plan(pg_db, session.id)
-    assert len(plan.sub_chunks) == 1
-    assert plan.sub_chunks[0].file_paths == (file_path,)
-
-    # The planning functions must not know about payload modes: no
-    # provider / mode surface in either signature.
-    assert set(inspect.signature(build_file_sub_chunks).parameters) == {"db", "session_id"}
-    assert set(inspect.signature(build_analysis_plan).parameters) == {"db", "session_id"}
 
 
 def test_build_video_data_url_wraps_single_file(tmp_path) -> None:

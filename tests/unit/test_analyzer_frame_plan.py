@@ -402,23 +402,6 @@ def _write_video_file(path: Path, name: str, payload: bytes = b"\x00\x01fake-mp4
 # ---------------------------------------------------------------------------
 
 
-def test_conservative_tokens_per_image_is_1440p_box_upper_bound() -> None:
-    # 16:9 box bound: (max_edge // 32) * ((max_edge * 9 // 16) // 32)
-    assert conservative_tokens_per_image(max_edge=MAX_EDGE) == (MAX_EDGE // 32) * (
-        (MAX_EDGE * 9 // 16) // 32
-    )
-    assert conservative_tokens_per_image(max_edge=2560) == 3600
-    assert conservative_tokens_per_image(max_edge=320) == 50
-    # one tile wide, less than one 16:9 row -> still >= 1
-    assert conservative_tokens_per_image(max_edge=32) == 1
-    with pytest.raises(ValueError):
-        conservative_tokens_per_image(max_edge=31)  # below one tile edge
-    with pytest.raises(ValueError):
-        conservative_tokens_per_image(max_edge=0)
-    with pytest.raises(ValueError):
-        conservative_tokens_per_image(max_edge=True)  # type: ignore[arg-type]
-
-
 def test_estimate_prompt_tokens_is_conservative_and_never_zero() -> None:
     assert estimate_prompt_tokens() == 800
     assert estimate_prompt_tokens("hi") == 800

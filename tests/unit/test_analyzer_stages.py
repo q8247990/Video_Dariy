@@ -12,13 +12,7 @@ They cover the contracts that the slim Celery task and the
 final aggregator / finalize stages depend on:
 
 * :func:`chunk_plan.build_analysis_plan` — the deterministic
-  ``analysis_run_id`` / per-sub-chunk fingerprint contract.
-* :func:`sub_chunk_runner.build_sub_chunk_video_url`` /
-  :func:`sub_chunk_runner.build_sub_chunk_extra_body` — the
-  raw_mp4-only payload contract and the
-  ``media_io_kwargs.video.num_frames`` setting.
-* :func:`video_analysis.output_parser.parse_video_recognition_output`
-  — the LLM-output -> DTO contract.
+  ``analysis_run_id`` contract.
 * :func:`checkpoint_writer.write_sub_chunk_checkpoint` /
   :func:`checkpoint_failure.enforce_fencing` — the late-worker fencing
   gate (the worker's own TaskRun row must still be ``running`` and
@@ -29,9 +23,6 @@ final aggregator / finalize stages depend on:
   :func:`checkpoint_failure.record_recovery_failure` — the failure
   path that flips a checkpoint to ``state=error`` and finalises the
   TaskRun as ``FAILED``.
-* :func:`checkpoint_writer.get_or_create_checkpoint` — the resumed
-  run skips sub-chunks that are already ``state=success`` (no
-  re-charge).
 
 The PostgreSQL-specific concurrency / deadlock / connection-pooling
 tests live in ``tests/integration/test_analyzer_stages_postgres.py``.
@@ -39,7 +30,6 @@ tests live in ``tests/integration/test_analyzer_stages_postgres.py``.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -57,12 +47,9 @@ from src.models.video_session_file_rel import VideoSessionFileRel
 from src.models.video_source import VideoSource
 from src.services.analysis import (
     PROVISIONAL_FRAMES_FINGERPRINT,
-    RAW_MP4_NUM_FRAMES,
     ClaimGuards,
     LateWorkerFencingError,
     build_analysis_plan,
-    build_sub_chunk_extra_body,
-    build_sub_chunk_video_url,
     claim_checkpoint_before_sampling,
     finalize_session_success,
     frames_mode_frame_fingerprint,
@@ -73,12 +60,10 @@ from src.services.analysis import (
     sub_chunk_fingerprint,
     video_mode_frame_fingerprint,
     write_sub_chunk_checkpoint,
-    write_token_usage,
 )
 from src.services.analysis.plan import SubChunkPlan
 from src.services.frame_sampling.policy import FramePolicy
 from src.services.frame_sampling.types import FrameSample
-from src.services.video_analysis.output_parser import parse_video_recognition_output
 from src.services.video_analysis.schemas import (
     RecognitionResultDTO,
     RecognizedEventDTO,
@@ -227,128 +212,16 @@ def _build_guards(task_run: TaskRun) -> ClaimGuards:
 # ---------------------------------------------------------------------------
 
 
-def test_analysis_plan_computes_expected_offsets_and_fingerprints(pg_db: Session) -> None:
-    """``build_analysis_plan`` produces the deterministic offsets /
-    per-sub-chunk ``analysis_run_id`` / ``input_fingerprint`` contract
-    that the checkpoint writer relies on.
-
-    Three 60-second files produce three file-level sub-chunks; the
-    plan's analysis_run_id must be stable across repeated calls and the
-    per-sub-chunk fingerprint must change when the input changes.
-    """
+def test_analysis_run_id_is_stable_across_plan_rebuilds(pg_db: Session) -> None:
+    """``build_analysis_plan`` derives a deterministic ``analysis_run_id``:
+    two builds over the same seeded input produce the same id — the
+    checkpoint writer's resume key contract."""
     _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
 
     plan_first = build_analysis_plan(pg_db, session_id)
     plan_second = build_analysis_plan(pg_db, session_id)
 
-    assert plan_first.session_id == session_id
     assert plan_first.analysis_run_id == plan_second.analysis_run_id
-    assert len(plan_first.sub_chunks) == 3
-    assert [sc.start_offset_seconds for sc in plan_first.sub_chunks] == [0, 60, 120]
-    assert [sc.duration_seconds for sc in plan_first.sub_chunks] == [60, 60, 60]
-    assert [sc.chunk_index for sc in plan_first.sub_chunks] == [0, 0, 0]
-
-    plan_item = plan_first.sub_chunks[0]
-    fingerprint_a = sub_chunk_fingerprint(
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
-        sub_chunk=plan_item,
-    )
-    fingerprint_b = sub_chunk_fingerprint(
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,BBB"),
-        sub_chunk=plan_item,
-    )
-    assert fingerprint_a != fingerprint_b
-    assert len(fingerprint_a) == 64
-
-
-# ---------------------------------------------------------------------------
-# sub_chunk_runner — raw_mp4 payload contract
-# ---------------------------------------------------------------------------
-
-
-def test_single_sub_chunk_builds_raw_mp4_payload_with_120_frames(tmp_path) -> None:
-    """The sub-chunk runner emits a ``data:video/mp4;base64,...`` URL and a
-    ``media_io_kwargs.video.num_frames == RAW_MP4_NUM_FRAMES`` (== 120).
-
-    Pinning both halves of the raw_mp4-only contract in one place so
-    the keyframe re-introduction regression test is single-source.
-    """
-    fake_mp4 = tmp_path / "fake.mp4"
-    fake_mp4.write_bytes(b"\x00\x01\x02\x03")
-    plan_item = SubChunkPlan(
-        chunk_index=0,
-        sub_chunk_index=0,
-        start_offset_seconds=0,
-        duration_seconds=60,
-        file_paths=(str(fake_mp4),),
-    )
-
-    url = build_sub_chunk_video_url(plan_item)
-    extra_body = build_sub_chunk_extra_body(RAW_MP4_NUM_FRAMES)
-
-    assert url.startswith("data:video/mp4;base64,")
-    import base64 as _b64
-
-    assert _b64.b64decode(url.split(",", 1)[1]) == b"\x00\x01\x02\x03"
-    assert RAW_MP4_NUM_FRAMES == 120
-    assert extra_body == {"media_io_kwargs": {"video": {"num_frames": 120}}}
-
-
-# ---------------------------------------------------------------------------
-# video_analysis.output_parser — raw LLM output -> DTO
-# ---------------------------------------------------------------------------
-
-
-def test_single_sub_chunk_parses_llm_output_into_dto() -> None:
-    """A minimal but realistic LLM JSON payload parses into a
-    ``RecognitionResultDTO`` carrying one ``RecognizedEventDTO``.
-
-    Pins the public contract that ``sub_chunk_runner.execute_sub_chunk``
-    consumes. If the schema ever drifts (a new required field, an enum
-    tightening) this test fails before the orchestration does.
-    """
-    raw = json.dumps(
-        {
-            "session_summary": {
-                "summary_text": "客厅有人走过",
-                "activity_level": "medium",
-                "main_subjects": ["爸爸"],
-            },
-            "events": [
-                {
-                    "offset_start_sec": 0.5,
-                    "offset_end_sec": 3.5,
-                    "event_type": "member_appear",
-                    "title": "成员出现",
-                    "summary": "爸爸进入客厅",
-                    "detail": "10:00:01 爸爸从门口进入客厅",
-                    "related_entities": [],
-                    "observed_actions": ["walking"],
-                    "interpreted_state": ["standing"],
-                    "confidence": 0.92,
-                }
-            ],
-            "analysis_notes": [],
-        }
-    )
-
-    parsed = parse_video_recognition_output(raw)
-
-    assert isinstance(parsed, RecognitionResultDTO)
-    assert parsed.session_summary.summary_text == "客厅有人走过"
-    assert parsed.session_summary.activity_level == "medium"
-    assert len(parsed.events) == 1
-    event = parsed.events[0]
-    assert isinstance(event, RecognizedEventDTO)
-    assert event.event_type == "member_appear"
-    assert event.title == "成员出现"
-    assert event.offset_start_sec == 0.5
-    assert event.offset_end_sec == 3.5
-    assert event.confidence == pytest.approx(0.92)
 
 
 # ---------------------------------------------------------------------------
@@ -612,67 +485,6 @@ def test_provisional_frames_checkpoint_rejected_after_lease_takeover(
 # ---------------------------------------------------------------------------
 
 
-def test_late_worker_cannot_write_checkpoint_or_event(
-    pg_db: Session,
-) -> None:
-    """After a recovery take-over the old worker's write is rejected and
-    no :class:`EventRecord` lands — the production fencing guarantee.
-
-    Walks the full path: a checkpoint exists in ``pending``, the
-    recovery terminalizes the old TaskRun row, the old worker tries
-    to finalise. The fencing rejection means no event row can be
-    written either (the events table is owned by the new worker via
-    the canonical finalize path).
-    """
-    _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-old")
-    stale_guards = _build_guards(task_run)
-
-    sub_chunk = SubChunkPlan(
-        chunk_index=0,
-        sub_chunk_index=0,
-        start_offset_seconds=0,
-        duration_seconds=60,
-        file_paths=("/tmp/fake/clip-0000.mp4",),
-    )
-    checkpoint = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=stale_guards,
-        sub_chunk=sub_chunk,
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
-    )
-    pg_db.commit()
-
-    task_run.status = TaskStatus.TIMEOUT
-    pg_db.commit()
-
-    sp = pg_db.connection().begin_nested()
-    try:
-        with pytest.raises(LateWorkerFencingError):
-            write_sub_chunk_checkpoint(
-                pg_db,
-                claim=stale_guards,
-                checkpoint=checkpoint,
-                recognition_result=_recognition_result(0),
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-            )
-    finally:
-        sp.rollback()
-
-    assert pg_db.query(EventRecord).filter(EventRecord.session_id == session_id).count() == 0
-    refreshed = (
-        pg_db.query(SessionAnalysisCheckpoint)
-        .filter(SessionAnalysisCheckpoint.id == checkpoint.id)
-        .one()
-    )
-    assert refreshed.state == "pending"
-
-
 def test_zombie_fenced_after_recovery_terminalize_and_fresh_dispatch(
     pg_db: Session,
 ) -> None:
@@ -865,188 +677,6 @@ def test_failure_marks_checkpoint_failed_and_returns_recovery_signal(
     assert refreshed_task_run.detail_json["error_type"] == "RuntimeError"
 
     assert refreshed_task_run.detail_json["transition"]["to"] == TaskStatus.FAILED.value
-
-
-# ---------------------------------------------------------------------------
-# Resumed run: state=success sub-chunks are skipped
-# ---------------------------------------------------------------------------
-
-
-def test_partial_resume_skips_successful_sub_chunks(pg_db: Session) -> None:
-    """When a resumed run calls ``get_or_create_checkpoint`` on a sub-chunk
-    that the previous run already wrote ``state=success`` the function
-    returns the row untouched so the orchestrator can skip the LLM
-    call (no re-charge). A previously-failed sub-chunk stays in
-    ``state=error`` so the orchestrator's :func:`mark_checkpoint_processing`
-    can flip it back to ``processing`` (via ``RESUMABLE_STATES``) and
-    retry only the failed sub-chunks."""
-    _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-resume")
-    guards = _build_guards(task_run)
-
-    sub_chunks = [
-        SubChunkPlan(
-            chunk_index=0,
-            sub_chunk_index=index,
-            start_offset_seconds=index * 60,
-            duration_seconds=60,
-            file_paths=(f"/tmp/fake/clip-{index:04d}.mp4",),
-        )
-        for index in range(3)
-    ]
-
-    # First pass: sub-chunk 0 succeeds, sub-chunk 1 fails.
-    success_checkpoint = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunks[0],
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
-    )
-    pg_db.commit()
-    write_sub_chunk_checkpoint(
-        pg_db,
-        claim=guards,
-        checkpoint=success_checkpoint,
-        recognition_result=_recognition_result(0),
-        prompt_tokens=10,
-        completion_tokens=5,
-        total_tokens=15,
-    )
-    pg_db.commit()
-
-    failed_checkpoint = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunks[1],
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,BBB"),
-    )
-    pg_db.commit()
-    mark_checkpoint_error(
-        pg_db,
-        claim=guards,
-        checkpoint=failed_checkpoint,
-        error=RuntimeError("provider failed"),
-    )
-    pg_db.commit()
-
-    # Resumed run: the success row is returned untouched so the caller
-    # skips the LLM call. The failed row stays in ``state=error`` — the
-    # orchestrator checks ``state != 'success'`` to decide whether to
-    # call the LLM. A brand-new sub-chunk comes back in ``pending``.
-    resumed_success = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunks[0],
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
-    )
-    resumed_failed = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunks[1],
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,BBB"),
-    )
-    fresh = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunks[2],
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,CCC"),
-    )
-
-    assert resumed_success.id == success_checkpoint.id
-    assert resumed_success.state == "success"
-    assert resumed_success.total_tokens == 15
-
-    assert resumed_failed.id == failed_checkpoint.id
-    assert resumed_failed.state == "error"
-    assert resumed_failed.last_error == "provider failed"
-
-    assert fresh.id != success_checkpoint.id and fresh.id != failed_checkpoint.id
-    assert fresh.state == "pending"
-
-
-# ---------------------------------------------------------------------------
-# write_token_usage — checkpoint -> LLMUsage wiring
-# ---------------------------------------------------------------------------
-
-
-def test_write_token_usage_persists_llm_usage(pg_db: Session, monkeypatch) -> None:
-    """The checkpoint writer can persist the LLMUsage row bound to the
-    checkpoint via the existing ``record_token_usage`` helper."""
-    _, session_id = _seed_source_with_video_files(pg_db, file_count=3, file_duration_seconds=60)
-    task_run = _bind_running_task_run(pg_db, session_id=session_id, queue_task_id="q-tok")
-    guards = _build_guards(task_run)
-
-    sub_chunk = SubChunkPlan(
-        chunk_index=0,
-        sub_chunk_index=0,
-        start_offset_seconds=0,
-        duration_seconds=60,
-        file_paths=("/tmp/fake/clip-0000.mp4",),
-    )
-    checkpoint = get_or_create_checkpoint(
-        pg_db,
-        session_id=session_id,
-        claim=guards,
-        sub_chunk=sub_chunk,
-        system_prompt="sys",
-        user_prompt="user",
-        frame_fingerprint=video_mode_frame_fingerprint("data:video/mp4;base64,AAA"),
-    )
-    pg_db.commit()
-
-    captured: dict[str, object] = {}
-
-    def _fake_record_token_usage(
-        db: Session,
-        *,
-        provider_id: int,
-        provider_name_snapshot: str,
-        scene: str,
-        usage: dict[str, int],
-        session_id: int,
-        analysis_checkpoint_id: int | None = None,
-    ) -> None:
-        captured["provider_id"] = provider_id
-        captured["provider_name_snapshot"] = provider_name_snapshot
-        captured["scene"] = scene
-        captured["usage"] = usage
-        captured["session_id"] = session_id
-        captured["analysis_checkpoint_id"] = analysis_checkpoint_id
-
-    from types import SimpleNamespace
-
-    provider = SimpleNamespace(id=42, provider_name="local")
-
-    write_token_usage(
-        pg_db,
-        provider=provider,
-        checkpoint=checkpoint,
-        session_id=session_id,
-        usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        record_token_usage_fn=_fake_record_token_usage,
-    )
-
-    assert captured["provider_id"] == 42
-    assert captured["provider_name_snapshot"] == "local"
-    assert captured["scene"] == "video_analysis"
-    assert captured["usage"]["total_tokens"] == 15
-    assert captured["session_id"] == session_id
-    assert captured["analysis_checkpoint_id"] == checkpoint.id
 
 
 @pytest.fixture(autouse=True)

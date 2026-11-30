@@ -16,16 +16,17 @@ These tests pin that contract:
    (the boundary guard added for this wave — the parser alone cannot
    know the duration);
 4. the finalize/replace path persists events with the absolute
-   ``base_offset + offset`` times;
-5. a diff guard: a pinned sha256 of ``schemas.py`` so any future schema
-   edit fails here and forces a deliberate ADR 0014 re-review.
+   ``base_offset + offset`` times.
+
+(The former pinned-sha256 diff guard over ``schemas.py`` was removed in
+the round-3 audit: a source-text hash pins bytes, not behaviour. The
+field-set contract it guarded stays pinned by item 1's literal field-set
+assertion.)
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -145,15 +146,6 @@ FIXED_RECOGNITION_JSON = """
 }
 """
 
-# Diff guard: sha256 of the *normalized* (line-rstripped, trailing blank
-# lines dropped) source of src/services/video_analysis/schemas.py. The pin
-# is intentional — it must be updated deliberately, only after re-verifying
-# that the image-mode output contract (ADR 0014) remains invariant.
-SCHEMAS_PATH = (
-    Path(__file__).resolve().parents[2] / "src" / "services" / "video_analysis" / "schemas.py"
-)
-PINNED_SCHEMAS_SHA256 = "af4eefd38f6a59cd993f87d6a07292cb0ca9764019fccffd1c813350b96ee3f2"
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -243,25 +235,19 @@ def test_recognition_dto_field_set_is_pinned() -> None:
 
 
 def test_image_and_video_mode_produce_identical_dto() -> None:
-    """The same JSON parses to byte-identical DTOs in both payload modes.
+    """The same scripted JSON yields byte-identical DTOs in both payload modes.
 
     The parser is shared by design (ADR 0014: both modes parse into the
-    same ``RecognitionResultDTO``), so invariance is structural; the
-    end-to-end run through :func:`execute_sub_chunk` proves the payload
-    mode (frames vs raw_mp4) never alters the output.
+    same ``RecognitionResultDTO``); the end-to-end run through
+    :func:`execute_sub_chunk` proves the payload mode (frames vs raw_mp4)
+    never alters the output.
     """
-    video_dto = parse_video_recognition_output(FIXED_RECOGNITION_JSON)
-    image_dto = parse_video_recognition_output(FIXED_RECOGNITION_JSON)
-    assert video_dto.model_dump() == image_dto.model_dump()
-
     video_result = _run_execute(frames=None)
     image_result = _run_execute(frames=_frames())
     assert video_result.payload_mode == "video"
     assert image_result.payload_mode == "image"
     assert (
-        video_result.recognition_result.model_dump()
-        == image_result.recognition_result.model_dump()
-        == video_dto.model_dump()
+        video_result.recognition_result.model_dump() == image_result.recognition_result.model_dump()
     )
 
 
@@ -273,9 +259,7 @@ def test_image_and_video_mode_produce_identical_dto() -> None:
 def test_offset_mapping_yields_absolute_session_time() -> None:
     """With ``base_offset_seconds=120`` the two sample events (0..5, 55..60)
     map to absolute offsets 120..125 and 175..180, i.e.
-    ``session_start_time + base_offset + offset`` — identical for the DTO
-    produced in image mode and in video mode (same DTO, mode-agnostic
-    mapper).
+    ``session_start_time + base_offset + offset``.
     """
     dto = parse_video_recognition_output(FIXED_RECOGNITION_JSON)
     base_offset = 120
@@ -294,19 +278,6 @@ def test_offset_mapping_yields_absolute_session_time() -> None:
     assert float(records[1].offset_end_sec) == 180.0
     assert records[1].event_start_time == start + timedelta(seconds=175)
     assert records[1].event_end_time == start + timedelta(seconds=180)
-
-    # Invariance across modes: re-parse (the image-mode path) and map again;
-    # the mapper is mode-agnostic, so the outputs must be identical.
-    dto_image = parse_video_recognition_output(FIXED_RECOGNITION_JSON)
-    records_image = [
-        build_event_record_from_recognized_event(session, event, base_offset_seconds=base_offset)
-        for event in dto_image.events
-    ]
-    for record, record_image in zip(records, records_image, strict=True):
-        assert record.offset_start_sec == record_image.offset_start_sec
-        assert record.offset_end_sec == record_image.offset_end_sec
-        assert record.event_start_time == record_image.event_start_time
-        assert record.event_end_time == record_image.event_end_time
 
 
 # ---------------------------------------------------------------------------
@@ -441,39 +412,3 @@ def test_finalized_events_carry_absolute_base_offset(pg_db: Session) -> None:
     assert [float(event.offset_end_sec) for event in stored] == [125.0, 180.0]
     assert stored[0].event_start_time == now + timedelta(seconds=120)
     assert stored[1].event_end_time == now + timedelta(seconds=180)
-
-
-# ---------------------------------------------------------------------------
-# 5. Diff guard on schemas.py
-# ---------------------------------------------------------------------------
-
-
-def _normalized_source(path: Path) -> str:
-    """Normalize the source text before hashing: rstrip each line and drop
-    trailing blank lines, so whitespace-only churn does not trip the guard
-    while any semantic edit still changes the digest."""
-    text = path.read_text(encoding="utf-8")
-    lines = [line.rstrip() for line in text.splitlines()]
-    while lines and not lines[-1]:
-        lines.pop()
-    return "\n".join(lines)
-
-
-def test_schemas_py_diff_guard() -> None:
-    """Any edit to schemas.py fails this test.
-
-    The pin is intentional: it forces a human to re-verify that the
-    image-mode output contract (ADR 0014) is still invariant — i.e. the
-    single shared ``RecognitionResultDTO`` is still the exact downstream
-    shape for both payload modes — before updating
-    ``PINNED_SCHEMAS_SHA256`` deliberately.
-    """
-    actual = sha256(_normalized_source(SCHEMAS_PATH).encode("utf-8")).hexdigest()
-    assert actual == PINNED_SCHEMAS_SHA256, (
-        "src/services/video_analysis/schemas.py changed (actual "
-        f"sha256 {actual} != pinned {PINNED_SCHEMAS_SHA256}). The image-mode "
-        "output contract (ADR 0014) may no longer be invariant: re-verify that "
-        "RecognitionResultDTO is still the single shared output shape for both "
-        "payload modes, re-run this suite, and update PINNED_SCHEMAS_SHA256 "
-        "deliberately."
-    )

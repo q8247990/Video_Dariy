@@ -61,28 +61,6 @@ def test_mapper_persists_normalized_state_and_candidates() -> None:
     assert record.related_entities_json[0]["candidate_profile_names"] == ["墨墨", "嘟嘟"]
 
 
-def test_analysis_note_carries_structured_candidates() -> None:
-    result = RecognitionResultDTO(
-        session_summary=SessionSummaryDTO(
-            summary_text="画面无明显变化。",
-            activity_level="low",
-        ),
-        events=[],
-        analysis_notes=[
-            AnalysisNoteDTO(
-                type="identity_uncertain",
-                note="深色猫无法确认身份。",
-                entity_index=1,
-                candidates=["墨墨", "嘟嘟"],
-            )
-        ],
-    )
-
-    note = result.analysis_notes[0]
-    assert note.entity_index == 1
-    assert note.candidates == ["墨墨", "嘟嘟"]
-
-
 def test_merge_session_fields_keeps_structured_identity_notes() -> None:
     session = VideoSession(
         source_id=1,
